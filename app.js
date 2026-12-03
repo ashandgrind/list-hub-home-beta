@@ -811,6 +811,60 @@ function lhAuthRedirect() {
         var a = l("#pw-note");
         a.innerHTML = e || "", a.classList.toggle("hidden", !e), l("#pw-setup-btn").classList.toggle("hidden", !t), l("#pw-create-btn").classList.toggle("hidden", !n)
     }
+    // Nodes the app binds on init. A stale cached/CDN shell can have Magic/Password
+    // auth (login-email) while still missing voice/barcode IDs, then crash on
+    // null.onclick ("Cannot set properties of null"). Upgrade any document that is
+    // missing a required id by fetching this release's index.html, and refuse to
+    // bind until the shell matches so login is not killed mid-init.
+    var REQUIRED_IDS = [
+        "login-email", "magic-btn", "barcode-btn", "scan-modal", "scan-close",
+        "scan-file-btn", "scan-video", "scan-hint", "toast", "voice-confirm"
+    ];
+    function missingRequiredId(root) {
+        var doc = root || document;
+        for (var i = 0; i < REQUIRED_IDS.length; i++) {
+            if (!doc.getElementById(REQUIRED_IDS[i])) return REQUIRED_IDS[i];
+        }
+        return null;
+    }
+    function htmlMissingRequiredIds(html) {
+        var missing = [];
+        for (var i = 0; i < REQUIRED_IDS.length; i++) {
+            var id = REQUIRED_IDS[i];
+            if (html.indexOf('id="' + id + '"') === -1 && html.indexOf("id='" + id + "'") === -1) {
+                missing.push(id);
+            }
+        }
+        return missing;
+    }
+    function showLoadError(msg) {
+        var el = document.getElementById("gate-error") || document.getElementById("gate-info") || document.getElementById("status") || document.body;
+        if (el && el.textContent !== undefined) el.textContent = "Failed to load app: " + msg;
+        if (el && el.classList) el.classList.remove("hidden");
+        console.error(msg);
+    }
+    function mustEl(id) {
+        var el = document.getElementById(id);
+        if (!el) throw new Error("Cannot bind #" + id + " (HTML/JS mismatch)");
+        return el;
+    }
+    var missingShellId = missingRequiredId();
+    if (missingShellId) {
+        fetch("index.html?t=" + Date.now(), { cache: "no-store" }).then(function (r) {
+            if (!r.ok) throw new Error("index.html " + r.status);
+            return r.text();
+        }).then(function (html) {
+            if (html.indexOf("login-email") === -1) throw new Error("unexpected index payload");
+            var missing = htmlMissingRequiredIds(html);
+            if (missing.length) throw new Error("index.html missing: " + missing.join(", "));
+            document.open();
+            document.write(html);
+            document.close();
+        }).catch(function (e) {
+            showLoadError((e && e.message) || String(e));
+        });
+        return;
+    }
     document.addEventListener("visibilitychange", function() {
         !document.hidden && "app" === w.view && Date.now() - w.loadedAt > 3e4 && O()
     }), l("#splash-retry").onclick = function() {
@@ -911,7 +965,7 @@ function lhAuthRedirect() {
         magicSent(""), v(""), b("");
         var i = l("#login-email");
         i.focus(), i.select()
-    }, l("#magic-btn").onclick = M, l("#login-email").addEventListener("keydown", function(e) {
+    }, mustEl("magic-btn").onclick = M, mustEl("login-email").addEventListener("keydown", function(e) {
         "Enter" === e.key && (e.preventDefault(), M())
     }), l("#pw-signin-btn").onclick = D, l("#pw-password").addEventListener("keydown", function(e) {
         "Enter" === e.key && (e.preventDefault(), D())
@@ -2030,7 +2084,7 @@ function lhAuthRedirect() {
         }).catch(function(e) {
             g(""), f(e && e.message || "Could not read that photo", 6e3)
         })
-    }), l("#barcode-btn").onclick = function() {
+    }), mustEl("barcode-btn").onclick = function() {
         if (ye(), !navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) return f("Camera not available — pick a photo"), void l("#barcode-file").click();
         var e = l("#scan-video");
         e.muted = !0, e.playsInline = !0;
@@ -2087,7 +2141,7 @@ function lhAuthRedirect() {
             var t = e && e.name;
             f("NotAllowedError" === t ? "Camera blocked — allow camera for this site (Settings › Chrome/Safari › Camera), or use a photo." : "Camera unavailable (" + (t || "error") + ") — use a photo.", 7e3)
         })
-    }, l("#scan-close").onclick = ye, l("#scan-file-btn").onclick = function() {
+    }, mustEl("scan-close").onclick = ye, mustEl("scan-file-btn").onclick = function() {
         ye(), l("#barcode-file").click()
     };
     var _e = {

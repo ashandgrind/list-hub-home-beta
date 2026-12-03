@@ -87,6 +87,8 @@ Apply that file before using the embed. No edge function to deploy. Until it is 
 
 Cache safety: `scripts/build.mjs` (no dependencies) copies `categories.js` / `app.js` / `styles.css` into `dist/assets/` with content-hashed names and rewrites `index.html` to point at them. `vercel.json` serves HTML with `Cache-Control: no-cache` and hashed assets as immutable, so a new release reaches phones on the next load. Keep asset references in `index.html` relative (no leading `/`) so the app works both at `/` and under `/listhub/`. Auth redirects use `lhAuthRedirect()` (current origin + directory).
 
+`index.html` is the source of truth for DOM ids the app binds on init (`barcode-btn`, `scan-modal`, `scan-close`, `scan-file-btn`, `scan-video`, `scan-hint`, `toast`, `voice-confirm`, plus auth/list nodes). If a stale cached shell has Magic/Password auth but is missing one of those ids, `app.js` fetches this release's `index.html` and replaces the document instead of crashing on `null.onclick`.
+
 `<meta name="list-hub-commit">` in the served HTML shows which commit is live.
 
 GitHub Pages workflow still deploys `main` as a static site (secondary).
