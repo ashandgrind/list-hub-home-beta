@@ -168,8 +168,8 @@ Deno.serve(async (req) => {
   const { data: u, error: ue } = await admin.auth.getUser(token);
   if (ue || !u?.user) return json(req, 401, { error: "invalid_session" });
   const email = (u.user.email || "").toLowerCase();
-  const { data: mem } = await admin.from("lh_members").select("household_id").or(`user_id.eq.${u.user.id},email.ilike.${email}`).limit(1);
-  const hh = mem?.[0]?.household_id;
+  const { data: mem } = await admin.from("lh_members").select("group_id, household_id").or(`user_id.eq.${u.user.id},email.ilike.${email}`).limit(1);
+  const hh = mem?.[0]?.group_id || mem?.[0]?.household_id;
   if (!hh) return json(req, 403, { error: "not_a_household_member" });
   const body = await req.json().catch(() => ({}));
   const items = (Array.isArray(body.items) ? body.items : [])
@@ -180,7 +180,7 @@ Deno.serve(async (req) => {
   const keys = items.map((x: any) => key(x.name));
   let cachedRows: any[] | null = null;
   {
-    const withSub = await admin.from("lh_category_cache").select("name_key,category,subsection,source").eq("household_id", hh).in("name_key", keys);
+    const withSub = await admin.from("lh_category_cache").select("name_key,category,subsection,source").eq("group_id", hh).in("name_key", keys);
     if (withSub.error) {
       const legacy = await admin.from("lh_category_cache").select("name_key,category,source").eq("household_id", hh).in("name_key", keys);
       cachedRows = legacy.data || [];
@@ -213,6 +213,7 @@ Deno.serve(async (req) => {
           if (out.cats[k]) {
             Object.assign(results[i], out.cats[k], { source: "ai" });
             up.push({
+              group_id: hh,
               household_id: hh,
               name_key: keys[i],
               category: out.cats[k].category,
@@ -223,12 +224,15 @@ Deno.serve(async (req) => {
           }
         });
         if (up.length) {
-          const withSub = await admin.from("lh_category_cache").upsert(up, { onConflict: "household_id,name_key", ignoreDuplicates: true });
+          const withSub = await admin.from("lh_category_cache").upsert(up, { onConflict: "group_id,name_key", ignoreDuplicates: true });
           if (withSub.error) {
-            await admin.from("lh_category_cache").upsert(
-              up.map(({ subsection: _s, ...row }) => row),
-              { onConflict: "household_id,name_key", ignoreDuplicates: true },
-            );
+            await admin.from("lh_category_cache").upsert(up, { onConflict: "household_id,name_key", ignoreDuplicates: true });
+            if (withSub.error) {
+              await admin.from("lh_category_cache").upsert(
+                up.map(({ subsection: _s, ...row }) => row),
+                { onConflict: "group_id,name_key", ignoreDuplicates: true },
+              );
+            }
           }
         }
       } catch (e) {

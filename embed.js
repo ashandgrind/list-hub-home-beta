@@ -103,7 +103,7 @@
     var items = (data.items || []).filter(function (it) {
       return !STORE || String(it.store || "").toLowerCase() === STORE;
     });
-    var title = data.household ? data.household + " List" : "List";
+    var title = (data.group || data.household) ? (data.group || data.household) + " List" : "List";
     if (STORE) title += " \u00b7 " + (items[0] && items[0].store ? items[0].store : P.store);
     $("e-title").textContent = title;
     document.title = title;

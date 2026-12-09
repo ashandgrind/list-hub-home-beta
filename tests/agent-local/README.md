@@ -18,7 +18,8 @@ Needs `psql`, `postgrest` (v12+), `deno` (v2), and a local Postgres superuser
 node tests/agent-local/test-agent-api.mjs     # API + migration checks
 node tests/agent-local/verify-agent-ui.mjs    # app UI against the same stack (Playwright), writes screenshots
 node tests/agent-local/test-households.mjs    # households + invites: admin create, invites, isolation, several households per person
-node tests/agent-local/test-phase-one.mjs     # signup, multi-household, store-list build, scoped tokens
+node tests/agent-local/test-phase-one.mjs     # invite-only, groups, store-list, scoped tokens
+node tests/agent-local/test-kroger.mjs        # Kroger aisle API against a mocked Products server
 node tests/agent-local/verify-households-ui.mjs  # household 2 UI: sign-in copy, the 8 app write paths, Menu invites, accept landing (OUT=dir for screenshots)
 node tests/agent-local/test-embed.mjs        # embed tokens: create, read, revoke, refused writes, agent token vs embed token, cross-household
 node tests/agent-local/verify-embed-ui.mjs   # embed page: headers, 3 viewports, iframe through an XFO proxy, options, refresh, Menu flow (OUT=dir)

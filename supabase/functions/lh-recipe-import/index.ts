@@ -727,8 +727,8 @@ Deno.serve(async (req) => {
   const { data: u, error: ue } = await admin.auth.getUser(token);
   if (ue || !u?.user) return json(req, 401, { error: "invalid_session", message: "Please sign in again." });
   const email = (u.user.email || "").toLowerCase();
-  const { data: mem } = await admin.from("lh_members").select("household_id").or(`user_id.eq.${u.user.id},email.ilike.${email}`).limit(1);
-  if (!mem?.[0]?.household_id) return json(req, 403, { error: "not_a_household_member", message: "Not on this household." });
+  const { data: mem } = await admin.from("lh_members").select("group_id, household_id").or(`user_id.eq.${u.user.id},email.ilike.${email}`).limit(1);
+  if (!(mem?.[0]?.group_id || mem?.[0]?.household_id)) return json(req, 403, { error: "not_a_household_member", message: "Not on this group." });
   const body = await req.json().catch(() => ({}));
   TRACE = [];
   const dbg = () => (body.debug ? { trace: TRACE } : {});

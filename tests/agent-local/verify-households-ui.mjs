@@ -57,14 +57,14 @@ function seedFleet(s) {
   // Plain SQL so the same seed works on main (before the households migration).
   s.sql(`insert into auth.users (id, email) values ('${JOHN.id}', '${JOHN.email}'), ('${JANE.id}', '${JANE.email}');
     insert into list_hub.households (id, name, access_code) values ('${FLEET}', 'Fleet Home', 'f');
-    insert into list_hub.members (household_id, email, display_name, role, user_id) values ('${FLEET}', '${JOHN.email}', 'John', 'owner', '${JOHN.id}');
-    insert into list_hub.lists (id, household_id, slug, name, kind, status) values ('${F.needs}', '${FLEET}', 'list', 'List', 'needs', 'open'), ('${F.wish}', '${FLEET}', 'wish', 'Wishlist', 'wish', 'open');
-    insert into list_hub.stores (id, household_id, slug, name, kind, sort_order) values ('${F.mart}', '${FLEET}', 'fleet-mart', 'Fleet Mart', 'grocery', 1);
+    insert into list_hub.members (group_id, email, display_name, role, user_id) values ('${FLEET}', '${JOHN.email}', 'John', 'owner', '${JOHN.id}');
+    insert into list_hub.lists (id, group_id, slug, name, kind, status) values ('${F.needs}', '${FLEET}', 'list', 'List', 'needs', 'open'), ('${F.wish}', '${FLEET}', 'wish', 'Wishlist', 'wish', 'open');
+    insert into list_hub.stores (id, group_id, slug, name, kind, sort_order) values ('${F.mart}', '${FLEET}', 'fleet-mart', 'Fleet Mart', 'grocery', 1);
     set request.jwt.claims = '{"role":"authenticated","sub":"${JOHN.id}","email":"${JOHN.email}"}';
     insert into list_hub.items (id, list_id, name, status, category) values ('${F.milk}', '${F.needs}', 'Fleet milk', 'needed', 'Food'), ('${F.bread}', '${F.needs}', 'Fleet bread', 'needed', 'Food'), ('${F.tent}', '${F.wish}', 'Tent', 'needed', 'Outdoor & Sports');
     reset request.jwt.claims;`);
 }
-const hh1Snapshot = (s) => s.sql(`select ${["items i join list_hub.lists l on l.id=i.list_id where l.household_id", "stores where household_id", "item_prefs where household_id", "category_cache where household_id", "trips where household_id", "trip_items where household_id", "finds where household_id", "find_requests where household_id", "members where household_id"].map((t) => `(select count(*) from list_hub.${t}='${IDS.household}')`).join("||'|'||")}`);
+const hh1Snapshot = (s) => s.sql(`select ${["items i join list_hub.lists l on l.id=i.list_id where l.group_id", "stores where group_id", "item_prefs where group_id", "category_cache where group_id", "trips where group_id", "trip_items where group_id", "finds where group_id", "find_requests where group_id", "members where group_id"].map((t) => `(select count(*) from list_hub.${t}='${IDS.household}')`).join("||'|'||")}`);
 
 async function newContext(browser, s, viewport, touch, user) {
   const context = await browser.newContext({ viewport, hasTouch: touch, isMobile: touch, deviceScaleFactor: touch ? 3 : 1 });
@@ -143,14 +143,14 @@ async function run(tag, viewport, touch) {
       page.once("dialog", (d) => d.accept("Fleet Hardware"));
       await page.locator("#item-store").selectOption("__add__");
       await page.waitForTimeout(800);
-      record(`${tag}: write 1/8 add store lands in household 2`, inFleet(`select count(*) from list_hub.stores where household_id='HH' and name='Fleet Hardware'`) === "1", "no Fleet Hardware store in household 2");
+      record(`${tag}: write 1/8 add store lands in household 2`, inFleet(`select count(*) from list_hub.stores where group_id='HH' and name='Fleet Hardware'`) === "1", "no Fleet Hardware store in household 2");
 
       // 2 item_prefs: add an item with a store
       await typeInto(page, page.locator("#item-name"), "batteries", touch);
       await page.locator("#item-store").selectOption(F.mart);
       await tapOrClick(page, page.locator('#add-form button[type="submit"]'), touch);
       await page.waitForTimeout(1200);
-      record(`${tag}: write 2/8 item preference lands in household 2`, inFleet(`select count(*) from list_hub.item_prefs where household_id='HH' and name_key='batteries'`) === "1", "no item_prefs row for batteries in household 2");
+      record(`${tag}: write 2/8 item preference lands in household 2`, inFleet(`select count(*) from list_hub.item_prefs where group_id='HH' and name_key='batteries'`) === "1", "no item_prefs row for batteries in household 2");
 
       // 3 category_cache: pick a category for an item
       const batteries = inFleet(`select i.id from list_hub.items i where i.list_id='${F.needs}' and i.name='batteries'`);
@@ -161,7 +161,7 @@ async function run(tag, viewport, touch) {
         await tapOrClick(page, page.locator('#sheet [data-section]').first(), touch);
         await page.waitForTimeout(1200);
       }
-      record(`${tag}: write 3/8 category memory lands in household 2`, inFleet(`select count(*) from list_hub.category_cache where household_id='HH' and name_key='batteries'`) === "1", "no category_cache row in household 2");
+      record(`${tag}: write 3/8 category memory lands in household 2`, inFleet(`select count(*) from list_hub.category_cache where group_id='HH' and name_key='batteries'`) === "1", "no category_cache row in household 2");
 
       // 4 + 5 trips and trip_items: plan a trip
       await tapOrClick(page, page.locator("#plan-btn"), touch);
@@ -175,13 +175,13 @@ async function run(tag, viewport, touch) {
       if (await bread.count()) await tapOrClick(page, page.locator(`#sheet [data-pick="${F.bread}"]`), touch);
       if (await page.locator("#trip-start:not([disabled])").count()) await tapOrClick(page, page.locator("#trip-start"), touch);
       await page.waitForTimeout(1500);
-      record(`${tag}: write 4/8 trip lands in household 2`, inFleet(`select count(*) from list_hub.trips where household_id='HH'`) === "1", "no trip in household 2");
-      record(`${tag}: write 5/8 trip items land in household 2`, Number(inFleet(`select count(*) from list_hub.trip_items where household_id='HH'`)) >= 1, "no trip_items in household 2");
+      record(`${tag}: write 4/8 trip lands in household 2`, inFleet(`select count(*) from list_hub.trips where group_id='HH'`) === "1", "no trip in household 2");
+      record(`${tag}: write 5/8 trip items land in household 2`, Number(inFleet(`select count(*) from list_hub.trip_items where group_id='HH'`)) >= 1, "no trip_items in household 2");
 
       // 6 add more to the trip
-      const before6 = Number(inFleet(`select count(*) from list_hub.trip_items where household_id='HH'`));
+      const before6 = Number(inFleet(`select count(*) from list_hub.trip_items where group_id='HH'`));
       if (!(await page.locator("#trip-more").count())) {
-        const trip = inFleet(`select id from list_hub.trips where household_id='HH' limit 1`);
+        const trip = inFleet(`select id from list_hub.trips where group_id='HH' limit 1`);
         if (trip) await page.evaluate((id) => window.__lh.api.tripView(id), trip);
       }
       if (await page.locator("#trip-more").count()) {
@@ -191,7 +191,7 @@ async function run(tag, viewport, touch) {
         if (await page.locator("#att-add").count()) await tapOrClick(page, page.locator("#att-add"), touch);
         await page.waitForTimeout(1200);
       }
-      record(`${tag}: write 6/8 add to trip lands in household 2`, Number(inFleet(`select count(*) from list_hub.trip_items where household_id='HH'`)) > before6, "trip_items did not grow");
+      record(`${tag}: write 6/8 add to trip lands in household 2`, Number(inFleet(`select count(*) from list_hub.trip_items where group_id='HH'`)) > before6, "trip_items did not grow");
       if (await page.locator("#sheet [data-close]").count()) await tapOrClick(page, page.locator("#sheet [data-close]"), touch);
       await page.waitForTimeout(300);
 
@@ -206,7 +206,7 @@ async function run(tag, viewport, touch) {
         await tapOrClick(page, page.locator('#find-add [type="submit"]'), touch);
         await page.waitForTimeout(1200);
       }
-      record(`${tag}: write 7/8 find lands in household 2`, inFleet(`select count(*) from list_hub.finds where household_id='HH'`) === "1", "no find in household 2");
+      record(`${tag}: write 7/8 find lands in household 2`, inFleet(`select count(*) from list_hub.finds where group_id='HH'`) === "1", "no find in household 2");
 
       // 8 find_requests: find options
       if (!(await page.locator("#find-opts").count())) await page.evaluate((id) => { const it = window.__lh.S.items.find((x) => x.id === id); it && window.__lh.api.openFindOptions(it); }, F.tent);
@@ -214,7 +214,7 @@ async function run(tag, viewport, touch) {
         await tapOrClick(page, page.locator('#find-opts [type="submit"]'), touch);
         await page.waitForTimeout(1200);
       }
-      record(`${tag}: write 8/8 find request lands in household 2`, inFleet(`select count(*) from list_hub.find_requests where household_id='HH'`) === "1", "no find_request in household 2");
+      record(`${tag}: write 8/8 find request lands in household 2`, inFleet(`select count(*) from list_hub.find_requests where group_id='HH'`) === "1", "no find_request in household 2");
       if (await page.locator("#sheet [data-close]").count()) await tapOrClick(page, page.locator("#sheet [data-close]"), touch);
       await page.waitForTimeout(300);
       await tapOrClick(page, page.locator('.tab[data-kind="needs"]'), touch);
@@ -288,7 +288,7 @@ async function run(tag, viewport, touch) {
       const loaded = await waitApp(j.page);
       await j.page.waitForTimeout(600);
       const toast = await j.page.locator("#toast").innerText().catch(() => "");
-      const member = s.sql(`select role || '|' || display_name from list_hub.members where household_id='${FLEET}' and email='${JANE.email}'`);
+      const member = s.sql(`select role || '|' || display_name from list_hub.members where group_id='${FLEET}' and email='${JANE.email}'`);
       record(`${tag}: Jane joins Fleet Home as a member and sees its list`, loaded && member === "member|Jane" && (await j.page.locator(`#items .item[data-id="${F.milk}"]`).count()) === 1, `loaded ${loaded}, member "${member}"`);
       record(`${tag}: welcome toast and the invite is removed from the URL`, /Welcome to Fleet Home/.test(toast) && !(await j.page.evaluate(() => location.search)).includes("invite"), `toast "${toast}"`);
       await j.page.screenshot({ path: join(OUT, `${tag}-04-joined.png`) });
@@ -311,7 +311,7 @@ async function run(tag, viewport, touch) {
           await tapOrClick(page, page.locator("#admin-create-btn"), touch);
           await page.locator("#admin-fresh-link").waitFor({ timeout: 6000 }).catch(() => {});
         }
-        const made = s.sql(`select count(*)||'|'||(select count(*) from list_hub.lists l join list_hub.households h on h.id=l.household_id where h.name='Kim Home')||'|'||(select count(*) from list_hub.household_invites i join list_hub.households h on h.id=i.household_id where h.name='Kim Home' and i.role='owner' and i.email='kim@example.test') from list_hub.households where name='Kim Home'`);
+        const made = s.sql(`select count(*)||'|'||(select count(*) from list_hub.lists l join list_hub.households h on h.id=l.group_id where h.name='Kim Home')||'|'||(select count(*) from list_hub.household_invites i join list_hub.households h on h.id=i.household_id where h.name='Kim Home' and i.role='owner' and i.email='kim@example.test') from list_hub.households where name='Kim Home'`);
         const link = await page.locator("#admin-fresh-link").inputValue().catch(() => "");
         record(`${tag}: admin creates a household from the Menu (2 empty lists + owner invite link)`, hasAdmin && made === "1|2|1" && /\?invite=lhi_/.test(link), `admin section ${hasAdmin}, households|lists|invites ${made}`);
       } catch (err) { record(`${tag}: admin steps ran to the end`, false, String(err.message || err).split("\n")[0]); }

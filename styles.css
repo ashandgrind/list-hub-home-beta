@@ -37,7 +37,12 @@ button,
 input,
 select {
     font: inherit;
-    color: inherit
+    color: inherit;
+    background: var(--bg2)
+}
+select {
+    border: 1px solid var(--line);
+    border-radius: 12px
 }
 
 .hidden {
@@ -1164,23 +1169,34 @@ body:has(#sheet:not(.hidden)) .toast {
 }
 .agent-create {
     display: flex;
+    flex-wrap: wrap;
     gap: 8px;
     align-items: stretch
 }
-.agent-create input {
-    flex: 1 1 0;
+.agent-create input,
+.agent-create select {
+    flex: 1 1 140px;
     min-width: 0;
     background: var(--bg2);
     border: 1px solid var(--line);
     border-radius: 12px;
     padding: 11px 12px;
     outline: none;
-    font-size: 16px
+    font-size: 16px;
+    color: inherit;
+    -webkit-appearance: none;
+    appearance: none
 }
 .agent-create .btn {
     flex: 0 0 auto;
     white-space: nowrap;
     width: auto
+}
+.agent-create.list-create #new-list-name {
+    flex: 1 1 100%
+}
+.agent-create.list-create select {
+    flex: 1 1 110px
 }
 .agent-once {
     background: rgba(245, 165, 36, .12);

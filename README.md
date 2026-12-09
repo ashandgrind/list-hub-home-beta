@@ -1,6 +1,6 @@
 # List Hub
 
-Phone-friendly household lists for **Chris & Ellen**, with Shopping Buddy as the household shopping assistant.
+Phone-friendly group lists for **Chris & Ellen**, with Shopping Buddy as the shopping assistant. A group can be a household, roommates, or a shop crew.
 
 Live: **https://hq.cruxibl.com/listhub/** (primary; auto-deploys from `main`)
 
@@ -10,8 +10,8 @@ This repo is the source for the live two-list app (List + Wishlist, trip plannin
 
 ## Features
 
-- Email magic link + password fallback (household members and invited emails only)
-- **Households and invites**: each household has its own lists, stores and trips. A new person can start their own household from the sign-in screen. Any member can invite from Menu (7-day, one-use links). You can belong to several households and switch in Menu. Lists can be grouped by area of life (Home, Work, a two-person list).
+- Email magic link + password fallback (group members and invited emails only)
+- **Groups and invites**: each group has its own lists, stores and trips. Signup is invite-only by default (self-serve is a flag, off). Any member can invite from Menu (7-day, one-use links). You can belong to several groups and switch in Menu. Lists can be grouped by area of life (Home, Work, a two-person list).
 - **List** (everyday / groceries) and **Wishlist**
 - Auto-categories in two levels (section → aisle), local rules + `lh-categorize`, store prefs
 - List grouped by section with subsection headers (Produce first, Frozen near the end)
@@ -21,23 +21,23 @@ This repo is the source for the live two-list app (List + Wishlist, trip plannin
 - Wishlist detail sheet: notes, target price, store/source, links, **Finds** log
 - **Find options** on Wishlist items (once / daily / weekly research jobs for Shopping Buddy)
 - Shopping Buddy can poll due jobs and log Finds. See [docs/finds.md](docs/finds.md)
-- **AI agents**: Menu > AI agents (named `lh_` tokens with editable labels) plus **Export for AI** on the List tab. Any assistant can read the list, add items (with quantity, store, note), remove items (logged in `list_hub.item_removals`), and mark cart progress. See [docs/AGENT_API.md](docs/AGENT_API.md)
+- **AI agents**: Menu > AI agents (named `lh_` tokens with editable labels). Any assistant can read the list, add items (with quantity, store, note), remove items (logged in `list_hub.item_removals`), mark cart progress, and optionally look up Kroger aisles. See [docs/AGENT_API.md](docs/AGENT_API.md)
 
-## Households and invites
+## Groups and invites
 
-- **Start your own household.** On the sign-in screen tap **Start a household**, enter your email, and open the sign-in link. You will name the household and become its owner. It starts with a Home area, an empty List, and an empty Wishlist.
-- **Several households.** You can belong to more than one (join with an invite, or start another from Menu). Menu shows a switcher. The app shows one household at a time.
+- **Invite-only.** A new person gets in through an invite link or invite email. **Start a group** on the sign-in screen is hidden unless self-serve is turned on (`lh_set_self_serve_signup(true)`). People who already belong to a group can start another from Menu with no cap.
+- **Several groups.** You can belong to more than one (join with an invite, or start another from Menu). Menu shows a switcher. The app shows one group at a time.
 - **Areas of life.** Menu > Areas of life groups lists (Home, Work, Just us). The List and Wishlist tabs follow the area chips above the list when you have more than one area.
-- **Create a household (admin).** Menu > *Create a household (admin)* (shown only to admins), or in the Supabase SQL editor:
-  `select public.lh_admin_create_household('Household name', 'owner@example.com', 'Owner name');`
-  The new household gets an empty List and Wishlist (no items, no stores) and a one-use owner invite link. Send that link to the owner.
-- **Invite someone.** Any member: open Menu, enter their email (or leave it blank for a one-use link), tap **Invite**, then Copy, Share or Email the link. Links expire after 7 days or one use. People who already belong to another household can still join this one.
+- **Create a group (admin).** Menu > *Create a group (admin)* (shown only to admins), or in the Supabase SQL editor:
+  `select public.lh_admin_create_group('Group name', 'owner@example.com', 'Owner name');`
+  The new group gets an empty List and Wishlist (no items, no stores) and a one-use owner invite link. Send that link to the owner. The old name `lh_admin_create_household` still works.
+- **Invite someone.** Any member: open Menu, enter their email (or leave it blank for a one-use link), tap **Invite**, then Copy, Share or Email the link. Links expire after 7 days or one use. People who already belong to another group can still join this one.
 - **Cancel / resend.** Pending invites are listed under the form. Resend makes a new link and cancels the old one.
-- **Accept.** The invitee opens the link, signs in with the invited email (magic link or password), and lands in that household.
+- **Accept.** The invitee opens the link, signs in with the invited email (magic link or password), and lands in that group.
 
 ## TV and embed widget
 
-A read-only, login-free view of the household's main List for wall TVs and dashboards:
+A read-only, login-free view of the group's main List for wall TVs and dashboards:
 
 `https://<host>/listhub/embed#token=<embed token>&refresh=60`
 
@@ -81,11 +81,11 @@ Embed tokens (`list_hub.embed_tokens`) and the `lh_embed_list` RPC are in:
 
 Apply that file before using the embed. No edge function to deploy. Until it is applied, the embed page shows "This list link isn't working" and Menu > TV and embed says to apply the migration first.
 
-Phase one (self-serve signup, several households, list areas, store-list, scoped agent tokens) is in:
+Phase one (groups, invite-only signup, list areas, store-list, scoped agent tokens, Kroger aisle setting) is in:
 
 `supabase/migrations/20261209060000_list_hub_phase_one.sql`
 
-Apply that file on the same project **before** deploying the matching `lh-agent-api`. Do not apply it from this draft PR; review first. It is additive: existing households, the house portal token, and the current app keep working. It does not change Auth or non-List-Hub tables. After it is applied, deploy `lh-agent-api` (JWT verification still OFF) so `GET /store-list` and token scopes are live. OpenAPI version becomes `1.2.0`.
+Apply that file on the same project **before** deploying the matching app and `lh-agent-api`. Do not apply it from this draft PR; review first. There is no degrade path: migrate first, then deploy. Existing group rows (formerly households), the house portal token, and Shopping Buddy keep working via compatibility views and deprecated aliases. It does not change Auth or non-List-Hub tables. After it is applied, deploy `lh-agent-api` (JWT verification still OFF). OpenAPI version becomes `1.3.0`. Future plan limits (not enforced): see [docs/PRODUCT_DECISIONS.md](docs/PRODUCT_DECISIONS.md).
 
 ## Deploy
 

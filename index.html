@@ -43,7 +43,7 @@
     <div class="gate-card">
       <div class="logo">🛒</div>
       <h1>List Hub</h1>
-      <p class="sub" id="gate-sub">Shared household lists</p>
+      <p class="sub" id="gate-sub">Shared group lists</p>
       <div id="invite-banner" class="invite-banner hidden" role="status"></div>
       <div class="auth-tabs" role="tablist">
         <button type="button" class="auth-tab active" data-auth="magic">Email link</button>
@@ -79,25 +79,25 @@
       </div>
       <p id="gate-error" class="error hidden"></p>
       <p id="gate-info" class="info hidden"></p>
-      <p class="hint" id="signup-hint">New here? You can start your own household. Enter your email, tap Start a household, then send yourself a sign-in link.</p>
-      <button id="signup-start-btn" class="btn ghost wide" type="button">Start a household</button>
+      <p class="hint hidden" id="signup-hint">New here? You can start your own group. Enter your email, tap Start a group, then send yourself a sign-in link.</p>
+      <button id="signup-start-btn" class="btn ghost wide hidden" type="button">Start a group</button>
     </div>
   </div>
 
   <div id="setup" class="screen gate hidden">
     <div class="gate-card">
       <div class="logo">🛒</div>
-      <h1>Name your household</h1>
+      <h1>Name your group</h1>
       <p class="sub" id="setup-sub">Your lists live here. You can join others later with an invite.</p>
       <label class="field">
-        <span>Household name</span>
+        <span>Group name</span>
         <input id="setup-hh-name" type="text" maxlength="80" placeholder="e.g. The Smiths" enterkeyhint="next">
       </label>
       <label class="field">
         <span>Your name</span>
         <input id="setup-display-name" type="text" maxlength="80" placeholder="What should lists call you?" enterkeyhint="done">
       </label>
-      <button id="setup-create-btn" class="btn primary" type="button">Create household</button>
+      <button id="setup-create-btn" class="btn primary" type="button">Create group</button>
       <p id="setup-error" class="error hidden"></p>
       <p class="hint">You can invite people from Menu after this.</p>
     </div>
@@ -150,7 +150,6 @@
     <main id="items" class="items"></main>
     <div class="bottom-bar" id="plan-bar">
       <button id="plan-btn" class="btn primary" type="button">🛒 Plan a trip</button>
-      <button id="export-ai-btn" class="btn" type="button">📤 Export for AI</button>
     </div>
   </div>
 

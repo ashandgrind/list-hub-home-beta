@@ -2,6 +2,9 @@
 GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA list_hub TO authenticated, service_role;
 GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA public TO authenticated, service_role;
 REVOKE ALL ON public.lh_agent_tokens FROM authenticated;
+REVOKE ALL ON list_hub.group_invites FROM PUBLIC, anon, authenticated;
+REVOKE ALL ON list_hub.household_invites FROM PUBLIC, anon, authenticated;
+GRANT SELECT, INSERT, UPDATE, DELETE ON list_hub.group_invites TO service_role;
 GRANT EXECUTE ON ALL FUNCTIONS IN SCHEMA list_hub TO authenticated, service_role;
 -- Keep explicit REVOKEs from migrations (e.g. service-role-only RPCs) intact.
 DO $$

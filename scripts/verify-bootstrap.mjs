@@ -25,11 +25,16 @@ window.LH_BOOT_CALLS = 0;
 (function () {
   var SESSION = { access_token: "test-token", user: { id: "u1", email: "christian@cruxibl.com" } };
   var BOOT = {
-    member: { household_id: "hh1", email: "christian@cruxibl.com", display_name: "Chris", role: "owner", user_id: "u1" },
+    member: { group_id: "hh1", household_id: "hh1", email: "christian@cruxibl.com", display_name: "Chris", role: "owner", user_id: "u1" },
+    group: { id: "hh1", name: "Test Home" },
+    household: { id: "hh1", name: "Test Home" },
+    groups: [{ id: "hh1", name: "Test Home", role: "owner", active: true }],
+    households: [{ id: "hh1", name: "Test Home", role: "owner", active: true }],
+    areas: [{ id: "a-home", name: "Home", slug: "home", sort_order: 0 }],
     stores: [{ id: "s1", slug: "publix", name: "Publix", kind: "grocery", sort_order: 1, app_hint: null }],
     lists: [
-      { id: "l-needs", slug: "needs", name: "List", kind: "needs", status: "open" },
-      { id: "l-wish", slug: "wish", name: "Wishlist", kind: "wish", status: "open" }
+      { id: "l-needs", slug: "needs", name: "List", kind: "needs", status: "open", area_id: "a-home" },
+      { id: "l-wish", slug: "wish", name: "Wishlist", kind: "wish", status: "open", area_id: "a-home" }
     ],
     items: [
       { id: "i1", list_id: "l-needs", name: "Shredded lettuce", qty: null, status: "needed", discreet: false, created_by: "Chris", category: "Food", category_source: "local", barcode: null, preferred_store_id: "s1" },
@@ -75,6 +80,18 @@ window.LH_BOOT_CALLS = 0;
           if (name === "lh_bootstrap") {
             window.LH_BOOT_CALLS++;
             return Promise.resolve({ data: BOOT, error: null });
+          }
+          if (name === "lh_self_serve_signup") {
+            return Promise.resolve({ data: false, error: null });
+          }
+          if (name === "lh_list_invites") {
+            return Promise.resolve({ data: [], error: null });
+          }
+          if (name === "lh_is_admin") {
+            return Promise.resolve({ data: false, error: null });
+          }
+          if (name === "lh_list_embed_tokens") {
+            return Promise.resolve({ data: [], error: null });
           }
           if (name === "lh_list_agent_tokens") {
             return Promise.resolve({ data: window.LH_AGENT_TOKENS || [], error: null });
@@ -234,26 +251,15 @@ async function run(browserType, name) {
     };
   });
   if (!chrome.hasMenu) fail("Menu button missing or not visible");
-  if (!chrome.hasExport) fail("Export for AI button missing or not visible");
-  if (chrome.planHidden) fail("plan/export bar hidden on List tab");
+  if (chrome.hasExport) fail("Export for AI button should be gone");
+  if (chrome.planHidden) fail("plan bar hidden on List tab");
   if (chrome.overflow) fail("horizontal overflow at 390px on list");
   if (!chrome.hasFormat) fail("formatOpenListMarkdown not exported");
-  if (!/# List Hub — List/.test(chrome.markdown)) fail("export markdown missing title");
-  if (!/## Publix/.test(chrome.markdown) || !/## Any store/.test(chrome.markdown)) fail("export markdown not grouped by store: " + chrome.markdown);
-  if (!/### Food/.test(chrome.markdown) || !/#### Produce/.test(chrome.markdown)) fail("export markdown not grouped by section: " + chrome.markdown);
-  if (!/- \[ \] Chicken — 2 lb/.test(chrome.markdown)) fail("export markdown missing qty line: " + chrome.markdown);
-
-  await page.evaluate(function () {
-    window.__lhShared = null;
-    navigator.share = function (payload) {
-      window.__lhShared = payload;
-      return Promise.resolve();
-    };
-  });
-  await page.click("#export-ai-btn");
-  await page.waitForFunction(function () { return !!window.__lhShared; }, null, { timeout: 4000 });
-  const shared = await page.evaluate(function () { return window.__lhShared; });
-  if (!shared || !/List Hub — List/.test(shared.text || "")) fail("Export for AI did not share markdown");
+  if (!/# List Hub - List/.test(chrome.markdown)) fail("list markdown missing title");
+  if (/—|–/.test(chrome.markdown)) fail("list markdown still uses em or en dashes");
+  if (!/## Publix/.test(chrome.markdown) || !/## Any store/.test(chrome.markdown)) fail("list markdown not grouped by store: " + chrome.markdown);
+  if (!/### Food/.test(chrome.markdown) || !/#### Produce/.test(chrome.markdown)) fail("list markdown not grouped by section: " + chrome.markdown);
+  if (!/- \[ \] Chicken - 2 lb/.test(chrome.markdown)) fail("list markdown missing qty line: " + chrome.markdown);
 
   await page.click("#menu-btn");
   await page.waitForSelector("#agent-token-name", { timeout: 5000 });
@@ -273,6 +279,22 @@ async function run(browserType, name) {
   if (!/Set a password/i.test(menu.text)) fail("narrow menu missing Set a password");
   if (!/lh-agent-api/.test(menu.url)) fail("API base URL missing: " + menu.url);
   if (menu.overflow) fail("AI agents sheet overflows horizontally at 390px");
+
+  const addList = await page.evaluate(function () {
+    var wrap = document.querySelector("#list-create-btn") && document.querySelector("#list-create-btn").closest(".agent-create");
+    var name = document.getElementById("new-list-name");
+    var kind = document.getElementById("new-list-kind");
+    var area = document.getElementById("new-list-area");
+    if (!wrap || !name) return { ok: false, why: "add-list row missing" };
+    var wrapRect = wrap.getBoundingClientRect();
+    var nameRect = name.getBoundingClientRect();
+    var kindWhite = kind && getComputedStyle(kind).backgroundColor.replace(/\s/g, "") === "rgb(255,255,255)";
+    var areaWhite = area && getComputedStyle(area).backgroundColor.replace(/\s/g, "") === "rgb(255,255,255)";
+    var clipped = nameRect.right > wrapRect.right + 2 || nameRect.width < 80;
+    var wrapOverflow = wrap.scrollWidth > wrap.clientWidth + 8;
+    return { ok: !clipped && !wrapOverflow && !kindWhite && !areaWhite, clipped: clipped, wrapOverflow: wrapOverflow, kindWhite: kindWhite, areaWhite: areaWhite, nameWidth: nameRect.width };
+  });
+  if (!addList.ok) fail("390px Add list wrap failed: " + JSON.stringify(addList));
 
   await page.fill("#agent-token-name", "Grok Bot");
   await page.click("#agent-create-btn");
