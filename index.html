@@ -6,7 +6,7 @@
   <meta name="theme-color" content="#0f1419">
   <meta name="apple-mobile-web-app-capable" content="yes">
   <title>List Hub</title>
-  <meta name="list-hub-build" content="lh8-households">
+  <meta name="list-hub-build" content="lh9-phase-one">
   <link rel="preconnect" href="https://dphkvcdohqsvefbdhsfx.supabase.co" crossorigin>
   <link rel="preconnect" href="https://dphkvcdohqsvefbdhsfx.supabase.co">
   <link rel="stylesheet" href="styles.css">
@@ -79,6 +79,27 @@
       </div>
       <p id="gate-error" class="error hidden"></p>
       <p id="gate-info" class="info hidden"></p>
+      <p class="hint" id="signup-hint">New here? You can start your own household. Enter your email, tap Start a household, then send yourself a sign-in link.</p>
+      <button id="signup-start-btn" class="btn ghost wide" type="button">Start a household</button>
+    </div>
+  </div>
+
+  <div id="setup" class="screen gate hidden">
+    <div class="gate-card">
+      <div class="logo">🛒</div>
+      <h1>Name your household</h1>
+      <p class="sub" id="setup-sub">Your lists live here. You can join others later with an invite.</p>
+      <label class="field">
+        <span>Household name</span>
+        <input id="setup-hh-name" type="text" maxlength="80" placeholder="e.g. The Smiths" enterkeyhint="next">
+      </label>
+      <label class="field">
+        <span>Your name</span>
+        <input id="setup-display-name" type="text" maxlength="80" placeholder="What should lists call you?" enterkeyhint="done">
+      </label>
+      <button id="setup-create-btn" class="btn primary" type="button">Create household</button>
+      <p id="setup-error" class="error hidden"></p>
+      <p class="hint">You can invite people from Menu after this.</p>
     </div>
   </div>
 
@@ -98,6 +119,7 @@
       <button class="tab active" data-kind="needs" type="button">List<span class="n" id="n-needs"></span></button>
       <button class="tab" data-kind="wish" type="button">Wishlist<span class="n" id="n-wish"></span></button>
     </nav>
+    <div id="area-bar" class="chips hidden"></div>
     <div id="trip-banners"></div>
     <form id="add-form" class="add-form" autocomplete="off">
       <div class="name-row">

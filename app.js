@@ -524,7 +524,7 @@ function lhAuthRedirect() {
     }
 
     function y(e) {
-        document.documentElement.className = "", l("#splash").classList.toggle("hidden", "splash" !== e), l("#gate").classList.toggle("hidden", "gate" !== e), l("#app").classList.toggle("hidden", "app" !== e), w.view = e
+        document.documentElement.className = "", l("#splash").classList.toggle("hidden", "splash" !== e), l("#gate").classList.toggle("hidden", "gate" !== e), l("#setup") && l("#setup").classList.toggle("hidden", "setup" !== e), l("#app").classList.toggle("hidden", "app" !== e), w.view = e
     }
 
     // The signed-in member's household, from lh_bootstrap. Never hardcoded.
@@ -578,7 +578,8 @@ function lhAuthRedirect() {
         if ("used" === r.status || "used" === r.error) return "This invite" + where + " was already used. Ask " + who + " for a new one if you still need to join.";
         if ("cancelled" === r.status || "cancelled" === r.error) return "This invite" + where + " was cancelled. Ask " + who + " for a new one.";
         if ("wrong_email" === r.error) return "This invite" + where + " is for " + (r.email_hint || "a different email") + ". Sign out and sign in with that address.";
-        if ("already_member" === r.error) return "You’re already in a household. List Hub supports one household per person for now.";
+        if ("already_member" === r.error) return "You’re already in " + (r.household_name || "this household") + ".";
+        if ("too_many_households" === r.error) return "You’re already in as many households as List Hub allows. Leave one before joining another.";
         return "This invite link isn’t valid. Ask for a new one."
     }
 
@@ -637,6 +638,10 @@ function lhAuthRedirect() {
         kind: localStorage.getItem("lh5-kind") || "needs",
         stores: [],
         lists: [],
+        areas: [],
+        households: [],
+        activeAreaId: null,
+        aisleOrders: {},
         items: [],
         history: [],
         prefs: [],
@@ -703,8 +708,14 @@ function lhAuthRedirect() {
     }
 
     function E(e) {
-        w.member = e.member, w.stores = e.stores || [], w.lists = e.lists || [], w.items = e.items || [], w.history = e.history || [], w.prefs = e.prefs || [], w.cats = e.cats || {}, w.subcats = e.subcats || {}, w.trips = e.trips || [], w.displayName = e.member && e.member.display_name || "Member", w.who = p(w.displayName) || "member";
+        w.member = e.member, w.stores = e.stores || [], w.lists = e.lists || [], w.items = e.items || [], w.history = e.history || [], w.prefs = e.prefs || [], w.cats = e.cats || {}, w.subcats = e.subcats || {}, w.trips = e.trips || [], w.areas = e.areas || [], w.households = e.households || [], w.aisleOrders = e.aisle_orders || {}, w.displayName = e.member && e.member.display_name || "Member", w.who = p(w.displayName) || "member";
         e.household && e.household.name && (w.householdName = String(e.household.name).trim());
+        try {
+            var savedArea = localStorage.getItem("lh-area:" + hhId());
+            w.activeAreaId = savedArea && w.areas.some(function(a) { return a.id === savedArea; }) ? savedArea : (w.areas[0] && w.areas[0].id) || null
+        } catch (err) {
+            w.activeAreaId = w.areas[0] && w.areas[0].id || null
+        }
         if ((e.items || []).some(function(t) {
                 return t && Object.prototype.hasOwnProperty.call(t, "subsection")
             })) w.hasSubcol = !0;
@@ -712,11 +723,29 @@ function lhAuthRedirect() {
             t && t.name_key && t.subsection && (w.subcats[t.name_key] = t.subsection)
         })
     }
-    async function lhBootstrap() {
-        var e = await _().rpc("lh_bootstrap");
+    async function lhBootstrap(householdId) {
+        var e = await _().rpc("lh_bootstrap", householdId ? { p_household_id: householdId } : {});
         if (e.error) throw e.error;
         setTimeout(loadRepurchase, 0);
         return e.data
+    }
+
+    var SIGNUP_KEY = "lh-signup";
+    function signupIntent() {
+        try { return localStorage.getItem(SIGNUP_KEY) === "1" } catch (e) { return !1 }
+    }
+    function setSignupIntent(on) {
+        try { on ? localStorage.setItem(SIGNUP_KEY, "1") : localStorage.removeItem(SIGNUP_KEY) } catch (e) {}
+    }
+
+    function showSetup() {
+        y("setup");
+        var email = w.session && w.session.user && w.session.user.email || "";
+        var local = email.split("@")[0] || "";
+        var guessed = local.replace(/[._+-]+/g, " ");
+        guessed = guessed ? guessed.charAt(0).toUpperCase() + guessed.slice(1) : "";
+        l("#setup-display-name") && !l("#setup-display-name").value && (l("#setup-display-name").value = guessed);
+        l("#setup-error") && l("#setup-error").classList.add("hidden")
     }
     async function x(e) {
         if (T) return T;
@@ -735,8 +764,13 @@ function lhAuthRedirect() {
                 var inv = pendingInvite(),
                     joined = inv ? await acceptInvite(inv) : null;
                 var a = await lhBootstrap();
-                if (d("bootstrap"), !a || !a.member) return await _().auth.signOut(), y("gate"), void v(joined && !joined.ok && "network" !== joined.error ? inviteProblem(joined) : "This email isn’t on a List Hub household yet. Ask someone in your household to send you an invite.");
+                if (d("bootstrap"), !a || !a.member) {
+                    if (joined && !joined.ok && "network" !== joined.error && joined.error !== "already_member") y("gate"), v(inviteProblem(joined));
+                    else showSetup();
+                    return
+                }
                 joined && (joined.ok && !joined.already ? f("Welcome to " + (joined.household_name || "your household") + "!", 5e3) : joined.ok || "network" === joined.error || f(inviteProblem(joined), 7e3));
+                setSignupIntent(!1);
                 E(a), L(t, a), w.loadedAt = Date.now(), a.member.user_id || _().rpc("lh_claim_member").then(function() {}, function() {}), await hydrateExtras(), y("app"), se(), g(""), d("signedIn"), P(), H()
             } catch (e) {
                 d("bootstrapErr"), n ? g("Offline — showing saved list (" + (e.message || "network") + ")", !0) : (y("gate"), v("Signed in, but couldn’t load your list: " + (e.message || "network error") + ". Try again."))
@@ -790,7 +824,7 @@ function lhAuthRedirect() {
         t.disabled = !0, t.textContent = "Sending…";
         try {
             var n = await I(e);
-            if (n && !n.member) return v("That email isn’t on a List Hub household yet. Ask a household member for an invite link.");
+            if (n && !n.member && !signupIntent()) return v("That email isn’t on a List Hub household yet. Ask a household member for an invite, or tap Start a household.");
             var a = await _().auth.signInWithOtp({
                 email: e,
                 options: {
@@ -818,7 +852,8 @@ function lhAuthRedirect() {
     // bind until the shell matches so login is not killed mid-init.
     var REQUIRED_IDS = [
         "login-email", "magic-btn", "barcode-btn", "scan-modal", "scan-close",
-        "scan-file-btn", "scan-video", "scan-hint", "toast", "voice-confirm"
+        "scan-file-btn", "scan-video", "scan-hint", "toast", "voice-confirm",
+        "setup", "setup-hh-name", "setup-create-btn", "signup-start-btn", "area-bar"
     ];
     function missingRequiredId(root) {
         var doc = root || document;
@@ -893,7 +928,7 @@ function lhAuthRedirect() {
             });
             if (a.error) {
                 var i = await I(e);
-                return i && !i.member ? v("That email isn’t on a List Hub household yet.") : i && !i.account ? j("There’s no account for <b>" + h(e) + "</b> yet. Tap <b>Create my password</b> to make one with the password you typed.", !1, !0) : i && !i.password_set ? j("<b>This account doesn’t have a password yet.</b> It was created with an email sign-in link, so no password you’ve used elsewhere will work here. Tap below to get a one-time link that lets you choose a password (or just use the Email link tab).", !0, !1) : j("That password didn’t match. Forgot it? Tap below and we’ll email you a link to set a new one.", !0, !1)
+                return i && !i.member && !signupIntent() ? v("That email isn’t on a List Hub household yet. Tap Start a household if you want to make one.") : i && !i.account ? j("There’s no account for <b>" + h(e) + "</b> yet. Tap <b>Create my password</b> to make one with the password you typed.", !1, !0) : i && !i.password_set ? j("<b>This account doesn’t have a password yet.</b> It was created with an email sign-in link, so no password you’ve used elsewhere will work here. Tap below to get a one-time link that lets you choose a password (or just use the Email link tab).", !0, !1) : j("That password didn’t match. Forgot it? Tap below and we’ll email you a link to set a new one.", !0, !1)
             }
             await x(a.data.session)
         } catch (e) {
@@ -906,7 +941,7 @@ function lhAuthRedirect() {
         var e = p(l("#pw-email").value || l("#login-email").value);
         if (v(""), !e) return v("Enter your email first");
         var t = await I(e);
-        if (t && !t.member) return v("That email isn’t on a List Hub household yet.");
+        if (t && !t.member && !signupIntent()) return v("That email isn’t on a List Hub household yet. Tap Start a household if you want to make one.");
         if (t && !t.account) return j("No account for this email yet — type the password you want and tap <b>Create my password</b>.", !1, !0);
         var n = await _().auth.resetPasswordForEmail(e, {
             redirectTo: lhAuthRedirect()
@@ -974,7 +1009,7 @@ function lhAuthRedirect() {
             t = l("#pw-password").value || "";
         if (v(""), !e || t.length < 6) return v("Type your email and a password (6+ characters)");
         var n = await I(e);
-        if (n && !n.member) return v("That email isn’t on a List Hub household yet.");
+        if (n && !n.member && !signupIntent()) return v("That email isn’t on a List Hub household yet. Tap Start a household if you want to make one.");
         var a = await _().auth.signUp({
             email: e,
             password: t,
@@ -986,9 +1021,51 @@ function lhAuthRedirect() {
             }
         });
         return a.error ? v(A(a.error.message)) : a.data.session ? x(a.data.session) : void j("Account created — check your email to confirm, then sign in.", !1, !1)
-    }, l("#pw-forgot").onclick = function(e) {
+    },     l("#pw-forgot").onclick = function(e) {
         e.preventDefault(), R()
-    }, l("#pw-email").addEventListener("change", async function() {
+    };
+    l("#signup-start-btn") && (l("#signup-start-btn").onclick = function() {
+        setSignupIntent(!0);
+        b("Enter your email above, then send a sign-in link. After you open it you'll name the household.");
+        v("");
+        l("#login-email") && l("#login-email").focus()
+    });
+    l("#setup-create-btn") && (l("#setup-create-btn").onclick = async function() {
+        var btn = l("#setup-create-btn"),
+            err = l("#setup-error"),
+            name = (l("#setup-hh-name") && l("#setup-hh-name").value || "").trim(),
+            display = (l("#setup-display-name") && l("#setup-display-name").value || "").trim();
+        if (err && (err.textContent = "", err.classList.add("hidden")), !name) {
+            if (err) { err.textContent = "Give the household a name."; err.classList.remove("hidden") }
+            return
+        }
+        btn.disabled = !0; btn.textContent = "Creating…";
+        try {
+            var r = await _().rpc("lh_create_own_household", { p_name: name, p_display_name: display || null });
+            if (r.error) {
+                var msg = r.error.message || "Could not create the household.";
+                if (err) { err.textContent = msg; err.classList.remove("hidden") }
+                return
+            }
+            setSignupIntent(!1);
+            var boot = await lhBootstrap(r.data && r.data.household_id);
+            if (!boot || !boot.member) {
+                if (err) { err.textContent = "Created, but could not load the household. Try signing in again."; err.classList.remove("hidden") }
+                return
+            }
+            E(boot);
+            try { L(p(w.session.user.email), boot) } catch (e2) {}
+            w.loadedAt = Date.now();
+            await hydrateExtras();
+            y("app"); se(); g(""); P();
+            f("Welcome to " + (boot.household && boot.household.name || name) + "!", 5e3)
+        } catch (e) {
+            if (err) { err.textContent = e.message || "Could not create the household."; err.classList.remove("hidden") }
+        } finally {
+            btn.disabled = !1; btn.textContent = "Create household"
+        }
+    });
+    l("#pw-email").addEventListener("change", async function() {
         var e = p(this.value);
         if (e) {
             var t = ++q,
@@ -1140,10 +1217,18 @@ function lhAuthRedirect() {
     }
 
     function X(e) {
+        var area = w.activeAreaId;
+        var inArea = function(t) {
+            return !area || !t.area_id || t.area_id === area
+        };
         return w.lists.find(function(t) {
+            return t.kind === e && inArea(t)
+        }) || w.lists.find(function(t) {
             return t.kind === e
-        }) || ("needs" === e ? w.lists.find(function(e) {
-            return "grocery" === e.kind
+        }) || ("needs" === e ? w.lists.find(function(t) {
+            return "grocery" === t.kind && inArea(t)
+        }) || w.lists.find(function(t) {
+            return "grocery" === t.kind
         }) : null)
     }
 
@@ -1302,7 +1387,27 @@ function lhAuthRedirect() {
 
     function se() {
         if (w.member) {
-            l("#who-line").textContent = "Signed in as " + w.displayName, u(".tab").forEach(function(e) {
+            l("#who-line").textContent = "Signed in as " + w.displayName + (w.householdName ? " · " + w.householdName : "");
+            var areaBar = l("#area-bar");
+            if (areaBar) {
+                if ((w.areas || []).length > 1) {
+                    areaBar.classList.remove("hidden");
+                    areaBar.innerHTML = w.areas.map(function(a) {
+                        return '<button type="button" class="chip-btn' + (w.activeAreaId === a.id ? " on" : "") + '" data-area="' + h(a.id) + '">' + h(a.name) + "</button>"
+                    }).join("");
+                    u("#area-bar [data-area]").forEach(function(btn) {
+                        btn.onclick = function() {
+                            w.activeAreaId = btn.getAttribute("data-area");
+                            try { localStorage.setItem("lh-area:" + hhId(), w.activeAreaId) } catch (err) {}
+                            se()
+                        }
+                    })
+                } else {
+                    areaBar.classList.add("hidden");
+                    areaBar.innerHTML = ""
+                }
+            }
+            u(".tab").forEach(function(e) {
                 e.classList.toggle("active", e.dataset.kind === w.kind)
             }), l("#n-needs").textContent = $("needs").length || "", l("#n-wish").textContent = $("wish").length || "";
             var e = l("#item-store"),
@@ -2524,33 +2629,40 @@ function lhAuthRedirect() {
         function agentInstructionsSnippet() {
             var base = agentApiBaseUrl();
             return [
-                "You are helping " + agentHouseholdName() + " keep its List Hub grocery list. You can read the list, add items, remove items, and mark progress while shopping.",
+                "You are helping " + agentHouseholdName() + " keep its List Hub grocery list. You can read the list, build a store walk list, add items, remove items, and mark progress while shopping.",
                 "",
                 "API base: " + base,
                 "Send this header on every request:",
                 "  Authorization: Bearer <the lh_ token from List Hub, Menu, AI agents>",
+                "Call GET " + base + "/me first to see this token's capability (read or write) and whether it covers the whole household or one list.",
                 "Items you add show in the app with this token's label as who added them.",
                 "",
                 "READ",
+                "  GET " + base + "/me",
+                "    Token, household, lists, and stores.",
                 "  GET " + base + "/list?format=json&status=open",
                 "    Open grocery list. JSON includes each item's id, which you need for any change.",
                 "  GET " + base + "/list?format=markdown&status=open",
                 "    Same list, grouped by store, then section.",
                 "  GET " + base + "/wishlist?format=json&status=open",
                 "    Open wishlist.",
+                "  GET " + base + "/store-list?store=Publix&format=json",
+                "    Open List items for that store (preferred for it, plus items with no store), grouped in walk order. Uses the household's aisle order for that store when they have set one; otherwise the app's default aisle order. Do not scrape or log into any store site.",
+                "  GET " + base + "/stores",
+                "    Household stores (name, slug, id).",
                 "",
-                "ADD (grocery list only)",
+                "ADD (write tokens only; grocery list by default)",
                 "  POST " + base + "/items",
                 "  { \"name\": \"beef jerky\", \"quantity\": \"2\", \"store\": \"Publix\", \"note\": \"original flavor\" }",
-                "    name is required (up to 200 characters). quantity (up to 60), store, and note (up to 240) are optional.",
+                "    name is required (up to 200 characters). quantity (up to 60), store, note (up to 240), and list_id are optional.",
                 "    store must be one of the household's stores (name, slug, or id). An unknown store returns 400 with the list of store names.",
                 "",
-                "REMOVE",
+                "REMOVE (write tokens only)",
                 "  POST " + base + "/items/{id}/remove",
                 "    Deletes the item from the List or Wishlist, same as the remove button in the app. It is logged, and it does not count as a purchase.",
                 "    If it was bought, use status bought instead so the purchase is recorded.",
                 "",
-                "PROGRESS WHILE SHOPPING",
+                "PROGRESS WHILE SHOPPING (write tokens only)",
                 "  POST " + base + "/items/{id}/status",
                 "  { \"status\": \"in_cart\" | \"bought\" | \"unavailable\", \"store\": \"Publix\", \"note\": \"optional\" }",
                 "    in_cart: you put it in a store cart. It stays on the list.",
@@ -2563,9 +2675,9 @@ function lhAuthRedirect() {
                 "- Check the list before adding. Do not add something that is already on it.",
                 "- Confirm with the person before removing more than one item.",
                 "- Only change items when the person asks. Use ids from your latest GET, never guess an id.",
-                "- Group by preferred store, then section. If the preferred store is empty, ask which store they are shopping.",
-                "- Do not invent items. Do not spend money. Do not email or message anyone.",
-                "- 401 means the token is wrong or revoked. 429 means wait a minute and try again."
+                "- For a store trip, prefer GET /store-list?store=... over grouping the full list yourself.",
+                "- Do not invent items. Do not spend money. Do not email or message anyone. Do not scrape store websites.",
+                "- 401 means the token is wrong or revoked. 403 means the token is read-only or not allowed on that list. 429 means wait a minute and try again."
             ].join("\n")
         }
 
@@ -2763,8 +2875,12 @@ function lhAuthRedirect() {
                 if (!tokenName) return f("Name this agent first (e.g. Grok Bot).");
                 createBtn.disabled = !0;
                 try {
+                    var cap = (l("#agent-token-cap") && l("#agent-token-cap").value) || "write";
+                    var listId = (l("#agent-token-list") && l("#agent-token-list").value) || null;
                     var created = await _().rpc("lh_create_agent_token", {
-                        name: tokenName
+                        name: tokenName,
+                        p_capability: cap,
+                        p_list_id: listId || null
                     });
                     if (created.error) return g(agentRpcErrorMessage(created.error), !0), void f(agentRpcErrorMessage(created.error), 5e3);
                     agentSettingsFresh = created.data;
@@ -2877,7 +2993,7 @@ function lhAuthRedirect() {
         function inviteRpcError(err) {
             var msg = err && (err.message || err.details || String(err)) || "Request failed";
             if (/could not find the function|schema cache|PGRST202/i.test(msg)) return "Invites aren’t on the server yet. Apply the households migration first.";
-            if (/already_member/i.test(msg)) return "That email already belongs to a household. List Hub supports one household per person for now.";
+            if (/already_member/i.test(msg)) return "That email already belongs to this household.";
             if (/too_many_invites/i.test(msg)) return "Too many pending invites. Cancel a few first.";
             if (/not_allowed|42501/i.test(msg)) return "Only household members can do that.";
             return msg
@@ -2931,7 +3047,31 @@ function lhAuthRedirect() {
             var who = members.length ? members.map(function(m) {
                 return h(m.display_name) + ("owner" === m.role ? " (owner)" : "")
             }).join(", ") : "";
-            return '<div class="agent-sec" id="household-sec"><h3>' + h(name) + "</h3>" + (who ? '<p class="hint" style="margin-top:0">Members: ' + who + "</p>" : "") +
+            var households = w.households || [];
+            var switcher = households.length > 1 ? '<div class="hh-switch">' + households.map(function(hh) {
+                return '<button type="button" class="chip-btn' + (hh.active ? " on" : "") + '" data-switch-hh="' + h(hh.id) + '">' + h(hh.name) + (hh.active ? " (here)" : "") + "</button>"
+            }).join("") + "</div>" : "";
+            var areaRows = (w.areas || []).map(function(a) {
+                var lists = (w.lists || []).filter(function(li) { return li.area_id === a.id });
+                var listNames = lists.map(function(li) { return li.name }).join(", ") || "no lists yet";
+                return '<div class="agent-row"><div class="agent-row-main"><strong>' + h(a.name) + '</strong><p class="meta">' + h(listNames) + "</p></div></div>"
+            }).join("");
+            var aisleStores = (w.stores || []).map(function(s) {
+                return '<option value="' + h(s.id) + '">' + h(s.name) + "</option>"
+            }).join("");
+            return '<div class="agent-sec" id="households-sec"><h3>Your households</h3><p class="hint" style="margin-top:0">' + (households.length > 1 ? "You belong to more than one. Tap to switch." : "You can start another household, or join one with an invite.") + "</p>" + switcher +
+                '<div class="agent-create"><input id="own-hh-name" type="text" maxlength="80" placeholder="New household name"><button type="button" class="btn primary" id="own-hh-create-btn">Start another</button></div></div>' +
+                '<div class="agent-sec" id="areas-sec"><h3>Areas of life</h3><p class="hint" style="margin-top:0">Group lists by Home, Work, a two-person list, and so on. The List and Wishlist tabs follow the area you pick above the list.</p>' +
+                (areaRows || '<p class="hint">Home is created for you.</p>') +
+                '<div class="agent-create"><input id="area-name" type="text" maxlength="80" placeholder="Area name (Work, Just us…)"><button type="button" class="btn primary" id="area-create-btn">Add area</button></div>' +
+                '<div class="agent-create" style="margin-top:8px"><input id="new-list-name" type="text" maxlength="80" placeholder="New list name"><select id="new-list-kind"><option value="needs">List</option><option value="wish">Wishlist</option></select><select id="new-list-area">' +
+                (w.areas || []).map(function(a) { return '<option value="' + h(a.id) + '">' + h(a.name) + "</option>" }).join("") +
+                '</select><button type="button" class="btn primary" id="list-create-btn">Add list</button></div></div>' +
+                '<div class="agent-sec" id="aisle-sec"><h3>Store aisle order</h3><p class="hint" style="margin-top:0">Walk order at each store (one aisle per line). An AI uses this when it builds a store list. If you leave it blank, List Hub uses its default Produce-to-Frozen order. We never log into a store site.</p>' +
+                '<select id="aisle-store">' + aisleStores + '</select>' +
+                '<div class="aisle-editor" style="margin-top:8px"><textarea id="aisle-text" placeholder="Produce&#10;Dairy &amp; Eggs&#10;Frozen"></textarea></div>' +
+                '<button type="button" class="btn sm" id="aisle-save-btn" style="margin-top:8px">Save aisle order</button></div>' +
+                '<div class="agent-sec" id="household-sec"><h3>' + h(name) + "</h3>" + (who ? '<p class="hint" style="margin-top:0">Members: ' + who + "</p>" : "") +
                 '<p class="hint" style="margin-top:0">Invite someone to this household. Add their email so only they can join, or leave it blank for a one-time link. Invites expire after 7 days or one use.</p>' +
                 '<div class="agent-create invite-create"><input id="invite-email" type="email" inputmode="email" autocomplete="off" placeholder="Their email (optional)"><input id="invite-name" type="text" maxlength="80" placeholder="Name (optional)"><button type="button" class="btn primary" id="invite-create-btn">Invite</button></div>' +
                 freshInviteHtml(inviteFresh, name, "invite-fresh") + (err ? '<p class="error">' + h(err) + "</p>" : "") +
@@ -3015,6 +3155,121 @@ function lhAuthRedirect() {
                     }
                 }
             });
+            u("#sheet [data-switch-hh]").forEach(function(btn) {
+                btn.onclick = async function() {
+                    var id = btn.getAttribute("data-switch-hh");
+                    if (!id || id === hhId()) return;
+                    btn.disabled = !0;
+                    try {
+                        var boot = await lhBootstrap(id);
+                        if (boot && boot.member) {
+                            E(boot);
+                            try { L(p(w.session.user.email), boot) } catch (e2) {}
+                            w.loadedAt = Date.now();
+                            await hydrateExtras();
+                            se();
+                            f("Switched to " + (boot.household && boot.household.name || "that household") + ".");
+                            openAgentSettings()
+                        } else f("Could not switch households.", 5e3)
+                    } catch (err) {
+                        f(inviteRpcError(err), 6e3)
+                    } finally {
+                        btn.disabled = !1
+                    }
+                }
+            });
+            var ownBtn = l("#own-hh-create-btn");
+            ownBtn && (ownBtn.onclick = async function() {
+                var nm = (l("#own-hh-name").value || "").trim();
+                if (!nm) return void f("Name the new household first.");
+                ownBtn.disabled = !0;
+                try {
+                    var r = await _().rpc("lh_create_own_household", { p_name: nm });
+                    if (r.error) return void f(inviteRpcError(r.error), 6e3);
+                    var boot = await lhBootstrap(r.data && r.data.household_id);
+                    if (boot && boot.member) {
+                        E(boot);
+                        try { L(p(w.session.user.email), boot) } catch (e2) {}
+                        w.loadedAt = Date.now();
+                        await hydrateExtras();
+                        se();
+                        f("Created " + nm + ".");
+                        openAgentSettings()
+                    }
+                } catch (err) {
+                    f(inviteRpcError(err), 6e3)
+                } finally {
+                    ownBtn.disabled = !1
+                }
+            });
+            var areaBtn = l("#area-create-btn");
+            areaBtn && (areaBtn.onclick = async function() {
+                var nm = (l("#area-name").value || "").trim();
+                if (!nm) return void f("Name the area first.");
+                areaBtn.disabled = !0;
+                try {
+                    var r = await _().rpc("lh_create_area", { p_name: nm });
+                    if (r.error) return void f(inviteRpcError(r.error), 6e3);
+                    var boot = await lhBootstrap();
+                    boot && boot.member && E(boot);
+                    se();
+                    f("Added " + nm + ".");
+                    openAgentSettings()
+                } catch (err) {
+                    f(inviteRpcError(err), 6e3)
+                } finally {
+                    areaBtn.disabled = !1
+                }
+            });
+            var listBtn = l("#list-create-btn");
+            listBtn && (listBtn.onclick = async function() {
+                var nm = (l("#new-list-name").value || "").trim(),
+                    kind = (l("#new-list-kind") && l("#new-list-kind").value) || "needs",
+                    areaId = (l("#new-list-area") && l("#new-list-area").value) || null;
+                if (!nm) return void f("Name the list first.");
+                listBtn.disabled = !0;
+                try {
+                    var r = await _().rpc("lh_create_list", { p_name: nm, p_kind: kind, p_area_id: areaId });
+                    if (r.error) return void f(inviteRpcError(r.error), 6e3);
+                    var boot = await lhBootstrap();
+                    boot && boot.member && E(boot);
+                    se();
+                    f("Added " + nm + ".");
+                    openAgentSettings()
+                } catch (err) {
+                    f(inviteRpcError(err), 6e3)
+                } finally {
+                    listBtn.disabled = !1
+                }
+            });
+            function fillAisleText() {
+                var sel = l("#aisle-store"),
+                    ta = l("#aisle-text");
+                if (!sel || !ta) return;
+                var id = sel.value;
+                var saved = w.aisleOrders && w.aisleOrders[id];
+                ta.value = Array.isArray(saved) ? saved.join("\n") : "Produce\nMeat & Seafood\nDeli\nDairy & Eggs\nBakery & Bread\nBreakfast & Cereal\nPantry\nSnacks\nBeverages\nFrozen"
+            }
+            l("#aisle-store") && (l("#aisle-store").onchange = fillAisleText, fillAisleText());
+            var aisleBtn = l("#aisle-save-btn");
+            aisleBtn && (aisleBtn.onclick = async function() {
+                var sel = l("#aisle-store"),
+                    ta = l("#aisle-text");
+                if (!sel || !sel.value) return void f("Add a store first.");
+                var aisles = (ta.value || "").split(/\n+/).map(function(s) { return s.trim() }).filter(Boolean);
+                aisleBtn.disabled = !0;
+                try {
+                    var r = await _().rpc("lh_set_store_aisle_order", { p_store_id: sel.value, p_aisles: aisles });
+                    if (r.error) return void f(inviteRpcError(r.error), 6e3);
+                    w.aisleOrders = w.aisleOrders || {};
+                    w.aisleOrders[sel.value] = aisles;
+                    f("Saved aisle order for that store.")
+                } catch (err) {
+                    f(inviteRpcError(err), 6e3)
+                } finally {
+                    aisleBtn.disabled = !1
+                }
+            });
             var adminBtn = l("#admin-create-btn");
             adminBtn && (adminBtn.onclick = async function() {
                 var hhName = (l("#admin-hh-name").value || "").trim(),
@@ -3056,12 +3311,17 @@ function lhAuthRedirect() {
             var tokenRows = listed.length ? listed.map(function(tok) {
                 var label = tok.label || tok.name || "Agent";
                 var nameNote = tok.name && tok.name !== label ? " · token name " + h(tok.name) : "";
-                return '<div class="agent-row" data-token-row="' + h(tok.id) + '"><div class="agent-row-main"><button type="button" class="agent-label" data-label-edit="' + h(tok.id) + '" data-label="' + h(label) + '" title="Tap to rename the label shown on items this agent adds">' + h(titleCaseLabel(label)) + ' <span class="agent-label-pen" aria-hidden="true">✎</span></button><p class="meta">Shows on items it adds' + nameNote + " · created " + h(agentWhen(tok.created_at)) + (tok.created_by ? " by " + h(tok.created_by) : "") + " · last used " + h(agentWhen(tok.last_used_at)) + "</p></div><button type=\"button\" class=\"btn ghost sm danger\" data-revoke=\"" + h(tok.id) + "\">Revoke</button></div>"
+                var scopeNote = (tok.capability === "read" ? "read-only" : "read and write") + (tok.list_name ? " · " + tok.list_name : " · whole household");
+                return '<div class="agent-row" data-token-row="' + h(tok.id) + '"><div class="agent-row-main"><button type="button" class="agent-label" data-label-edit="' + h(tok.id) + '" data-label="' + h(label) + '" title="Tap to rename the label shown on items this agent adds">' + h(titleCaseLabel(label)) + ' <span class="agent-label-pen" aria-hidden="true">✎</span></button><p class="meta">' + h(scopeNote) + " · shows on items it adds" + nameNote + " · created " + h(agentWhen(tok.created_at)) + (tok.created_by ? " by " + h(tok.created_by) : "") + " · last used " + h(agentWhen(tok.last_used_at)) + "</p></div><button type=\"button\" class=\"btn ghost sm danger\" data-revoke=\"" + h(tok.id) + "\">Revoke</button></div>"
             }).join("") : '<p class="hint">No active tokens yet.</p>';
+            var listOpts = '<option value="">Whole household</option>' + (w.lists || []).map(function(li) {
+                return '<option value="' + h(li.id) + '">' + h(li.name) + "</option>"
+            }).join("");
             U('<div class="modal-top"><strong>Menu</strong><button class="btn ghost sm" data-close>Close</button></div>' +
                 (needsPassword ? '<button type="button" class="btn wide" id="agent-setpw">🔑 Set a password</button>' : "") + householdHtml +
-                '<div class="agent-sec"><h3>AI agents</h3><p class="hint" style="margin-top:0">Create a named token so Grok, ChatGPT, Claude, or a custom agent can read this household’s list, add and remove items, and mark what it put in a cart. Items it adds show its label, and you can tap a label to rename it. The token is shown once, so copy it right away.</p>' +
-                '<div class="agent-create"><input id="agent-token-name" type="text" maxlength="80" placeholder="Name (Grok Bot, ChatGPT…)" enterkeyhint="done"><button type="button" class="btn primary" id="agent-create-btn">Create</button></div>' +
+                '<div class="agent-sec"><h3>AI agents</h3><p class="hint" style="margin-top:0">Create a named token so Claude, ChatGPT, Grok, or a custom agent can use this household. Pick read-only or read and write, and optionally lock it to one list. Existing household write tokens keep working. Items it adds show its label, and you can tap a label to rename it. The token is shown once, so copy it right away.</p>' +
+                '<div class="agent-create"><input id="agent-token-name" type="text" maxlength="80" placeholder="Name (Claude, ChatGPT…)" enterkeyhint="done"><button type="button" class="btn primary" id="agent-create-btn">Create</button></div>' +
+                '<div class="scope-row"><select id="agent-token-cap"><option value="write">Read and write</option><option value="read">Read only</option></select><select id="agent-token-list">' + listOpts + "</select></div>" +
                 (fresh && fresh.token ? '<div class="agent-once" id="agent-fresh"><strong>Copy this token now.</strong> It will not be shown again.<code class="agent-token-value">' + h(fresh.token) + '</code><button type="button" class="btn sm" id="agent-copy-fresh">Copy token</button></div>' : "") +
                 (listErr ? '<p class="error">' + h(listErr) + "</p>" : "") +
                 '<div class="group-title"><span>Active tokens</span></div>' + tokenRows +

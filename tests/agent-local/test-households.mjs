@@ -119,7 +119,7 @@ try {
 
   await check("non-invited email refused (hint, accept, bootstrap, invite)", async () => {
     const hint = ok(await rpc("lh_auth_hint", { p_email: "sam@example.test" }), "hint");
-    assert(hint.member === false, `hint ${JSON.stringify(hint)}`);
+    assert(hint.member === false && hint.can_signup === true, `hint ${JSON.stringify(hint)}`);
     const pend = ok(await rpc("lh_create_invite", { p_email: "kim@example.test" }, jwtOf(U.john)), "invite kim");
     const wrong = ok(await rpc("lh_accept_invite", { p_token: pend.token }, jwtOf(U.sam)), "accept");
     assert(wrong.ok === false && wrong.error === "wrong_email", `sam accepting kim's invite: ${JSON.stringify(wrong)}`);
@@ -169,38 +169,36 @@ try {
     assert(a4.ok === false, "old expired link worked");
   });
 
-  await check("second household refused for an existing member (accept, invite, admin create, direct insert)", async () => {
+  await check("second household allowed for an existing member (accept, invite, switch back)", async () => {
     const link = ok(await rpc("lh_create_invite", {}, jwtOf(U.john)), "link");
     const r = ok(await rpc("lh_accept_invite", { p_token: link.token }, ellen), "ellen accepts");
-    assert(r.ok === false && r.error === "already_member", `ellen: ${JSON.stringify(r)}`);
-    assert(ok(await rpc("lh_invite_preview", { p_token: link.token }), "preview").status === "pending", "refused accept consumed the invite");
-    const inv = await rpc("lh_create_invite", { p_email: "chris@example.test" }, jwtOf(U.john));
-    assert(inv.status >= 400 && /already_member/.test(JSON.stringify(inv.json)), `invite existing member: ${inv.status}`);
-    const adm = await rpc("lh_admin_create_household", { p_name: "Ellen 2", p_owner_email: "ellen@example.test" }, chris);
-    assert(adm.status >= 400 && /already_member/.test(JSON.stringify(adm.json)), `admin create for member: ${adm.status}`);
-    let blocked = false;
-    try { one(`insert into list_hub.members (household_id, email, display_name, role, user_id) values ('${fleet}', 'ellen@example.test', 'Ellen', 'member', '${IDS.ellen}')`); }
-    catch (e) { blocked = /members_one_household/.test(String(e.stderr || e.message)); }
-    assert(blocked, "direct insert of a second membership was not blocked by the one-household index");
-    const boot = ok(await rpc("lh_bootstrap", {}, ellen), "bootstrap");
-    assert(boot.member.household_id === IDS.household, "Ellen moved households");
+    assert(r.ok === true && r.household_id === fleet, `ellen: ${JSON.stringify(r)}`);
+    const bootFleet = ok(await rpc("lh_bootstrap", {}, ellen), "bootstrap after accept");
+    assert(bootFleet.member.household_id === fleet, `ellen active ${bootFleet.member && bootFleet.member.household_id}`);
+    const mine = ok(await rpc("lh_my_households", {}, ellen), "my households");
+    assert(mine.length === 2 && mine.some((h) => h.id === IDS.household) && mine.some((h) => h.id === fleet), `mine ${JSON.stringify(mine)}`);
+    const switched = ok(await rpc("lh_set_active_household", { p_household_id: IDS.household }, ellen), "switch");
+    assert(switched.ok === true, `switch ${JSON.stringify(switched)}`);
+    const bootHome = ok(await rpc("lh_bootstrap", {}, ellen), "bootstrap home");
+    assert(bootHome.member.household_id === IDS.household && bootHome.household.name === "Test Home", `home ${JSON.stringify(bootHome.household)}`);
+    const same = await rpc("lh_create_invite", { p_email: "ellen@example.test" }, jwtOf(U.john));
+    assert(same.status >= 400 && /already_member/.test(JSON.stringify(same.json)), `invite same household: ${same.status}`);
+    const adm = ok(await rpc("lh_admin_create_household", { p_name: "Ellen 2", p_owner_email: "ellen@example.test" }, chris), "admin create for member");
+    assert(adm.ok && adm.household_id, `admin create ${JSON.stringify(adm)}`);
+    const cols = one(`select string_agg(column_name, ',' order by ordinal_position) from information_schema.columns where table_schema='list_hub' and table_name='members'`);
+    assert(cols === "household_id,email,display_name,role,user_id,created_at", `members columns ${cols}`);
+    assert(one(`select count(*) from pg_indexes where indexname like 'members_one_household_%'`) === "0", "one-household indexes still present");
+    const hhCols = one(`select count(*) from information_schema.columns where table_schema='auth' and column_name='household_id'`);
+    assert(hhCols === "0", "a household_id was added to a user row");
   });
 
-  await check("one-household rule is removable: members stays many-to-many and bootstrap is deterministic", async () => {
-    // In a rolled-back transaction: drop the two indexes, give John an older row in household 1.
+  await check("multi-household: members stays many-to-many and bootstrap is deterministic", async () => {
     const out = one(`begin;
-      drop index list_hub.members_one_household_email_uq; drop index list_hub.members_one_household_user_uq;
-      insert into list_hub.members (household_id, email, display_name, role, user_id, created_at) values ('${IDS.household}', 'john@example.test', 'John', 'member', '${U.john.id}', now() - interval '1 day');
       set local request.jwt.claims = '{"role":"authenticated","sub":"${U.john.id}","email":"john@example.test"}';
       select string_agg(x, ',') from (select (public.lh_bootstrap()->'member'->>'household_id') x from generate_series(1,5)) t;
       rollback;`);
     const picks = out.split("\n").filter(Boolean).pop();
-    assert(picks === Array(5).fill(IDS.household).join(","), `picks ${picks}`);
-    assert(one(`select count(*) from pg_indexes where indexname like 'members_one_household_%'`) === "2", "indexes not restored");
-    const cols = one(`select string_agg(column_name, ',' order by ordinal_position) from information_schema.columns where table_schema='list_hub' and table_name='members'`);
-    assert(cols === "household_id,email,display_name,role,user_id,created_at", `members columns ${cols}`);
-    const hhCols = one(`select count(*) from information_schema.columns where table_schema='auth' and column_name='household_id'`);
-    assert(hhCols === "0", "a household_id was added to a user row");
+    assert(picks === Array(5).fill(fleet).join(","), `picks ${picks}`);
   });
 
   await check("second household isolated both ways (reads and writes)", async () => {

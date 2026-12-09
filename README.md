@@ -11,7 +11,7 @@ This repo is the source for the live two-list app (List + Wishlist, trip plannin
 ## Features
 
 - Email magic link + password fallback (household members and invited emails only)
-- **Households and invites**: each household has its own lists, stores and trips. Any member can invite from the section titled with the household's name in Menu (7-day, one-use links); an admin creates new households
+- **Households and invites**: each household has its own lists, stores and trips. A new person can start their own household from the sign-in screen. Any member can invite from Menu (7-day, one-use links). You can belong to several households and switch in Menu. Lists can be grouped by area of life (Home, Work, a two-person list).
 - **List** (everyday / groceries) and **Wishlist**
 - Auto-categories in two levels (section → aisle), local rules + `lh-categorize`, store prefs
 - List grouped by section with subsection headers (Produce first, Frozen near the end)
@@ -25,13 +25,15 @@ This repo is the source for the live two-list app (List + Wishlist, trip plannin
 
 ## Households and invites
 
-- **Create a household (admin only).** Menu > *Create a household (admin)* (shown only to admins), or in the Supabase SQL editor:
+- **Start your own household.** On the sign-in screen tap **Start a household**, enter your email, and open the sign-in link. You will name the household and become its owner. It starts with a Home area, an empty List, and an empty Wishlist.
+- **Several households.** You can belong to more than one (join with an invite, or start another from Menu). Menu shows a switcher. The app shows one household at a time.
+- **Areas of life.** Menu > Areas of life groups lists (Home, Work, Just us). The List and Wishlist tabs follow the area chips above the list when you have more than one area.
+- **Create a household (admin).** Menu > *Create a household (admin)* (shown only to admins), or in the Supabase SQL editor:
   `select public.lh_admin_create_household('Household name', 'owner@example.com', 'Owner name');`
   The new household gets an empty List and Wishlist (no items, no stores) and a one-use owner invite link. Send that link to the owner.
-- **Invite someone.** Any member: open Menu and find the section titled with your household's name (for example "Pollock Home"), enter their email (or leave it blank for a one-use link), tap **Invite**, then Copy, Share or Email the link. Links expire after 7 days or one use.
+- **Invite someone.** Any member: open Menu, enter their email (or leave it blank for a one-use link), tap **Invite**, then Copy, Share or Email the link. Links expire after 7 days or one use. People who already belong to another household can still join this one.
 - **Cancel / resend.** Pending invites are listed under the form. Resend makes a new link and cancels the old one.
 - **Accept.** The invitee opens the link, signs in with the invited email (magic link or password), and lands in that household.
-- One household per user for now (two removable unique indexes on `list_hub.members`). Members stay many-to-many so multi-household membership can come later.
 
 ## TV and embed widget
 
@@ -78,6 +80,12 @@ Embed tokens (`list_hub.embed_tokens`) and the `lh_embed_list` RPC are in:
 `supabase/migrations/20261025120000_list_hub_embed_tokens.sql`
 
 Apply that file before using the embed. No edge function to deploy. Until it is applied, the embed page shows "This list link isn't working" and Menu > TV and embed says to apply the migration first.
+
+Phase one (self-serve signup, several households, list areas, store-list, scoped agent tokens) is in:
+
+`supabase/migrations/20261209060000_list_hub_phase_one.sql`
+
+Apply that file on the same project **before** deploying the matching `lh-agent-api`. Do not apply it from this draft PR; review first. It is additive: existing households, the house portal token, and the current app keep working. It does not change Auth or non-List-Hub tables. After it is applied, deploy `lh-agent-api` (JWT verification still OFF) so `GET /store-list` and token scopes are live. OpenAPI version becomes `1.2.0`.
 
 ## Deploy
 
