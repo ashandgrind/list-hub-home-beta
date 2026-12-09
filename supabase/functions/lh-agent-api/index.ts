@@ -1,12 +1,10 @@
 // lh-agent-api: group list/wishlist for AI agents (Grok, ChatGPT, Claude, ...).
 // Auth: Authorization: Bearer lh_...  (verify_jwt MUST be OFF)
-// Deploy: supabase functions deploy lh-agent-api --project-ref dphkvcdohqsvefbdhsfx --no-verify-jwt
+// Deploy: supabase functions deploy lh-agent-api --no-verify-jwt
 // Secrets: auto-injected SUPABASE_URL + SUPABASE_SERVICE_ROLE_KEY.
-// Optional: KROGER_CLIENT_ID, KROGER_CLIENT_SECRET (and KROGER_API_BASE for tests).
-// Do not put Kroger creds in this repo or apply them to the live project from this PR.
+// Optional: LISTHUB_API_BASE, KROGER_CLIENT_ID, KROGER_CLIENT_SECRET (KROGER_API_BASE for tests).
 import { createClient } from "npm:@supabase/supabase-js@2.49.1";
 
-const PROJECT_REF = "dphkvcdohqsvefbdhsfx";
 const RATE_LIMIT = 60;
 const RATE_WINDOW_MS = 60_000;
 const hits = new Map<string, number[]>();
@@ -220,9 +218,11 @@ function routePath(req: Request) {
 }
 
 function apiBase(_req: Request) {
-  // Inside the edge runtime req.url is http://<ref>.supabase.co/lh-agent-api/… (no /functions/v1),
-  // so publish the public URL agents must call.
-  return `https://${PROJECT_REF}.supabase.co/functions/v1/lh-agent-api`;
+  const explicit = (Deno.env.get("LISTHUB_API_BASE") || "").replace(/\/$/, "");
+  if (explicit) return explicit;
+  const origin = (Deno.env.get("SUPABASE_URL") || "").replace(/\/$/, "");
+  if (origin) return `${origin}/functions/v1/lh-agent-api`;
+  return "/functions/v1/lh-agent-api";
 }
 
 type AgentToken = {

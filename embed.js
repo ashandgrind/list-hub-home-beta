@@ -10,9 +10,9 @@
 (function () {
   "use strict";
 
-  var SUPABASE_URL = "https://dphkvcdohqsvefbdhsfx.supabase.co";
-  /* public anon key, same one the main app ships */
-  var SUPABASE_ANON = "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6ImRwaGt2Y2RvaHFzdmVmYmRoc2Z4Iiwicm9sZSI6ImFub24iLCJpYXQiOjE3ODM5OTcxMjIsImV4cCI6MjA5OTU3MzEyMn0.Ts8vvKm8VuOYCgmtKxNQe71Ga2qjUH5jiCSlOe9vxSo";
+  var cfg = window.LH_CONFIG || {};
+  var SUPABASE_URL = cfg.supabaseUrl || "";
+  var SUPABASE_ANON = cfg.supabaseAnonKey || "";
 
   function readParams() {
     var out = {};
@@ -138,6 +138,10 @@
 
   function load() {
     if (dead) return;
+    if (!SUPABASE_URL || !SUPABASE_ANON) {
+      setMsg("List Hub is missing config.js (SUPABASE_URL / SUPABASE_ANON_KEY).", "error");
+      return;
+    }
     var ctl = typeof AbortController === "function" ? new AbortController() : null;
     var to = setTimeout(function () { if (ctl) ctl.abort(); }, 15000);
     fetch(SUPABASE_URL + "/rest/v1/rpc/lh_embed_list", {

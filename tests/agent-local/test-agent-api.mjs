@@ -30,7 +30,7 @@ const one = (q) => s.sql(q);
 
 let plainId = null, fullId = null;
 try {
-  console.log(`local db ${s.db}; migrations applied on top of the snapshot: ${s.applied.map((f) => f.split("/").pop()).join(", ") || "(none)"}`);
+  console.log(`local db ${s.db}; migrations: ${s.applied.map((f) => f.split("/").pop()).join(", ") || "(none)"}`);
 
   await check("add: API insert stamps the token id and label (not Shopping Buddy)", async () => {
     const r = await api("/items", { method: "POST", body: { name: "beef jerky" } });

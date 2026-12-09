@@ -7,9 +7,9 @@
   <meta name="apple-mobile-web-app-capable" content="yes">
   <title>List Hub</title>
   <meta name="list-hub-build" content="lh9-phase-one">
-  <link rel="preconnect" href="https://dphkvcdohqsvefbdhsfx.supabase.co" crossorigin>
-  <link rel="preconnect" href="https://dphkvcdohqsvefbdhsfx.supabase.co">
+  <link rel="preconnect" href="" data-lh-preconnect crossorigin>
   <link rel="stylesheet" href="styles.css">
+  <script src="config.js"></script>
   <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.49.1/dist/umd/supabase.min.js" defer></script>
   <script src="categories.js" defer></script>
   <script src="rename-item.js" defer></script>
@@ -17,7 +17,18 @@
   <script>
     !function () {
       var o = location.hash || "", e = 0;
-      try { e = !!localStorage.getItem("sb-dphkvcdohqsvefbdhsfx-auth-token"); } catch (o) {}
+      var url = (window.LH_CONFIG && window.LH_CONFIG.supabaseUrl) || "";
+      var ref = "";
+      try { ref = new URL(url).hostname.split(".")[0]; } catch (err) {}
+      try {
+        if (ref) e = !!localStorage.getItem("sb-" + ref + "-auth-token");
+        else {
+          for (var i = 0; i < localStorage.length; i++) {
+            var k = localStorage.key(i);
+            if (k && /^sb-.+-auth-token$/.test(k)) { e = true; break; }
+          }
+        }
+      } catch (err) {}
       window.__lhBoot = {
         t0: Date.now(),
         hash: /access_token=|token_hash=|[?&#]code=/.test(o + location.search),

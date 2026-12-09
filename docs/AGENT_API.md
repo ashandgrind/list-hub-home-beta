@@ -6,41 +6,35 @@ A group can be a household, roommates, or a shop crew. The grocery category name
 
 Tokens are created in the app: **Menu > AI agents**. The plaintext token is shown **once**. Only a SHA-256 hash is stored. Each token has a **label** (defaults to its name). Items the token adds show that label as who added them, and a group member can tap the label in Menu > AI agents to rename it. Renaming relabels items the token already added, because the app shows the token's current label.
 
-Do not change Auth settings or the Site URL. Tables live in schema `list_hub`. OpenAPI version: `1.3.0`.
+Tables live in schema `list_hub`. OpenAPI version: `1.3.0`. Setup from zero: [HANDOFF.md](HANDOFF.md).
 
 Phase one adds invite-only signup (self-serve is behind a flag, default off), several groups per person, list areas, a store walk-list endpoint, scoped tokens (read vs write, whole group vs one list), and optional Kroger aisle lookup. Existing `lh_` tokens stay group-wide write. JSON still includes deprecated `household_id` / `household` aliases. Later a remote MCP server with OAuth can mint the same token rows.
 
 ## Deploy (backend first, then the app)
 
-Project: `dphkvcdohqsvefbdhsfx`. Merging to `main` deploys the front end only. Migrations and the edge function are manual.
+Merging to `main` deploys the front end only (Vercel). Migrations and edge functions are `supabase` CLI on the dedicated project.
 
-1. Apply the migrations in order (SQL editor or `supabase db push`). Both are additive.
-
-   - [`20260928120000_list_hub_agent_tokens.sql`](../supabase/migrations/20260928120000_list_hub_agent_tokens.sql) (already live): `list_hub.agent_tokens`, `items.agent_state` / `items.agent_note`, token RPCs.
-   - [`20261016210000_list_hub_token_labels_removals.sql`](../supabase/migrations/20261016210000_list_hub_token_labels_removals.sql): `agent_tokens.label`, `items.added_by_token_id`, `items.agent_by_token_id`, `list_hub.item_removals` + `items_log_removal` trigger, updated `set_item_adder`, RPCs `lh_rename_agent_token`, `lh_agent_token_labels`, `lh_agent_remove_item`, `lh_item_removals`.
-   - [`20261209060000_list_hub_phase_one.sql`](../supabase/migrations/20261209060000_list_hub_phase_one.sql): rename household to group, invite-only signup (`lh_self_serve_signup`, default off), list areas, store aisle order, token `capability` + `list_id`, Kroger location setting. Review before applying to the live project. **Apply this migration before deploying the matching app and `lh-agent-api`.** The app does not degrade if the migration is missing; it will error.
+1. Apply `supabase/migrations/` (`supabase db push`) on the empty project. That set is complete. Apply it before deploying the matching app and `lh-agent-api`. There is no degrade path if the schema is missing.
 
 2. Deploy the edge function with **JWT verification OFF**. Auth is the `lh_` bearer token, checked with the service role.
 
    ```bash
-   supabase functions deploy lh-agent-api \
-     --project-ref dphkvcdohqsvefbdhsfx \
-     --no-verify-jwt
+   supabase functions deploy lh-agent-api --no-verify-jwt
    ```
 
    Source: [`supabase/functions/lh-agent-api/index.ts`](../supabase/functions/lh-agent-api/index.ts). Config: [`supabase/config.toml`](../supabase/config.toml) (`verify_jwt = false`).
 
-3. **Secrets:** none to add from this PR. The function uses the auto-injected `SUPABASE_URL` and `SUPABASE_SERVICE_ROLE_KEY`. Optional later, not in this PR and not on the live project: `KROGER_CLIENT_ID` and `KROGER_CLIENT_SECRET` for aisle lookup. Do not hardcode them. If they are missing, aisle fields come back null and `kroger_aisles.credentials_configured` is false.
+3. **Function env (names only):** auto-injected `SUPABASE_URL` and `SUPABASE_SERVICE_ROLE_KEY`. Optional: `LISTHUB_API_BASE`, `KROGER_CLIENT_ID`, `KROGER_CLIENT_SECRET`. Do not hardcode them. If Kroger env is missing, aisle fields come back null and `kroger_aisles.credentials_configured` is false.
 
-4. Merge the app (Vercel builds the front end).
-
-Apply the phase-one migration before the matching app and `lh-agent-api`. Do not ship the app against a database that has not been migrated; there is no degrade path for the group rename or invite-only flag.
+4. Set Vercel `SUPABASE_URL` and `SUPABASE_ANON_KEY`, then deploy the app.
 
 ## Base URL
 
 ```
-https://dphkvcdohqsvefbdhsfx.supabase.co/functions/v1/lh-agent-api
+{SUPABASE_URL}/functions/v1/lh-agent-api
 ```
+
+Override with function env `LISTHUB_API_BASE` if needed. House portal `LISTHUB_API_BASE` should match this URL.
 
 OpenAPI 3.1 (no token required): `GET {base}/openapi.json`
 
@@ -193,7 +187,7 @@ Menu > AI agents shows a copyable "Instructions for your AI" block (built by `ag
 
 ## For agent developers: store aisles
 
-Kroger aisle info is opt-in per group. The group stores a Kroger `locationId` (a setting, not a cache of aisles). List Hub fetches aisle data at request time from Kroger's Products API (`filter.locationId`, `aisleLocations`) with client-credentials OAuth. Credentials come from env `KROGER_CLIENT_ID` and `KROGER_CLIENT_SECRET`. They are never hardcoded and are not added to the live project by this PR.
+Kroger aisle info is opt-in per group. The group stores a Kroger `locationId` (a setting, not a cache of aisles). List Hub fetches aisle data at request time from Kroger's Products API (`filter.locationId`, `aisleLocations`) with client-credentials OAuth. Credentials come from env `KROGER_CLIENT_ID` and `KROGER_CLIENT_SECRET`. They are never hardcoded.
 
 There is no long-lived aisle database. At most a short in-memory cache honors the Products response `Cache-Control` max-age (capped at 15 minutes). Do not compare Kroger prices with other retailers.
 
@@ -240,7 +234,7 @@ With the flag off, a person who is not already a member of any group cannot call
 
 The app hides **Start a group** unless the flag is on, and magic-link `shouldCreateUser` is true only for members, invitees, or (flag on plus signup intent).
 
-**Auth dashboard (do not change live config from this PR):** leave **Allow new users to sign up** ON so an invited person can create an Auth user. Gating is `shouldCreateUser` plus `lh_create_own_group`. Turning Auth signup off would also block invitees.
+**Auth dashboard:** leave **Allow new users to sign up** ON so an invited person can create an Auth user. Gating is `shouldCreateUser` plus `lh_create_own_group`. Turning Auth signup off would also block invitees.
 
 ## Group rename mapping
 

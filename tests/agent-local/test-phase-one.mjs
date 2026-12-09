@@ -228,6 +228,13 @@ try {
     assert(one(`select count(*) from list_hub.items where id='${IDS.wishItem}'`) === "1", "wishlist item was deleted");
   });
 
+  await check("from-scratch schema: groups is a table, households is a compatibility view", async () => {
+    const kind = one("select c.relkind from pg_class c join pg_namespace n on n.oid=c.relnamespace where n.nspname='list_hub' and c.relname='groups'");
+    assert(kind === "r", `groups relkind ${kind}`);
+    const view = one("select c.relkind from pg_class c join pg_namespace n on n.oid=c.relnamespace where n.nspname='list_hub' and c.relname='households'");
+    assert(view === "v", `households relkind ${view}`);
+  });
+
   await check("openapi 1.3.0 documents 403, kroger aisles, and group aliases", async () => {
     const r = await fetch(`${s.apiBase}/openapi.json`).then((x) => x.json());
     assert(r.info.version === "1.3.0", `version ${r.info.version}`);

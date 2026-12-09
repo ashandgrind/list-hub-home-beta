@@ -2,23 +2,20 @@
 // Auth: requires a signed-in Supabase user whose email/user_id is in list_hub.members (fallback public.lh_members).
 import { createClient } from "npm:@supabase/supabase-js@2.49.1";
 
-const ALLOWED_ORIGINS = [
-  "https://list-hub-live.vercel.app",
-  "https://pollock-lists.vercel.app",
-  "https://cruxibl.com",
-  "https://www.cruxibl.com",
-  "https://listhub-hq.vercel.app",
-  "https://hq.cruxibl.com",
-  "https://lh.test",
-];
 const MAX_BYTES = 8 * 1024 * 1024;
 const PROVIDERS = ["XAI_API_KEY", "OPENAI_API_KEY", "GROQ_API_KEY", "DEEPGRAM_API_KEY"] as const;
 
-function cors(req: Request) {
+function allowOrigin(req: Request) {
   const o = req.headers.get("origin") || "";
-  const allow = ALLOWED_ORIGINS.includes(o) || /^https:\/\/pollock-lists-[a-z0-9-]+\.vercel\.app$/.test(o) ? o : ALLOWED_ORIGINS[0];
+  const listed = (Deno.env.get("LISTHUB_ALLOWED_ORIGINS") || "").split(",").map((s) => s.trim()).filter(Boolean);
+  if (!o) return listed[0] || "*";
+  if (!listed.length) return o;
+  return listed.includes(o) ? o : listed[0];
+}
+
+function cors(req: Request) {
   return {
-    "Access-Control-Allow-Origin": allow,
+    "Access-Control-Allow-Origin": allowOrigin(req),
     "Access-Control-Allow-Headers": "authorization, x-client-info, apikey, content-type",
     "Access-Control-Allow-Methods": "GET, POST, OPTIONS",
     "Vary": "Origin",

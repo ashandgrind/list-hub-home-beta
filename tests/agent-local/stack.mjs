@@ -1,6 +1,6 @@
-// Local List Hub stack for tests: Postgres (schema snapshot + this repo's newer
-// migrations) + PostgREST + the real lh-agent-api edge function under Deno,
-// behind one proxy that looks like https://<ref>.supabase.co.
+// Local List Hub stack for tests: Postgres (from-scratch migrations) + PostgREST
+// + the real lh-agent-api edge function under Deno, behind one proxy shaped like
+// a Supabase project URL.
 //
 // Needs: a local Postgres superuser (PGHOST/PGUSER/PGPASSWORD, default
 // localhost/postgres/postgres), `psql`, `postgrest`, and `deno` on PATH.
@@ -15,10 +15,9 @@ import { fileURLToPath } from "node:url";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const repo = join(here, "..", "..");
-const SNAPSHOT_CUTOFF = "20261016000000"; // migrations newer than the snapshot get applied
 export const JWT_SECRET = "local-test-secret-local-test-secret-0123456789";
 export const IDS = {
-  // Same id as the production group so the app's old hardcoded id lines up (fail-first checks).
+  // Stable ids for local seeds (not a live project id).
   group: "a0000000-0000-4000-8000-000000000001",
   household: "a0000000-0000-4000-8000-000000000001",
   otherGroup: "b0000000-0000-4000-8000-000000000002",
@@ -96,9 +95,9 @@ RESET request.jwt.claims;
 `;
 }
 
-export function newerMigrations() {
+export function repoMigrations() {
   const dir = join(repo, "supabase", "migrations");
-  return readdirSync(dir).filter((f) => f.endsWith(".sql") && f.slice(0, 14) > SNAPSHOT_CUTOFF).sort().map((f) => join(dir, f));
+  return readdirSync(dir).filter((f) => f.endsWith(".sql")).sort().map((f) => join(dir, f));
 }
 
 function waitFor(url, headers = {}, tries = 80) {
@@ -114,10 +113,9 @@ function waitFor(url, headers = {}, tries = 80) {
 export async function startStack({ port = 54399, env = {} } = {}) {
   const db = `lh_test_${process.pid}_${Date.now() % 100000}`;
   psql("postgres", ["-c", `CREATE DATABASE ${db}`]);
-  const applied = newerMigrations();
+  const applied = repoMigrations();
   try {
     psql(db, ["-f", join(here, "supabase-stub.sql")]);
-    psql(db, ["-f", join(here, "prod-schema-2026-10-16.sql")]);
     for (const f of applied) psql(db, ["-f", f]);
     psql(db, ["-f", join(here, "grants.sql")]);
     psql(db, ["-c", seedSql()]);

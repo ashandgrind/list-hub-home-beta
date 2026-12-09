@@ -21,6 +21,7 @@ if (!/function formatOpenListMarkdown\(/.test(appSrc) || !/function openAgentSet
 }
 
 const mock = `<script>
+window.LH_CONFIG = window.LH_CONFIG || { supabaseUrl: "https://example.supabase.co", supabaseAnonKey: "test-anon" };
 window.LH_BOOT_CALLS = 0;
 (function () {
   var SESSION = { access_token: "test-token", user: { id: "u1", email: "christian@cruxibl.com" } };
@@ -164,7 +165,10 @@ async function run(browserType, name) {
     if (msg.type() === "error") consoleErrors.push(msg.text());
   });
   await page.addInitScript(function () {
-    try { localStorage.setItem("sb-dphkvcdohqsvefbdhsfx-auth-token", "1"); } catch (e) {}
+    try {
+      localStorage.setItem("sb-example-auth-token", "1");
+      localStorage.setItem("sb-127-auth-token", "1");
+    } catch (e) {}
   });
   await page.goto("http://127.0.0.1:4174/listhub/boot-test.html", { waitUntil: "domcontentloaded" });
   try {

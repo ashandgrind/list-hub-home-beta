@@ -1,5 +1,5 @@
 -- Schema-only snapshot of list_hub (tables, constraints, functions, public lh_* views, triggers, RLS)
--- read from project dphkvcdohqsvefbdhsfx on 2026-10-16 (main b803394 live). No data. Test harness use only.
+-- read from project previous-shared-project on 2026-10-16 (main b803394 live). No data. Test harness use only.
 
 -- ===== tables
 CREATE TABLE list_hub.agent_tokens (

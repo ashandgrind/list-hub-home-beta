@@ -1,11 +1,12 @@
-/* Auth redirects return to wherever the app is served (root on list-hub-live, /listhub/ on hq.cruxibl.com). */
+/* Auth redirects return to wherever the app is served (site root or /listhub/). */
 function lhAuthRedirect() {
     return location.origin + location.pathname.replace(/[^/]*$/, "");
 }
 ! function() {
     "use strict";
-    var e, t = "https://dphkvcdohqsvefbdhsfx.supabase.co",
-        n = "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6ImRwaGt2Y2RvaHFzdmVmYmRoc2Z4Iiwicm9sZSI6ImFub24iLCJpYXQiOjE3ODM5OTcxMjIsImV4cCI6MjA5OTU3MzEyMn0.Ts8vvKm8VuOYCgmtKxNQe71Ga2qjUH5jiCSlOe9vxSo",
+    var cfg = window.LH_CONFIG || {};
+    var e, t = cfg.supabaseUrl || "",
+        n = cfg.supabaseAnonKey || "",
         r = {
             Food: "🍎",
             Household: "🧻",
@@ -669,6 +670,10 @@ function lhAuthRedirect() {
     var k = null;
 
     function _() {
+        if (!t || !n) {
+            console.error("List Hub: set window.LH_CONFIG (config.js) or SUPABASE_URL and SUPABASE_ANON_KEY at build time.");
+            return null;
+        }
         return k || (k = window.supabase.createClient(t, n, {
             auth: {
                 persistSession: !0,

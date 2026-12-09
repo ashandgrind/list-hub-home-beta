@@ -1,13 +1,9 @@
 // Households + invites checks against the local stack (never production).
 // Run: node tests/agent-local/test-households.mjs   (exit 1 if any check fails)
 // Never prints invite token values.
-import { createHash, randomUUID } from "node:crypto";
-import { readFileSync } from "node:fs";
-import { join, dirname } from "node:path";
-import { fileURLToPath } from "node:url";
+import { createHash } from "node:crypto";
 import { startStack, TOKEN, IDS, ANON_JWT, memberJwt, userJwt } from "./stack.mjs";
 
-const here = dirname(fileURLToPath(import.meta.url));
 const results = [];
 async function check(name, fn) {
   try { await fn(); results.push([name, "PASS", ""]); }
@@ -43,14 +39,11 @@ const hh1Counts = () => one(`select (select count(*) from list_hub.items i join 
 let fleet = null, ownerInvite = null, janeInvite = null;
 try {
   for (const u of Object.values(U)) one(`insert into auth.users (id, email) values ('${u.id}', '${u.email}')`);
+  one(`insert into list_hub.admins (user_id, note) values ('${IDS.chris}', 'test: Test Home owner') on conflict do nothing`);
   const hh1Before = hh1Counts();
   console.log(`local db ${s.db}; migrations: ${s.applied.map((f) => f.split("/").pop()).join(", ")}`);
 
-  await check("admin: migration seed makes only the original household's owner an admin", async () => {
-    const mig = readFileSync(join(here, "..", "..", "supabase", "migrations", "20261017000000_list_hub_households_invites.sql"), "utf8");
-    const seed = mig.match(/INSERT INTO list_hub\.admins[\s\S]*?ON CONFLICT \(user_id\) DO NOTHING;/);
-    assert(seed, "seed statement not found in the migration");
-    one(seed[0].replace(/m\.household_id/g, "m.group_id"));
+  await check("admin: Test Home owner is an admin; other members are not", async () => {
     const admins = one(`select string_agg(user_id::text, ',') from list_hub.admins`);
     assert(admins === IDS.chris, `admins = ${admins}`);
     assert((await rpc("lh_is_admin", {}, chris)).json === true, "Chris is not admin");
@@ -74,9 +67,9 @@ try {
     assert(lists === "needs:list:List,wish:wish:Wishlist", `lists ${lists}`);
     const counts = one(`select (select count(*) from list_hub.items i join list_hub.lists l on l.id=i.list_id where l.group_id='${fleet}')||'|'||(select count(*) from list_hub.stores where group_id='${fleet}')||'|'||(select count(*) from list_hub.members where group_id='${fleet}')`);
     assert(counts === "0|0|0", `items|stores|members = ${counts}`);
-    const stored = one(`select token_hash = '${sha(ownerInvite.token)}' and expires_at between now() + interval '6 days 23 hours' and now() + interval '7 days 1 minute' from list_hub.household_invites where id='${ownerInvite.id}'`);
+    const stored = one(`select token_hash = '${sha(ownerInvite.token)}' and expires_at between now() + interval '6 days 23 hours' and now() + interval '7 days 1 minute' from list_hub.group_invites where id='${ownerInvite.id}'`);
     assert(stored === "t", "stored hash or 7-day expiry wrong");
-    const leak = one(`select count(*) from list_hub.household_invites where row_to_json(household_invites)::text like '%${ownerInvite.token.slice(4, 20)}%'`);
+    const leak = one(`select count(*) from list_hub.group_invites where row_to_json(group_invites)::text like '%${ownerInvite.token.slice(4, 20)}%'`);
     assert(leak === "0", "plain token found in the table");
   });
 
@@ -87,7 +80,7 @@ try {
     assert(v.status === 404 || v.status >= 400, `public household_invites answered ${v.status}`);
     let asMember = "0";
     try {
-      asMember = one(`begin; set local role authenticated; set local request.jwt.claims = '{"role":"authenticated","sub":"${IDS.chris}","email":"chris@example.test"}'; select count(*) from list_hub.household_invites; rollback;`).split("\n").filter(Boolean).pop();
+      asMember = one(`begin; set local role authenticated; set local request.jwt.claims = '{"role":"authenticated","sub":"${IDS.chris}","email":"chris@example.test"}'; select count(*) from list_hub.group_invites; rollback;`).split("\n").filter(Boolean).pop();
     } catch {
       asMember = "0";
     }
@@ -143,7 +136,7 @@ try {
 
   await check("expired, used and cancelled invites refused (hint and accept); resend issues a working new link", async () => {
     const exp = ok(await rpc("lh_create_invite", { p_email: "lee@example.test" }, jwtOf(U.john)), "invite lee");
-    one(`update list_hub.household_invites set expires_at = now() - interval '1 minute' where id='${exp.id}'`);
+    one(`update list_hub.group_invites set expires_at = now() - interval '1 minute' where id='${exp.id}'`);
     const h1 = ok(await rpc("lh_auth_hint", { p_email: "lee@example.test" }), "hint");
     assert(h1.member === false, "expired invite still lets lee in");
     const a1 = ok(await rpc("lh_accept_invite", { p_token: exp.token }, jwtOf(U.lee)), "accept expired");
@@ -237,7 +230,7 @@ try {
     assert(jc.ok === false, "John cancelled a household 1 invite");
     const jr = ok(await rpc("lh_resend_invite", { p_id: hh1Inv.id }, jj), "john resend");
     assert(jr.ok === false, "John resent a household 1 invite");
-    one(`update list_hub.household_invites set cancelled_at = now() where id='${hh1Inv.id}'`);
+    one(`update list_hub.group_invites set cancelled_at = now() where id='${hh1Inv.id}'`);
     const agent = await fetch(`${s.apiBase}/list?format=json`, { headers: { Authorization: `Bearer ${TOKEN}` } }).then((r) => r.json());
     assert(!JSON.stringify(agent).includes("Fleet milk"), "household 1 agent token sees Fleet items");
   });

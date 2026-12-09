@@ -2,11 +2,15 @@
 // Auth: signed-in Supabase user in list_hub.members (fallback public.lh_members). No guessing: only real database hits.
 import { createClient } from "npm:@supabase/supabase-js@2.49.1";
 
-const ALLOWED_ORIGINS = ["https://list-hub-live.vercel.app", "https://pollock-lists.vercel.app", "https://lh.test"];
-function cors(req: Request) {
+function allowOrigin(req: Request) {
   const o = req.headers.get("origin") || "";
-  const allow = ALLOWED_ORIGINS.includes(o) || /^https:\/\/pollock-lists-[a-z0-9-]+\.vercel\.app$/.test(o) ? o : ALLOWED_ORIGINS[0];
-  return { "Access-Control-Allow-Origin": allow, "Access-Control-Allow-Headers": "authorization, x-client-info, apikey, content-type", "Access-Control-Allow-Methods": "GET, OPTIONS", "Vary": "Origin" };
+  const listed = (Deno.env.get("LISTHUB_ALLOWED_ORIGINS") || "").split(",").map((s) => s.trim()).filter(Boolean);
+  if (!o) return listed[0] || "*";
+  if (!listed.length) return o;
+  return listed.includes(o) ? o : listed[0];
+}
+function cors(req: Request) {
+  return { "Access-Control-Allow-Origin": allowOrigin(req), "Access-Control-Allow-Headers": "authorization, x-client-info, apikey, content-type", "Access-Control-Allow-Methods": "GET, OPTIONS", "Vary": "Origin" };
 }
 function json(req: Request, status: number, body: unknown) {
   return new Response(JSON.stringify(body), { status, headers: { ...cors(req), "Content-Type": "application/json" } });

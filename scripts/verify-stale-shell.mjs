@@ -75,7 +75,7 @@ function isCrash(err) {
 async function run(tag, url, expectUpgrade) {
   const browser = await chromium.launch();
   const context = await browser.newContext({ viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true, deviceScaleFactor: 3 });
-  await context.route("https://dphkvcdohqsvefbdhsfx.supabase.co/**", async (route) => {
+  await context.route("https://example.supabase.co/**", async (route) => {
     if (route.request().method() === "OPTIONS") {
       return route.fulfill({ status: 200, headers: { "Access-Control-Allow-Origin": "*", "Access-Control-Allow-Headers": "*", "Access-Control-Allow-Methods": "*" } });
     }

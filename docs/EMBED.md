@@ -1,6 +1,6 @@
 # List embed (TV and dashboard widget)
 
-A read-only, login-free view of a household's main List, grouped by section and aisle the same way the app groups it. Built for wall TVs and home dashboards (iframe), usable by any household.
+A read-only, login-free view of a group's main List, grouped by section and aisle the same way the app groups it. Built for wall TVs and dashboards (iframe).
 
 ## URL format
 
@@ -26,39 +26,39 @@ The page also refreshes when it becomes visible again. If List Hub can't be reac
 
 ## What it shows
 
-Only items that are still needed on the household's main List (`needs`, or `grocery` for older households): name, quantity, store, section and aisle. No notes, emails, member names or ids. Items marked discreet are left out.
+Only items that are still needed on the group's main List (`needs`, or `grocery` for older lists): name, quantity, store, section and aisle. No notes, emails, member names or ids. Items marked discreet are left out.
 
 An invalid or revoked token shows a plain message and stops refreshing.
 
 ## Tokens
 
-Embed tokens are separate from AI agent tokens (`lh_...`). An embed token can only read the list through the embed; it does not work with the agent API or for any write. An agent token does not work as an embed token. Only a SHA-256 hash is stored. Each token belongs to one household, has a label, and can be revoked at any time. A household can have up to 20 active embed tokens.
+Embed tokens are separate from AI agent tokens (`lh_...`). An embed token can only read the list through the embed; it does not work with the agent API or for any write. An agent token does not work as an embed token. Only a SHA-256 hash is stored. Each token belongs to one group, has a label, and can be revoked at any time. A group can have up to 20 active embed tokens.
 
 **In the app (any member):** Menu > TV and embed. Enter a label (for example "Kitchen TV"), tap **Create link**, then copy the link. The full link is shown once; if you lose it, revoke it and create a new one. Active links are listed with when they were last used; tap **Revoke** to turn one off right away.
 
-**In the Supabase SQL editor (admin, any household):**
+**In the Supabase SQL editor (admin, any group):**
 
 ```sql
 -- create: returns the token once, keep it out of chats and tickets
-select * from public.lh_create_embed_token('Kitchen TV', <household id>);
+select * from public.lh_create_embed_token('Kitchen TV', <group id>);
 -- list active tokens (no token values)
-select * from public.lh_list_embed_tokens(<household id>);
+select * from public.lh_list_embed_tokens(<group id>);
 -- revoke
 select public.lh_revoke_embed_token('<token id>');
 ```
 
-Leave out the household id to use your own household.
+Leave out the group id to use your own group.
 
 ## Framing
 
 The embed route sends `Content-Security-Policy: frame-ancestors *` (and no `X-Frame-Options`), so any page can show it in an iframe:
 
 ```html
-<iframe src="https://hq.cruxibl.com/listhub/embed#token=..." style="border:0;width:100%;height:100%"></iframe>
+<iframe src="https://<list hub host>/listhub/embed#token=..." style="border:0;width:100%;height:100%"></iframe>
 ```
 
 When a proxy in front of List Hub adds `X-Frame-Options`, modern browsers still follow the CSP `frame-ancestors` rule from the route. The rest of the app keeps its existing headers.
 
 ## How it works
 
-`embed.html` + `embed.js` + `embed.css` are static. `embed.js` calls the security definer RPC `public.lh_embed_list(token)` with the public anon key. The RPC checks the token hash, refuses revoked tokens, and returns only the fields above. Migration: `supabase/migrations/20261025120000_list_hub_embed_tokens.sql`. No edge function.
+`embed.html` + `embed.js` + `embed.css` are static. `embed.js` reads `window.LH_CONFIG` and calls the security definer RPC `public.lh_embed_list(token)` with the public anon key. The RPC checks the token hash, refuses revoked tokens, and returns only the fields above. Included in `supabase/migrations/`. No edge function.

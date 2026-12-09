@@ -16,8 +16,8 @@ Later plan limits (not code yet):
 
 Open self-serve signup with no caps would rely on Supabase Auth rate limits only. That path is off by default (invite-only). Invite-only is the current abuse control.
 
-To turn self-serve back on after review: `select public.lh_set_self_serve_signup(true);` Do not change the live Auth "Allow new users to sign up" dashboard setting from this PR. Leave it ON so invitees can create Auth users. Client gating is `shouldCreateUser`; SQL gating is `lh_create_own_group` plus `lh_auth_hint.can_signup`.
+To turn self-serve back on: `select public.lh_set_self_serve_signup(true);` Leave Auth "Allow new users to sign up" ON so invitees can create Auth users. Client gating is `shouldCreateUser`; SQL gating is `lh_create_own_group` plus `lh_auth_hint.can_signup`.
 
 ## Kroger aisles
 
-Optional per group. Store a Kroger `locationId` only. Fetch aisle data at request time. No long-lived aisle table, no price comparison, no Kroger credentials in this repo or the live project from this PR.
+Optional per group. Store a Kroger `locationId` only. Fetch aisle data at request time. No long-lived aisle table, no price comparison, no Kroger credentials in this repo.

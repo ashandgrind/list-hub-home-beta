@@ -3,3 +3,7 @@ node_modules
 test-results
 playwright-report
 tests/agent-local/out
+config.js
+.env
+move-data
+*.dump

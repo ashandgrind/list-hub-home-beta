@@ -2,10 +2,10 @@
 --
 -- Scope: list_hub tables/functions/triggers/RLS only, plus the existing
 -- public lh_* API views that already wrap list_hub (same pattern as
--- lh_items / lh_trips). Does not touch tattoo-shop tables, Auth, or Site URL.
+-- lh_items / lh_trips). Does not touch Auth settings.
 --
 -- APPLY THIS BEFORE deploying the matching app. If this file is in the PR
--- but has not been applied to project dphkvcdohqsvefbdhsfx, the wishlist
+-- if this historical file was not applied, the wishlist
 -- detail UI will hide extra fields / Finds until it is.
 
 -- ---------------------------------------------------------------------------
@@ -311,7 +311,7 @@ GRANT SELECT, INSERT, UPDATE, DELETE ON list_hub.lh_finds TO authenticated, serv
 -- ---------------------------------------------------------------------------
 -- Existing public lh_* API views (same wrappers the live app already uses).
 -- Recreate lh_items so new columns are visible; add lh_finds. No other
--- public objects (tattoo shop / auth) are touched.
+-- Auth objects are touched.
 -- ---------------------------------------------------------------------------
 CREATE OR REPLACE VIEW public.lh_items
 WITH (security_invoker = true) AS

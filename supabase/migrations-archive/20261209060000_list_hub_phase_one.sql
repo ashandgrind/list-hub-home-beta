@@ -2,7 +2,7 @@
 -- groups per person, list areas, store aisle order, scoped agent tokens.
 --
 -- Additive. Scope: list_hub plus public lh_* wrappers/views. Does not touch
--- Auth settings, the Site URL, tattoo-shop tables, or any non-List-Hub table.
+-- Auth settings, the Site URL, any schema other than list_hub and public lh_* wrappers.
 --
 -- Rename: list_hub.households -> list_hub.groups, household_id -> group_id,
 -- household_invites -> group_invites. Done in place with ALTER ... RENAME so

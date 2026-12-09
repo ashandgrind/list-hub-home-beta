@@ -16,10 +16,20 @@ mkdirSync(OUT, { recursive: true });
 if (!existsSync(join(dist, "index.html"))) throw new Error("run node scripts/build.mjs first");
 
 const types = { ".html": "text/html", ".js": "text/javascript", ".css": "text/css" };
+let liveStack = null;
 const site = createServer((req, res) => {
   let url = decodeURIComponent((req.url || "/").split("?")[0]);
   if (url.startsWith("/listhub/")) url = url.slice("/listhub".length) || "/";
-  if (url === "/") url = "/index.html";
+  if (url === "/" ) url = "/index.html";
+  if (url === "/config.js" || /\/assets\/config\.[a-z0-9]+\.js$/.test(url)) {
+    const cfg = {
+      supabaseUrl: liveStack ? liveStack.base : "http://127.0.0.1:9",
+      supabaseAnonKey: ANON_JWT,
+    };
+    res.writeHead(200, { "Content-Type": "text/javascript" });
+    res.end(`window.LH_CONFIG = ${JSON.stringify(cfg)};\n`);
+    return;
+  }
   const file = join(dist, url.replace(/^\/+/, ""));
   if (!existsSync(file)) { res.writeHead(404); res.end("not found"); return; }
   res.writeHead(200, { "Content-Type": types[extname(file)] || "application/octet-stream" });
@@ -56,7 +66,7 @@ async function typeInto(page, locator, text, touch) {
 function seedFleet(s) {
   // Plain SQL so the same seed works on main (before the households migration).
   s.sql(`insert into auth.users (id, email) values ('${JOHN.id}', '${JOHN.email}'), ('${JANE.id}', '${JANE.email}');
-    insert into list_hub.households (id, name, access_code) values ('${FLEET}', 'Fleet Home', 'f');
+    insert into list_hub.groups (id, name, access_code) values ('${FLEET}', 'Fleet Home', 'f');
     insert into list_hub.members (group_id, email, display_name, role, user_id) values ('${FLEET}', '${JOHN.email}', 'John', 'owner', '${JOHN.id}');
     insert into list_hub.lists (id, group_id, slug, name, kind, status) values ('${F.needs}', '${FLEET}', 'list', 'List', 'needs', 'open'), ('${F.wish}', '${FLEET}', 'wish', 'Wishlist', 'wish', 'open');
     insert into list_hub.stores (id, group_id, slug, name, kind, sort_order) values ('${F.mart}', '${FLEET}', 'fleet-mart', 'Fleet Mart', 'grocery', 1);
@@ -74,23 +84,9 @@ async function newContext(browser, s, viewport, touch, user) {
       access_token: userJwt(user.id, user.email), token_type: "bearer", expires_in: 86400, expires_at: now + 86400, refresh_token: "local-refresh",
       user: { id: user.id, email: user.email, aud: "authenticated", role: "authenticated", user_metadata: { has_password: true }, app_metadata: {} },
     };
-    await context.addInitScript((value) => { try { localStorage.setItem("sb-dphkvcdohqsvefbdhsfx-auth-token", value); } catch (e) {} }, JSON.stringify(session));
+    const ref = new URL(s.base).hostname.split(".")[0];
+    await context.addInitScript((value) => { try { localStorage.setItem("sb-" + value.ref + "-auth-token", value.session); } catch (e) {} }, { ref, session: JSON.stringify(session) });
   }
-  await context.route("https://dphkvcdohqsvefbdhsfx.supabase.co/**", async (route) => {
-    const req = route.request();
-    const u = new URL(req.url());
-    try {
-      const headers = { ...req.headers() }; delete headers.host;
-      // The app ships the production anon key; the local PostgREST only trusts locally signed tokens.
-      const isProdAnon = (v) => { try { const c = JSON.parse(Buffer.from(String(v).replace(/^Bearer /i, "").split(".")[1], "base64url").toString()); return c.role === "anon" && c.ref === "dphkvcdohqsvefbdhsfx"; } catch { return false; } };
-      if (isProdAnon(headers.apikey)) headers.apikey = ANON_JWT;
-      if (isProdAnon(headers.authorization)) headers.authorization = `Bearer ${ANON_JWT}`;
-      const r = await fetch(`${s.base}${u.pathname}${u.search}`, { method: req.method(), headers, body: req.postDataBuffer() || undefined });
-      const body = Buffer.from(await r.arrayBuffer());
-      const h = Object.fromEntries([...r.headers].filter(([k]) => !["content-encoding", "content-length", "transfer-encoding"].includes(k)));
-      await route.fulfill({ status: r.status, headers: h, body });
-    } catch { await route.abort(); }
-  });
   const page = await context.newPage();
   page.errors = [];
   page.on("pageerror", (e) => page.errors.push(String(e)));
@@ -106,6 +102,7 @@ async function waitApp(page, timeout = 20000) {
 
 async function run(tag, viewport, touch) {
   const s = await startStack({ port: touch ? 54480 : 54470 });
+  liveStack = s;
   const browser = await chromium.launch();
   try {
     seedFleet(s);
@@ -244,7 +241,7 @@ async function run(tag, viewport, touch) {
         await page.waitForFunction((old) => { const t = document.getElementById("invite-fresh-link"); return t && t.value && t.value !== old; }, first, { timeout: 6000 }).catch(() => {});
         inviteLinkJane = await page.locator("#invite-fresh-link").inputValue().catch(() => "");
         const oldTok = new URL(first).searchParams.get("invite");
-        const oldStatus = s.sql(`select list_hub.invite_status(i) from list_hub.household_invites i where token_hash = encode(extensions.digest('${oldTok}', 'sha256'), 'hex')`);
+        const oldStatus = s.sql(`select list_hub.invite_status(i) from list_hub.group_invites i where token_hash = encode(extensions.digest('${oldTok}', 'sha256'), 'hex')`);
         record(`${tag}: Resend gives a new link and cancels the old one`, inviteLinkJane && inviteLinkJane !== first && oldStatus === "cancelled", `old status ${oldStatus}`);
 
         // Link invite, then cancel it.
@@ -255,7 +252,7 @@ async function run(tag, viewport, touch) {
         await linkRow.first().waitFor({ timeout: 6000 }).catch(() => {});
         if (await linkRow.count()) await tapOrClick(page, linkRow.locator("[data-invite-cancel]"), touch);
         await page.waitForTimeout(1200);
-        const cancelled = s.sql(`select count(*) from list_hub.household_invites where household_id='${FLEET}' and email is null and cancelled_at is not null`);
+        const cancelled = s.sql(`select count(*) from list_hub.group_invites where group_id='${FLEET}' and email is null and cancelled_at is not null`);
         record(`${tag}: Cancel removes a pending link invite`, cancelled === "1" && (await page.locator(`#sheet [data-invite-row]`, { hasText: "Link invite" }).count()) === 0, `cancelled rows ${cancelled}`);
       }
       } catch (err) { record(`${tag}: John's steps ran to the end`, false, String(err.message || err).split("\n")[0]); }
