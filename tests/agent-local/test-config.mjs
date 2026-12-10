@@ -106,9 +106,9 @@ if (!handoff.includes("20261210140000_list_hub_agent_fixes.sql")) {
 if (!handoff.includes("20261210150000_list_hub_agent_safety.sql")) {
   results.push(["docs/HANDOFF.md safety migration", "FAIL", "missing 20261210150000_list_hub_agent_safety.sql"]);
 } else results.push(["docs/HANDOFF.md safety migration", "PASS", ""]);
-if (!handoff.includes("20261210160000_list_hub_agent_safety_perf.sql")) {
-  results.push(["docs/HANDOFF.md perf migration", "FAIL", "missing 20261210160000_list_hub_agent_safety_perf.sql"]);
-} else results.push(["docs/HANDOFF.md perf migration", "PASS", ""]);
+if (handoff.includes("20261210160000_list_hub_agent_safety_perf.sql") || agentDocs.includes("20261210160000_list_hub_agent_safety_perf.sql")) {
+  results.push(["docs no overlay 160000", "FAIL", "150000 and 160000 must stay one file"]);
+} else results.push(["docs no overlay 160000", "PASS", ""]);
 if (!agentDocs.includes("1.9.0") || !agentDocs.includes("needs_confirm") || !agentDocs.includes("OpenAPI 2.0") || !agentDocs.includes("confirm=true")) {
   results.push(["docs/AGENT_API.md 1.9.0 safety", "FAIL", "missing 1.9.0, needs_confirm, household_id removal, or confirm=true"]);
 } else results.push(["docs/AGENT_API.md 1.9.0 safety", "PASS", ""]);

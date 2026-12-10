@@ -1329,7 +1329,7 @@ function openApiSpec(req: Request) {
             qty: { type: "string", description: "Free text including units, e.g. 1.90 lb or 2 ct. Stored as qty_num plus qty_unit." },
             quantity: { type: "string", description: "Alias of qty" },
             price: { type: "number", description: "May be 0" },
-            order_ref: { type: "string", maxLength: 200, description: "Idempotency key with the normalized receipt name (receipt_key). Re-sending the same group + order_ref + item skips, even if purchased_at differs. Store-plus-datetime is fine." },
+            order_ref: { type: "string", maxLength: 200, description: "With receipt_key (the normalized receipt name) this is the idempotency key: (group, order_ref, receipt_key). Not item_id or purchased_at. Re-sending that triple skips. Store-plus-datetime is fine." },
             item_id: { type: "string", format: "uuid", description: "Force match to this group item" },
           },
         },
@@ -1751,7 +1751,7 @@ function helperTips() {
     "Use GET /recents for recently checked items (time, trip, store). Use GET /repurchase for restocks (it includes last purchase dates). Say last bought <Mon D> at <store>. possible_duplicates is a hint only: ask the user, then POST /aliases {from, to}. POST /repurchase/{item}/snooze or /never to dismiss a nudge on their behalf when they say so.",
     "Confirm before removing or clearing more than one item, and before store deletes or other destructive actions. Store delete needs ?confirm=true after you show the preview. You cannot delete a list. Never use clear-done to empty a list.",
     "Rate limit is 60 requests per minute per IP and per token. A 429 includes a Retry-After header (seconds).",
-    "POST /purchases/import writes backdated purchase history without checking items off the list. Receipt qty like 1.90 lb or 2 ct is stored as a number plus unit. Same order_ref + item skips on re-send. Different receipt names that map to one item_id in one order become one summed purchase only when qty units match. dry_run reports the same imported/merged counts without writing. Rows without order_ref are not idempotent (see warnings). skip drops membership/fuel/prescription lines. Unmatched rows still count as history. Import does not create prefs.",
+    "POST /purchases/import writes backdated purchase history without checking items off the list. Receipt qty like 1.90 lb or 2 ct is stored as a number plus unit. Same group + order_ref + receipt_key (normalized receipt name) skips on re-send; purchased_at and matched item_id are not in that key. Different receipt names that map to one item_id in one order become one summed purchase only when qty units match. dry_run reports the same imported/merged counts without writing. Rows without order_ref are not idempotent (see warnings). skip drops membership/fuel/prescription lines. Unmatched rows still count as history. Import does not create prefs.",
   ];
 }
 

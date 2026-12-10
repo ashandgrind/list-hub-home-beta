@@ -275,15 +275,19 @@ try {
       { item: "Peanut Butter Cups", store: "Publix", purchased_at: "2026-11-03T12:00:00Z", order_ref: "cups-dry" },
       { item: "Coffee Filters", store: "Publix", purchased_at: "2026-11-03T12:00:00Z", order_ref: "filters-dry" },
       { item: "Plum Organics Pouch Apple Spinach 4oz", store: "Publix", purchased_at: "2026-11-03T12:00:00Z", order_ref: "pouch-dry" },
+      { item: "PLUM ORG PCH-4-PK", store: "Publix", purchased_at: "2026-11-03T12:00:00Z", order_ref: "pch-dry" },
     ] } });
     assert(soup.status === 200, `soup ${JSON.stringify(soup.json)}`);
     const soupRow = (soup.json.unmatched || []).find((m) => /progresso/i.test(m.item));
     assert(soupRow, `soup unmatched ${JSON.stringify(soup.json)}`);
-    assert(!(soup.json.matched || []).some((m) => /progresso|yogurt|butter cups|coffee filters|plum organics/i.test(m.item)), `false match ${JSON.stringify(soup.json.matched)}`);
+    assert(!(soup.json.matched || []).some((m) => /progresso|yogurt|butter cups|coffee filters|plum organics|pch-4-pk/i.test(m.item)), `false match ${JSON.stringify(soup.json.matched)}`);
     assert(!(soupRow.suggestions || []).some((s) => /^chicken$/i.test(s.name || "")), `soup should not suggest Chicken ${JSON.stringify(soupRow.suggestions)}`);
     const pouchRow = (soup.json.unmatched || []).find((m) => /plum organics/i.test(m.item));
     assert(pouchRow, `pouch unmatched ${JSON.stringify(soup.json.unmatched)}`);
     assert((pouchRow.suggestions || []).some((s) => /^pouches$/i.test(s.name || "") && Number(s.score) >= 0.5 && s.reason), `pouch should suggest Pouches ${JSON.stringify(pouchRow.suggestions)}`);
+    const pchRow = (soup.json.unmatched || []).find((m) => /pch-4-pk/i.test(m.item));
+    assert(pchRow, `pch unmatched ${JSON.stringify(soup.json.unmatched)}`);
+    assert((pchRow.suggestions || []).some((s) => /^pouches$/i.test(s.name || "") && Number(s.score) >= 0.5 && s.reason), `PCH should suggest Pouches ${JSON.stringify(pchRow.suggestions)}`);
   });
 
   await check("G: snooze and never-ask hide nudges; DELETE undoes", async () => {
@@ -464,25 +468,244 @@ try {
     assert((skipCap.json.skipped_rows || []).some((r) => r.reason === "skip_list"), `first skip still applied ${JSON.stringify(skipCap.json.skipped_rows)}`);
   });
 
-  await check("H: repurchase_stats stays under 1s for 1600 names", async () => {
-    one(`insert into list_hub.purchases (group_id, name, name_key, purchased_at, source, store_id, store_name)
-         select '${IDS.group}',
-                'perf item ' || g,
-                'perf item ' || g,
-                '2026-10-01T12:00:00Z', 'import', '${IDS.publix}', 'Publix'
-           from generate_series(1, 1600) g`);
-    one(`insert into list_hub.purchases (group_id, name, name_key, purchased_at, source, store_id, store_name)
-         select '${IDS.group}', n, list_hub.purchase_name_key(n), '2026-10-02T12:00:00Z', 'import', '${IDS.publix}', 'Publix'
-           from unnest(ARRAY[
-             'Pull ups twin','Pull-ups twin',
-             'Greek yogurt nonfat plain twin','Nonfat plain Greek yogurt twin'
-           ]) AS n`);
-    const t0 = Date.now();
-    const n = one(`select count(*) from list_hub.repurchase_stats('${IDS.group}')`);
-    const ms = Date.now() - t0;
-    assert(Number(n) >= 1600, `count ${n}`);
-    assert(ms < 1000, `repurchase_stats ${ms}ms for ${n} names (target <1s at ~1600)`);
-    console.log(`    repurchase_stats ${ms}ms for ${n} names`);
+  await check("receipt suggestions: IDF, head noun, abbrevs; noisy modifiers stay quiet", async () => {
+    for (const name of ["Coke zero", "Dried strawberries", "Instant breakfast", "Almond milk", "Pouches"]) {
+      const r = await api("/items", { method: "POST", body: { name, store: "Publix" }, token: EXTRA });
+      assert(r.status === 200, `item ${name} ${JSON.stringify(r.json)}`);
+    }
+    const dry = await api("/purchases/import", { method: "POST", token: EXTRA, body: { dry_run: true, rows: [
+      { item: "Oikos Zero Vanilla", store: "Publix", purchased_at: "2026-11-06T12:00:00Z", order_ref: "noise-1" },
+      { item: "BodyArmor Zero Cherry", store: "Publix", purchased_at: "2026-11-06T12:00:00Z", order_ref: "noise-1" },
+      { item: "Coffee creamer zero sugar", store: "Publix", purchased_at: "2026-11-06T12:00:00Z", order_ref: "noise-1" },
+      { item: "Fresh strawberries 1lb", store: "Publix", purchased_at: "2026-11-06T12:00:00Z", order_ref: "noise-1" },
+      { item: "Raisins 12oz", store: "Publix", purchased_at: "2026-11-06T12:00:00Z", order_ref: "noise-1" },
+      { item: "GT Kombucha Ginger", store: "Publix", purchased_at: "2026-11-06T12:00:00Z", order_ref: "noise-1" },
+      { item: "Dried parsley 1oz", store: "Publix", purchased_at: "2026-11-06T12:00:00Z", order_ref: "noise-1" },
+      { item: "Breakfast sausage roll", store: "Publix", purchased_at: "2026-11-06T12:00:00Z", order_ref: "noise-1" },
+      { item: "Kellogg Pop-Tarts Frosted", store: "Publix", purchased_at: "2026-11-06T12:00:00Z", order_ref: "noise-1" },
+      { item: "Whole almonds 16oz", store: "Publix", purchased_at: "2026-11-06T12:00:00Z", order_ref: "noise-1" },
+      { item: "PLUM ORG PCH-4-PK", store: "Publix", purchased_at: "2026-11-06T12:00:00Z", order_ref: "noise-1" },
+    ] } });
+    assert(dry.status === 200, `noise dry ${JSON.stringify(dry.json).slice(0, 300)}`);
+    const unmatched = dry.json.unmatched || [];
+    const suggOf = (re) => (unmatched.find((m) => re.test(m.item || "")) || {}).suggestions || [];
+    const namesOf = (re) => suggOf(re).map((s) => s.name);
+    assert(!namesOf(/oikos zero/i).some((n) => /coke zero/i.test(n)), `oikos -> ${JSON.stringify(suggOf(/oikos zero/i))}`);
+    assert(!namesOf(/bodyarmor/i).some((n) => /coke zero/i.test(n)), `bodyarmor -> ${JSON.stringify(suggOf(/bodyarmor/i))}`);
+    assert(!namesOf(/creamer/i).some((n) => /coke zero/i.test(n)), `creamer -> ${JSON.stringify(suggOf(/creamer/i))}`);
+    assert(!namesOf(/fresh strawberries/i).some((n) => /dried strawberries/i.test(n)), `fresh -> ${JSON.stringify(suggOf(/fresh strawberries/i))}`);
+    assert(!namesOf(/^Raisins/i).some((n) => /dried strawberries/i.test(n)), `raisins -> ${JSON.stringify(suggOf(/^Raisins/i))}`);
+    assert(!namesOf(/kombucha/i).some((n) => /dried strawberries/i.test(n)), `kombucha -> ${JSON.stringify(suggOf(/kombucha/i))}`);
+    assert(!namesOf(/parsley/i).some((n) => /dried strawberries/i.test(n)), `parsley -> ${JSON.stringify(suggOf(/parsley/i))}`);
+    assert(!namesOf(/breakfast sausage/i).some((n) => /instant breakfast/i.test(n)), `sausage -> ${JSON.stringify(suggOf(/breakfast sausage/i))}`);
+    assert(!namesOf(/pop-tarts/i).some((n) => /instant breakfast/i.test(n)), `poptarts -> ${JSON.stringify(suggOf(/pop-tarts/i))}`);
+    assert(!namesOf(/whole almonds/i).some((n) => /almond milk/i.test(n)), `almonds -> ${JSON.stringify(suggOf(/whole almonds/i))}`);
+    assert(namesOf(/pch-4-pk/i).some((n) => /^pouches$/i.test(n)), `PCH -> ${JSON.stringify(suggOf(/pch-4-pk/i))}`);
+    assert(suggOf(/pch-4-pk/i).length <= 3, `top3 ${JSON.stringify(suggOf(/pch-4-pk/i))}`);
+  });
+
+  await check("receipt suggestions on a 551-row receipt-style CSV", async () => {
+    const lines = [];
+    const templates = [
+      "GV SHRD LETTUCE", "PUBLIX LEMON JUICE 15OZ", "OIKOS ZERO VANILLA", "BODYARMOR ZERO CHERRY",
+      "COFFEE CREAMER ZERO SUGAR", "FRESH STRAWBERRIES 1LB", "RAISINS 12OZ", "GT KOMBUCHA GINGER",
+      "DRIED PARSLEY 1OZ", "BREAKFAST SAUSAGE ROLL", "KELLOGG POP-TARTS FROSTED", "WHOLE ALMONDS 16OZ",
+      "PLUM ORG PCH-4-PK", "PROGRESSO CHICKEN NOODLE SOUP", "ORG WHOLE MILK", "GV LARGE EGGS 18CT",
+      "PUBLIX ROTISSERIE CHICKEN", "CHOBANI NONFAT GREEK YOGURT", "BANANAS", "BABY SPINACH 5OZ",
+      "BARILLA SPAGHETTI 16OZ", "HEINZ KETCHUP 20OZ", "WONDER BREAD", "LAYS CLASSIC 10OZ",
+      "COKE ZERO 12PK", "DAWN DISH SOAP", "BOUNTY PAPER TOWELS", "CHARMIN ULTRA",
+    ];
+    for (let i = 0; i < 551; i++) lines.push(`${templates[i % templates.length]} ${Math.floor(i / templates.length) || ""}`.trim());
+    let suggestedRows = 0, suggestionHits = 0, pchHits = 0;
+    for (let i = 0; i < lines.length; i += 200) {
+      const chunk = lines.slice(i, i + 200).map((item, j) => ({
+        item, store: "Publix", purchased_at: "2026-11-07T12:00:00Z", order_ref: `csv-${i}-${j}`,
+      }));
+      const dry = await api("/purchases/import", { method: "POST", token: EXTRA, body: { dry_run: true, rows: chunk } });
+      assert(dry.status === 200, `csv chunk ${i} ${JSON.stringify(dry.json).slice(0, 200)}`);
+      for (const row of dry.json.unmatched || []) {
+        const s = row.suggestions || [];
+        if (s.length) {
+          suggestedRows++;
+          suggestionHits += s.length;
+        }
+        if (/pch-4-pk/i.test(row.item) && s.some((x) => /^pouches$/i.test(x.name || ""))) pchHits++;
+      }
+    }
+    console.log(`    551-row CSV: ${suggestedRows} unmatched rows with suggestions, ${suggestionHits} suggestion hits, PCH->Pouches ${pchHits}`);
+    assert(pchHits >= 1, `PCH-4-PK should suggest Pouches (${pchHits})`);
+  });
+
+  await check("H: repurchase_stats at 400/800/1600 realistic names stays near main", async () => {
+    one(`
+      CREATE OR REPLACE FUNCTION list_hub.repurchase_stats_main_baseline(p_household uuid)
+      RETURNS TABLE(
+        name_key text, name text, purchase_count integer, last_purchased_at timestamptz,
+        last_store text, last_source text, median_gap_days numeric, default_days integer, default_basis text,
+        factor numeric, interval_days numeric, confident boolean, probably_have boolean, days_since numeric,
+        never_ask boolean, snooze_until timestamptz, stale boolean, aliases text[], possible_duplicates text[]
+      )
+      LANGUAGE sql STABLE
+      SET search_path TO ''
+      AS $$
+        WITH alias_hop AS (
+          SELECT a.from_key, list_hub.canonical_name_key(p_household, a.from_key) AS to_key
+            FROM list_hub.item_aliases a WHERE a.group_id = p_household
+        ), keyed AS (
+          SELECT pu.*, coalesce(h.to_key, pu.name_key) AS canon_key
+            FROM list_hub.purchases pu
+            LEFT JOIN alias_hop h ON h.from_key = pu.name_key
+           WHERE pu.group_id = p_household
+        ), p AS (
+          SELECT k.*, lag(k.purchased_at) OVER (PARTITION BY k.canon_key ORDER BY k.purchased_at) AS prev_at FROM keyed k
+        ), agg AS (
+          SELECT p.canon_key AS name_key,
+                 (array_agg(p.name ORDER BY p.purchased_at DESC))[1] AS name,
+                 count(*)::int AS n, max(p.purchased_at) AS last_at,
+                 (array_agg(p.store_name ORDER BY p.purchased_at DESC))[1] AS last_store,
+                 (array_agg(p.source ORDER BY p.purchased_at DESC))[1] AS last_source,
+                 (array_agg(p.subsection ORDER BY p.purchased_at DESC) FILTER (WHERE p.subsection IS NOT NULL AND p.subsection <> ''))[1] AS sub,
+                 percentile_cont(0.5) WITHIN GROUP (ORDER BY extract(epoch FROM (p.purchased_at - p.prev_at)) / 86400.0)
+                   FILTER (WHERE p.prev_at IS NOT NULL AND p.purchased_at - p.prev_at > interval '12 hours') AS med,
+                 '{}'::text[] AS alias_names
+          FROM p GROUP BY p.canon_key
+        ), s AS (
+          SELECT a.*, coalesce(a.sub, cc.subsection) AS sub2, coalesce(o.factor, 1) AS f,
+                 coalesce(o.never_ask, false) AS never_ask, o.snooze_until
+          FROM agg a
+          LEFT JOIN list_hub.category_cache cc ON cc.group_id = p_household AND cc.name_key = a.name_key
+          LEFT JOIN list_hub.repurchase_overrides o ON o.group_id = p_household AND o.name_key = a.name_key
+        ), base AS (
+          SELECT s.name_key, s.name, s.n, s.last_at, s.last_store, s.last_source,
+                 round(s.med::numeric, 1) AS median_gap_days, d.days AS default_days, d.basis AS default_basis, s.f AS factor,
+                 round((CASE WHEN s.med IS NOT NULL THEN s.med::numeric ELSE d.days END) * s.f, 1) AS interval_days,
+                 (s.n >= 3 AND (s.med IS NOT NULL OR d.days >= 90)) AS confident,
+                 (s.n >= 3 AND (s.med IS NOT NULL OR d.days >= 90)
+                   AND (CASE WHEN s.med IS NOT NULL THEN s.med::numeric ELSE d.days END) * s.f >= 1
+                   AND now() - s.last_at < make_interval(secs => 0.7 * (CASE WHEN s.med IS NOT NULL THEN s.med::numeric ELSE d.days END) * s.f * 86400)) AS probably_have,
+                 round((extract(epoch FROM (now() - s.last_at)) / 86400.0)::numeric, 1) AS days_since,
+                 s.never_ask, s.snooze_until, coalesce(s.alias_names, '{}'::text[]) AS aliases
+          FROM s CROSS JOIN LATERAL list_hub.repurchase_default_days(s.name_key, s.sub2) d
+        ), toks AS (
+          SELECT b.name_key, b.name, tok.tok FROM base b
+          CROSS JOIN LATERAL unnest(list_hub.repurchase_tokens(b.name)) AS tok(tok)
+        ), tok_n AS (
+          SELECT tok, count(DISTINCT name_key) AS n FROM toks GROUP BY tok
+        ), rare AS (
+          SELECT t.name_key, t.name, t.tok FROM toks t JOIN tok_n c ON c.tok = t.tok WHERE c.n BETWEEN 2 AND 40
+        ), dups AS (
+          SELECT t.name_key, (array_agg(DISTINCT o.name ORDER BY o.name))[1:8] AS possible_duplicates
+            FROM rare t JOIN rare o ON o.tok = t.tok AND o.name_key <> t.name_key
+           GROUP BY t.name_key
+        )
+        SELECT b.name_key, b.name, b.n, b.last_at, b.last_store, b.last_source,
+               b.median_gap_days, b.default_days, b.default_basis, b.factor, b.interval_days,
+               b.confident, b.probably_have, b.days_since, b.never_ask, b.snooze_until,
+               (b.interval_days >= 1 AND b.days_since > GREATEST(3 * b.interval_days, 45)) AS stale,
+               b.aliases, coalesce(d.possible_duplicates, '{}'::text[])
+        FROM base b LEFT JOIN dups d ON d.name_key = b.name_key
+      $$`);
+    const brands = [
+      "Publix","GV","Kraft","Kroger","Simple Truth","Organic Valley","Chobani","Oikos","Dannon",
+      "Yoplait","Silk","Almond Breeze","Horizon","Fairlife","Daisy","Breakstone","Philadelphia",
+      "Sargento","Tillamook","Cabot","Boar's Head","Hillshire","Oscar Mayer","Bar S","Ball Park",
+      "Hebrew National","Tyson","Perdue","Foster Farms","Applegate","Butterball","Jennie-O",
+      "Smithfield","Hormel","Spam","Libby's","Del Monte","Green Giant","Birds Eye","Ore-Ida",
+      "McCain","Alexia","Cascadian Farm","Amy's","Amy's Kitchen","Annie's","Annie's Homegrown",
+      "General Mills","Kellogg","Post","Quaker","Nature Valley","Kind","Clif","Larabar",
+      "RXBAR","Nature's Path","Kashi","Cheerios","Chex","Special K","Frosted Flakes","Froot Loops",
+      "Pop-Tarts","Eggo","Pillsbury","Betty Crocker","Duncan Hines","Jiffy","Krusteaz","Bisquick",
+      "King Arthur","Bob's Red Mill","Arrowhead Mills","Lundberg","Mahatma","Uncle Ben's",
+      "Success","Minute","Goya","Old El Paso","Mission","Tostitos","Doritos","Lays","Ruffles",
+      "Cheetos","Pringles","Snyder's","Ritz","Triscuits","Wheat Thins","Goldfish","Cheez-It",
+      "Nabisco","Keebler","Oreo","Chips Ahoy","Pepperidge Farm","Nilla","Teddy Grahams","Barilla",
+    ];
+    const nouns = [
+      "milk","eggs","butter","yogurt","cheese","cream","sour cream","cottage cheese","kefir",
+      "almonds","walnuts","cashews","peanuts","pistachios","pecans","raisins","dates","figs",
+      "strawberries","blueberries","raspberries","blackberries","bananas","apples","oranges",
+      "grapes","lemons","limes","avocado","spinach","kale","lettuce","broccoli","carrots",
+      "celery","cucumber","tomato","onion","garlic","potato","sweet potato","corn","peas",
+      "beans","lentils","chickpeas","rice","quinoa","oats","pasta","bread","tortillas","bagels",
+      "english muffins","croissants","chicken","turkey","beef","pork","salmon","tuna","shrimp",
+      "bacon","sausage","ham","hot dogs","ground beef","rotisserie chicken","deli turkey",
+      "soup","broth","stock","sauce","salsa","ketchup","mustard","mayo","relish","pickles",
+      "olives","oil","vinegar","salt","pepper","sugar","flour","honey","maple syrup","jam",
+      "peanut butter","almond butter","jelly","cereal","granola","bars","crackers","chips",
+      "pretzels","popcorn","cookies","ice cream","frozen pizza","waffles","pancakes","syrup",
+      "coffee","tea","juice","soda","water","sparkling water","kombucha","kefir drink","smoothie",
+      "diapers","wipes","paper towels","toilet paper","tissues","soap","shampoo","toothpaste",
+      "detergent","softener","bleach","sponges","trash bags","foil","wrap","parchment",
+      "batteries","light bulbs","cat food","dog food","litter","treats","bird seed","hay",
+      "formula","pouches","puree","snacks","puffs","cereal bars","applesauce","yogurt melts",
+      "mozzarella","cheddar","parmesan","swiss","provolone","feta","ricotta","goat cheese",
+      "hummus","guacamole","tzatziki","pesto","marinara","alfredo","teriyaki","soy sauce",
+      "tofu","tempeh","seitan","edamame","miso","nori","kimchi","sauerkraut","pickled beets",
+      "mushrooms","zucchini","squash","eggplant","peppers","jalapenos","cilantro","parsley",
+      "basil","dill","rosemary","thyme","oregano","cinnamon","cumin","paprika","turmeric",
+      "ginger","vanilla","cocoa","chocolate","marshmallows","sprinkles","frosting","cake mix",
+      "buns","rolls","pita","naan","couscous","bulgur","farro","barley","polenta","grits",
+      "whipping cream","half and half","buttermilk","evaporated milk","condensed milk","cream cheese",
+      "string cheese","sliced cheese","shredded cheese","cheese sticks","baby carrots","snap peas",
+      "green beans","asparagus","brussels sprouts","cauliflower","cabbage","coleslaw","salad mix",
+      "spring mix","arugula","romaine","iceberg","butter lettuce","endive","radish","beets",
+      "turnip","parsnip","rutabaga","leeks","shallots","scallions","chives","fennel","artichoke",
+      "hearts of palm","water chestnuts","bamboo shoots","bean sprouts","snow peas","okra",
+      "plantains","mango","pineapple","papaya","kiwi","pears","peaches","plums","cherries",
+      "watermelon","cantaloupe","honeydew","coconut","pomegranate","cranberries","apricots",
+      "nectarines","clementines","grapefruit","tangerines","persimmons","guava","starfruit",
+      "lychee","dragon fruit","passion fruit","fig bars","trail mix","protein powder","creamer",
+      "half-caf coffee","espresso","k-cups","filters","creamer cups","sugar packets","stirrers",
+      "bodyarmor","gatorade","powerade","vitaminwater","coconut water","almond milk","oat milk",
+      "soy milk","rice milk","cashew milk","pea milk","lactose free milk","chocolate milk",
+      "orange juice","apple juice","grape juice","cranberry juice","lemonade","iced tea",
+      "sparkling lemonade","kombucha ginger","kombucha berry","kefir strawberry","kefir plain",
+    ];
+    while (nouns.length < 300) nouns.push(`staple ${nouns.length}`);
+    const sizes = ["12oz", "4oz", "1lb", "6ct", "4-pk", "32oz", "2ct", "8oz", "16oz", "24ct"];
+    const extras = ["Organic", "Fresh", "Dried", "Zero", "Family"];
+    const q = (arr) => `ARRAY[${arr.map((s) => "'" + String(s).replace(/'/g, "''") + "'").join(",")}]::text[]`;
+    const perfGroup = "a0000000-0000-4000-8000-0000000000aa";
+    one(`INSERT INTO list_hub.groups (id, name, access_code) VALUES ('${perfGroup}', 'Perf Home', 'perf') ON CONFLICT (id) DO NOTHING`);
+    const insertN = (from, to) => {
+      one(`
+        INSERT INTO list_hub.purchases (group_id, name, name_key, purchased_at, source, store_id, store_name)
+        SELECT '${perfGroup}',
+               n,
+               list_hub.purchase_name_key(n),
+               '2026-10-01T12:00:00Z', 'import', '${IDS.publix}', 'Publix'
+          FROM generate_series(${from + 1}, ${to}) g
+          CROSS JOIN LATERAL (
+            SELECT ${q(brands)} AS brands, ${q(nouns)} AS nouns, ${q(sizes)} AS sizes, ${q(extras)} AS extras
+          ) w
+          CROSS JOIN LATERAL (
+            SELECT format('%s %s %s %s %s',
+              w.brands[1 + ((g - 1) % cardinality(w.brands))],
+              w.extras[1 + ((g - 1) % cardinality(w.extras))],
+              w.nouns[1 + ((g - 1) % 300)],
+              w.sizes[1 + ((g - 1) % cardinality(w.sizes))],
+              g
+            ) AS n
+          ) x`);
+    };
+    const timeStats = (fn) => {
+      const t0 = Date.now();
+      const n = one(`select count(*) from ${fn}('${perfGroup}')`);
+      return { n: Number(n), ms: Date.now() - t0 };
+    };
+    timeStats("list_hub.repurchase_stats");
+    const report = [];
+    for (const [label, from, to] of [["400", 0, 400], ["800", 400, 800], ["1600", 800, 1600]]) {
+      insertN(from, to);
+      const neu = timeStats("list_hub.repurchase_stats");
+      const main = timeStats("list_hub.repurchase_stats_main_baseline");
+      report.push({ label, neu, main });
+      console.log(`    ${label} names: new ${neu.ms}ms (${neu.n} rows)  main ${main.ms}ms (${main.n} rows)`);
+    }
+    const at1600 = report[2];
+    assert(at1600.neu.n >= 1600, `count ${at1600.neu.n}`);
+    assert(at1600.neu.ms < 1000, `repurchase_stats ${at1600.neu.ms}ms for ${at1600.neu.n} names (target <1s)`);
+    assert(at1600.neu.ms <= 2 * Math.max(at1600.main.ms, 1), `new ${at1600.neu.ms}ms vs main ${at1600.main.ms}ms (need <= 2x)`);
   });
 
   await check("store delete keeps purchases and needs confirm", async () => {
@@ -527,7 +750,7 @@ try {
     assert(tripStore === "Publix", `trip store on purchase ${tripStore}`);
   });
 
-  await check("check-off re-add after delete attaches null item_id twin", async () => {
+  await check("check-off does not attach a same-name orphan", async () => {
     const add = await api("/items", { method: "POST", body: { name: "Rotisserie chicken" }, token: EXTRA });
     const id1 = add.json.item.id;
     const bought = await api(`/items/${id1}/status`, { method: "POST", body: { status: "bought" }, token: EXTRA });
@@ -540,7 +763,27 @@ try {
     const bought2 = await api(`/items/${id2}/status`, { method: "POST", body: { status: "bought" }, token: EXTRA });
     assert(bought2.status === 200, `recheck ${JSON.stringify(bought2.json)}`);
     const twins = one(`select count(*)||'|'||count(*) filter (where item_id is null)||'|'||count(*) filter (where item_id='${id2}') from list_hub.purchases where source='checkoff' and name_key='rotisserie chicken' and purchased_at > now() - interval '10 minutes'`);
-    assert(twins === "1|0|1", `twins ${twins}`);
+    assert(twins === "2|1|1", `twins ${twins}`);
+  });
+
+  await check("uncheck does not delete a 30s orphan after a new check-off", async () => {
+    const add = await api("/items", { method: "POST", body: { name: "Orphan oats", store: "Publix" }, token: EXTRA });
+    const id = add.json.item.id;
+    const orphan = one(`insert into list_hub.purchases (group_id, name, name_key, purchased_at, source, store_id, store_name)
+         values ('${IDS.group}', 'Orphan oats', 'orphan oats', now() - interval '30 seconds', 'checkoff', '${IDS.publix}', 'Publix')
+         returning id`);
+    assert(orphan, `orphan id ${orphan}`);
+    const bought = await api(`/items/${id}/check`, { method: "POST", token: EXTRA });
+    assert(bought.status === 200, `check ${JSON.stringify(bought.json)}`);
+    const linked = one(`select id from list_hub.purchases where item_id='${id}' and source='checkoff' order by purchased_at desc limit 1`);
+    assert(linked && linked !== orphan, `linked ${linked} orphan ${orphan}`);
+    const stillOrphan = one(`select item_id is null from list_hub.purchases where id='${orphan}'`);
+    assert(/^(t|true)$/.test(stillOrphan), `attached orphan ${stillOrphan}`);
+    const unchecked = await api(`/items/${id}/check`, { method: "POST", token: EXTRA });
+    assert(unchecked.status === 200, `uncheck ${JSON.stringify(unchecked.json)}`);
+    const left = one(`select count(*)::text || '|' || count(*) filter (where id='${orphan}')::text || '|' || count(*) filter (where id='${linked}')::text
+         from list_hub.purchases where name_key='orphan oats' and source='checkoff'`);
+    assert(left === "1|1|0", `orphan must survive uncheck ${left}`);
   });
 
   await check("uncheck deletes only this item's checkoff, not a same-name orphan", async () => {

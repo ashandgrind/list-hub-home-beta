@@ -1,11 +1,33 @@
--- Agent API safety / correctness follow-up (OpenAPI 1.9.0).
--- Additive. Do not deploy until the owner says yes. Do not edit 20261210140000
--- except its stale header comment.
+-- Agent API safety / correctness (OpenAPI 1.9.0). One additive file for this
+-- PR: store-delete confirm, tighter possible_duplicates, import/check-off, and
+-- the round-2/3 overlays (receipt scorer, dry-run fold, perf). Do not deploy
+-- until the owner says yes. Do not edit 20261210140000 except its stale header
+-- comment. This file is not applied on the live project yet.
 --
 -- Security: hosted Supabase default-grants EXECUTE on new functions to anon and
 -- authenticated. REVOKE FROM PUBLIC alone is not enough. public.lh_agent_* stay
 -- service_role only (lh_agent_token_labels also authenticated). Member-guarded
 -- wrappers use current_member_row() so multi-group users hit the active group.
+
+CREATE EXTENSION IF NOT EXISTS pg_trgm WITH SCHEMA extensions;
+GRANT USAGE ON SCHEMA extensions TO authenticated, service_role;
+GRANT EXECUTE ON ALL FUNCTIONS IN SCHEMA extensions TO authenticated, service_role, postgres;
+
+ALTER TABLE list_hub.items
+  ADD COLUMN IF NOT EXISTS last_checkoff_purchase_id uuid;
+DO $$
+BEGIN
+  IF NOT EXISTS (
+    SELECT 1 FROM pg_constraint
+     WHERE conname = 'items_last_checkoff_purchase_id_fkey'
+  ) THEN
+    ALTER TABLE list_hub.items
+      ADD CONSTRAINT items_last_checkoff_purchase_id_fkey
+      FOREIGN KEY (last_checkoff_purchase_id)
+      REFERENCES list_hub.purchases(id) ON DELETE SET NULL;
+  END IF;
+END
+$$;
 
 -- ---------------------------------------------------------------------------
 -- 1. Store delete: preview + confirm. Never delete purchases.
@@ -208,8 +230,9 @@ END
 $$;
 
 -- ---------------------------------------------------------------------------
--- 3. possible_duplicates: whole-name similarity + generic stoplist
---    Suggestions only. Never auto-merge.
+-- 3. possible_duplicates: token-bag rules + pg_trgm similarity().
+--    Suggestions only. Never auto-merge. Computed only for due / running-low
+--    names (not on every name in repurchase_stats).
 -- ---------------------------------------------------------------------------
 CREATE OR REPLACE FUNCTION list_hub.norm_item_name(p text) RETURNS text
 LANGUAGE sql IMMUTABLE
@@ -247,24 +270,12 @@ AS $$
      AND w NOT IN ('with','from','the','and','for','of','in');
 $$;
 
+-- Kept as a similarity() wrapper so older callers do not build trigrams in SQL.
 CREATE OR REPLACE FUNCTION list_hub.trigram_dice(a text, b text) RETURNS numeric
 LANGUAGE sql IMMUTABLE
 SET search_path TO ''
 AS $$
-  WITH pa AS (
-    SELECT substring(('  ' || coalesce(a, '') || ' ') from i for 3) AS g
-      FROM generate_series(1, greatest(length(coalesce(a, '')) + 1, 1)) AS i
-  ), pb AS (
-    SELECT substring(('  ' || coalesce(b, '') || ' ') from i for 3) AS g
-      FROM generate_series(1, greatest(length(coalesce(b, '')) + 1, 1)) AS i
-  ), ca AS (SELECT DISTINCT g FROM pa),
-     cb AS (SELECT DISTINCT g FROM pb)
-  SELECT CASE
-    WHEN (SELECT count(*) FROM ca) + (SELECT count(*) FROM cb) = 0 THEN 0
-    ELSE round(
-      (2.0 * (SELECT count(*) FROM ca JOIN cb USING (g)))
-      / ((SELECT count(*) FROM ca) + (SELECT count(*) FROM cb)), 4)
-  END;
+  SELECT round(extensions.similarity(coalesce(a, ''), coalesce(b, ''))::numeric, 4);
 $$;
 
 CREATE OR REPLACE FUNCTION list_hub.possible_duplicate_pair(a text, b text) RETURNS boolean
@@ -282,16 +293,14 @@ BEGIN
   IF na = '' OR nb = '' THEN RETURN false; END IF;
   IF na = nb THEN RETURN true; END IF;
   IF ta = '{}'::text[] OR tb = '{}'::text[] THEN RETURN false; END IF;
-  -- Same token bag (word reorder, e.g. Greek yogurt nonfat plain).
   IF ta <@ tb AND tb <@ ta THEN RETURN true; END IF;
-  -- Strict superset with a distinguishing head noun or brand: not a suggestion.
   IF (ta <@ tb OR tb <@ ta) AND ta IS DISTINCT FROM tb THEN RETURN false; END IF;
   SELECT count(*) INTO shared_nongeneric
     FROM unnest(ta) AS x(tok)
    WHERE tok = ANY (tb)
      AND NOT (tok = ANY (generic));
   IF shared_nongeneric < 1 THEN RETURN false; END IF;
-  RETURN list_hub.trigram_dice(na, nb) >= 0.78;
+  RETURN extensions.similarity(na, nb) >= 0.42;
 END
 $$;
 
@@ -310,6 +319,161 @@ LANGUAGE sql IMMUTABLE
 SET search_path TO ''
 AS $$
   SELECT list_hub.possible_duplicate_pair(a, b);
+$$;
+
+CREATE OR REPLACE FUNCTION list_hub.canon_token(w text) RETURNS text
+LANGUAGE sql IMMUTABLE
+SET search_path TO ''
+AS $$
+  SELECT v FROM (
+    SELECT *
+      FROM (
+        VALUES
+          (CASE WHEN length(w) > 5 AND w LIKE '%ches' THEN left(w, length(w) - 2) END),
+          (CASE WHEN length(w) > 5 AND w LIKE '%shes' THEN left(w, length(w) - 2) END),
+          (CASE WHEN length(w) > 4 AND w LIKE '%ies' THEN left(w, length(w) - 3) || 'y' END),
+          (CASE WHEN length(w) > 3 AND w LIKE '%s' AND w NOT LIKE '%ss' THEN left(w, length(w) - 1) END),
+          (w)
+      ) AS s(v)
+    WHERE v IS NOT NULL AND length(v) >= 3
+    ORDER BY length(v), v
+    LIMIT 1
+  ) q;
+$$;
+
+CREATE OR REPLACE FUNCTION list_hub.token_forms(p text) RETURNS text[]
+LANGUAGE sql IMMUTABLE
+SET search_path TO ''
+AS $$
+  SELECT coalesce(array_agg(DISTINCT list_hub.canon_token(w)), '{}'::text[])
+    FROM unnest(regexp_split_to_array(list_hub.norm_item_name(p), '\s+')) AS w
+   WHERE length(w) >= 3;
+$$;
+
+-- Receipt abbreviations seen on Publix-style lines (pch, 4-pk, org, ...).
+CREATE OR REPLACE FUNCTION list_hub.receipt_expand(p text) RETURNS text
+LANGUAGE sql IMMUTABLE
+SET search_path TO ''
+AS $$
+  SELECT list_hub.norm_item_name(
+    regexp_replace(
+    regexp_replace(
+    regexp_replace(
+    regexp_replace(
+    regexp_replace(
+    regexp_replace(
+    regexp_replace(
+    regexp_replace(
+    regexp_replace(
+      lower(coalesce(p, '')),
+      '([0-9]+)-?pks?\y', '\1 pack', 'g'),
+      '\ypch\y', 'pouch', 'g'),
+      '\ypks?\y', 'pack', 'g'),
+      '\yorg\y', 'organic', 'g'),
+      '\ywhls?\y', 'whole', 'g'),
+      '\yshrd\y', 'shredded', 'g'),
+      '\ybtl\y', 'bottle', 'g'),
+      '\yoz\y', 'ounce', 'g'),
+      '\ycts?\y', 'count', 'g'));
+$$;
+
+CREATE OR REPLACE FUNCTION list_hub.receipt_size_tokens() RETURNS text[]
+LANGUAGE sql IMMUTABLE
+SET search_path TO ''
+AS $$
+  SELECT ARRAY['pack','count','ounce','oz','lb','pound','gal','gallon','ml','gram','ea','each','ct','pk','fl'];
+$$;
+
+CREATE OR REPLACE FUNCTION list_hub.receipt_tokens(p text) RETURNS text[]
+LANGUAGE sql IMMUTABLE
+SET search_path TO ''
+AS $$
+  SELECT coalesce(array_agg(DISTINCT t), '{}'::text[])
+    FROM unnest(list_hub.token_forms(list_hub.receipt_expand(p))) AS t
+   WHERE NOT (t = ANY (list_hub.receipt_size_tokens()));
+$$;
+
+CREATE OR REPLACE FUNCTION list_hub.receipt_content_tokens(p text) RETURNS text[]
+LANGUAGE sql IMMUTABLE
+SET search_path TO ''
+AS $$
+  SELECT coalesce(array_agg(DISTINCT t), '{}'::text[])
+    FROM unnest(list_hub.receipt_tokens(p)) AS t
+   WHERE NOT (t = ANY (list_hub.repurchase_generic_tokens()));
+$$;
+
+CREATE OR REPLACE FUNCTION list_hub.receipt_head_noun(p text) RETURNS text
+LANGUAGE sql IMMUTABLE
+SET search_path TO ''
+AS $$
+  SELECT t FROM unnest(list_hub.receipt_tokens(p)) WITH ORDINALITY AS x(t, n)
+   ORDER BY n DESC
+   LIMIT 1;
+$$;
+
+-- IDF over the household's item names and purchase receipt names.
+CREATE OR REPLACE FUNCTION list_hub.receipt_token_idf(p_group_id uuid)
+RETURNS TABLE(tok text, idf numeric)
+LANGUAGE sql STABLE
+SET search_path TO ''
+AS $$
+  WITH docs AS (
+    SELECT list_hub.receipt_tokens(i.name) AS toks
+      FROM list_hub.items i
+      JOIN list_hub.lists l ON l.id = i.list_id
+     WHERE l.group_id = p_group_id
+    UNION ALL
+    SELECT list_hub.receipt_tokens(p.name)
+      FROM list_hub.purchases p
+     WHERE p.group_id = p_group_id
+  ), n AS (
+    SELECT greatest(count(*), 1) AS n FROM docs
+  ), df AS (
+    SELECT t.tok, count(*)::numeric AS c
+      FROM docs d
+      CROSS JOIN LATERAL unnest(d.toks) AS t(tok)
+     GROUP BY t.tok
+  )
+  SELECT d.tok, round(ln((n.n + 1) / (d.c + 1)) + 1, 4) AS idf
+    FROM df d CROSS JOIN n;
+$$;
+
+-- Looser receipt -> item suggestion. Never used to auto-match.
+-- Item tokens (after abbrev expand) must all appear on the receipt; the item's
+-- head noun must match; generic-only item names are not suggested.
+CREATE OR REPLACE FUNCTION list_hub.receipt_suggest(p_receipt text, p_item text, p_idf jsonb DEFAULT '{}'::jsonb)
+RETURNS TABLE(score numeric, reason text)
+LANGUAGE plpgsql STABLE
+SET search_path TO ''
+AS $$
+DECLARE
+  rt text[] := list_hub.receipt_tokens(p_receipt);
+  it text[] := list_hub.receipt_tokens(p_item);
+  it_ng text[] := list_hub.receipt_content_tokens(p_item);
+  head text := list_hub.receipt_head_noun(p_item);
+  idf_sum numeric := 0;
+  idf_item numeric := 0;
+  t text;
+  w numeric;
+BEGIN
+  IF coalesce(array_length(rt, 1), 0) = 0 OR coalesce(array_length(it, 1), 0) = 0 THEN RETURN; END IF;
+  IF it_ng = '{}'::text[] THEN RETURN; END IF;
+  IF head IS NULL OR NOT (head = ANY (rt)) THEN RETURN; END IF;
+  IF NOT (it <@ rt) THEN RETURN; END IF;
+  FOREACH t IN ARRAY it LOOP
+    w := coalesce((p_idf ->> t)::numeric, 1);
+    idf_item := idf_item + w;
+    IF t = ANY (rt) THEN idf_sum := idf_sum + w; END IF;
+  END LOOP;
+  IF idf_item <= 0 THEN RETURN; END IF;
+  score := round(idf_sum / idf_item, 4);
+  IF score < 0.72 THEN RETURN; END IF;
+  reason := CASE
+    WHEN list_hub.receipt_expand(p_receipt) = list_hub.receipt_expand(p_item) THEN 'exact'
+    ELSE 'item_tokens_in_receipt'
+  END;
+  RETURN NEXT;
+END
 $$;
 
 DROP FUNCTION IF EXISTS public.lh_agent_repurchase(uuid, uuid);
@@ -376,34 +540,64 @@ AS $$
            s.snooze_until,
            coalesce(s.alias_names, '{}'::text[]) AS aliases
     FROM s CROSS JOIN LATERAL list_hub.repurchase_default_days(s.name_key, s.sub2) d
-  ), toks AS (
-    SELECT b.name_key, b.name, tok.tok
-      FROM base b
-      CROSS JOIN LATERAL unnest(list_hub.repurchase_tokens(b.name)) AS tok(tok)
-  ), tok_n AS (
-    SELECT tok, count(DISTINCT name_key) AS n FROM toks GROUP BY tok
-  ), rare AS (
-    SELECT t.name_key, t.name, t.tok
-      FROM toks t
-      JOIN tok_n c ON c.tok = t.tok
-     WHERE c.n BETWEEN 2 AND 40
-  ), dups AS (
-    SELECT t.name_key,
-           (array_agg(DISTINCT o.name ORDER BY o.name) FILTER (
-             WHERE list_hub.possible_duplicate_pair(t.name, o.name)
-           ))[1:8] AS possible_duplicates
-      FROM rare t
-      JOIN rare o ON o.tok = t.tok AND o.name_key <> t.name_key
-     GROUP BY t.name_key
   )
   SELECT b.name_key, b.name, b.n, b.last_at, b.last_store, b.last_source,
          b.median_gap_days, b.default_days, b.default_basis, b.factor, b.interval_days,
          b.confident, b.probably_have, b.days_since, b.never_ask, b.snooze_until,
          (b.interval_days >= 1 AND b.days_since > GREATEST(3 * b.interval_days, 45)) AS stale,
          b.aliases,
-         coalesce(d.possible_duplicates, '{}'::text[]) AS possible_duplicates
-  FROM base b
-  LEFT JOIN dups d ON d.name_key = b.name_key;
+         '{}'::text[] AS possible_duplicates
+  FROM base b;
+$$;
+
+-- Duplicate hints stay off the repurchase_stats hot path. Callers that return
+-- due / running-low rows (the app wrapper and GET /repurchase) attach them here
+-- with pg_trgm similarity() on precomputed normalized names.
+CREATE OR REPLACE FUNCTION list_hub.repurchase_with_duplicates(p_household uuid)
+RETURNS TABLE(
+  name_key text, name text, purchase_count integer, last_purchased_at timestamptz,
+  last_store text, last_source text, median_gap_days numeric, default_days integer, default_basis text,
+  factor numeric, interval_days numeric, confident boolean, probably_have boolean, days_since numeric,
+  never_ask boolean, snooze_until timestamptz, stale boolean, aliases text[], possible_duplicates text[]
+)
+LANGUAGE sql STABLE
+SET search_path TO ''
+AS $$
+  WITH stats AS MATERIALIZED (
+    SELECT * FROM list_hub.repurchase_stats(p_household)
+  ), named AS (
+    SELECT s.*, list_hub.norm_item_name(s.name) AS nrm FROM stats s
+  ), nudge AS (
+    SELECT n.name_key, n.name, n.nrm
+      FROM named n
+     WHERE n.confident
+       AND n.interval_days >= 1
+       AND n.days_since >= n.interval_days
+       AND NOT n.stale
+       AND NOT n.never_ask
+       AND (n.snooze_until IS NULL OR n.snooze_until <= now())
+  ), dups AS (
+    SELECT n.name_key,
+           ARRAY(
+             SELECT x.name
+               FROM (
+                 SELECT o.name, o.nrm
+                   FROM named o
+                  WHERE o.name_key <> n.name_key
+                    AND n.nrm OPERATOR(extensions.%) o.nrm
+               ) x
+              WHERE list_hub.possible_duplicate_pair(n.name, x.name)
+              ORDER BY extensions.similarity(n.nrm, x.nrm) DESC, x.name
+              LIMIT 8
+           ) AS possible_duplicates
+      FROM nudge n
+  )
+  SELECT s.name_key, s.name, s.purchase_count, s.last_purchased_at, s.last_store, s.last_source,
+         s.median_gap_days, s.default_days, s.default_basis, s.factor, s.interval_days,
+         s.confident, s.probably_have, s.days_since, s.never_ask, s.snooze_until, s.stale,
+         s.aliases, coalesce(d.possible_duplicates, '{}'::text[])
+    FROM stats s
+    LEFT JOIN dups d ON d.name_key = s.name_key;
 $$;
 
 CREATE OR REPLACE FUNCTION public.lh_repurchase() RETURNS json
@@ -414,7 +608,7 @@ DECLARE m list_hub.members;
 BEGIN
   SELECT * INTO m FROM list_hub.current_member_row();
   IF m.group_id IS NULL THEN RETURN '[]'::json; END IF;
-  RETURN coalesce((SELECT json_agg(r) FROM list_hub.repurchase_stats(m.group_id) r), '[]'::json);
+  RETURN coalesce((SELECT json_agg(r) FROM list_hub.repurchase_with_duplicates(m.group_id) r), '[]'::json);
 END
 $$;
 
@@ -440,7 +634,7 @@ BEGIN
                     AND list_hub.canonical_name_key(p_group_id, it.name) = r.name_key
                     AND (p_list_id IS NULL OR it.list_id = p_list_id)
                ) AS on_list
-          FROM list_hub.repurchase_stats(p_group_id) r
+          FROM list_hub.repurchase_with_duplicates(p_group_id) r
          WHERE p_list_id IS NULL OR EXISTS (
            SELECT 1 FROM list_hub.items it
             WHERE it.list_id = p_list_id
@@ -451,7 +645,30 @@ BEGIN
 END
 $$;
 
--- Import suggestions use the same pair test (still suggestions, never auto-match).
+CREATE OR REPLACE FUNCTION public.lh_repurchase_signal(p_name text, p_kind text DEFAULT 'add'::text) RETURNS json
+LANGUAGE plpgsql SECURITY DEFINER
+SET search_path TO ''
+AS $$
+DECLARE
+  m list_hub.members;
+  k text := list_hub.purchase_name_key(p_name);
+  r list_hub.repurchase_overrides;
+BEGIN
+  SELECT * INTO m FROM list_hub.current_member_row();
+  IF m.group_id IS NULL THEN RAISE EXCEPTION 'not_allowed' USING ERRCODE = '42501'; END IF;
+  IF k = '' THEN RETURN json_build_object('ok', false); END IF;
+  INSERT INTO list_hub.repurchase_overrides AS o (group_id, name_key, factor, signals, last_signal, updated_at)
+  VALUES (m.group_id, k, 0.7, 1, left(coalesce(p_kind, 'add'), 32), now())
+  ON CONFLICT (group_id, name_key) DO UPDATE
+    SET factor = greatest(0.1, round(o.factor * 0.7, 3)), signals = o.signals + 1, last_signal = excluded.last_signal, updated_at = now()
+  RETURNING * INTO r;
+  RETURN json_build_object('ok', true, 'name_key', r.name_key, 'factor', r.factor, 'signals', r.signals);
+END
+$$;
+
+-- ---------------------------------------------------------------------------
+-- Receipt match: IDF-weighted suggestions, never auto-match
+-- ---------------------------------------------------------------------------
 CREATE OR REPLACE FUNCTION list_hub.match_receipt_item(
   p_group_id uuid,
   p_name text,
@@ -470,6 +687,7 @@ DECLARE
   v_sugg jsonb := '[]'::jsonb;
   v_n int := 0;
   v_alias boolean := false;
+  v_idf jsonb := '{}'::jsonb;
   r record;
 BEGIN
   IF p_item_id IS NOT NULL THEN
@@ -496,8 +714,7 @@ BEGIN
   FOR r IN
     SELECT i.id, i.name,
            list_hub.purchase_name_key(i.name) AS ikey,
-           list_hub.receipt_match_key(i.name) AS imatch,
-           list_hub.canonical_name_key(p_group_id, list_hub.purchase_name_key(i.name)) AS icamon
+           list_hub.receipt_match_key(i.name) AS imatch
       FROM list_hub.items i
       JOIN list_hub.lists l ON l.id = i.list_id
      WHERE l.group_id = p_group_id
@@ -519,18 +736,30 @@ BEGIN
     END IF;
   END LOOP;
 
-  SELECT coalesce(jsonb_agg(jsonb_build_object('id', s.id, 'name', s.name) ORDER BY s.name), '[]'::jsonb)
+  SELECT coalesce(jsonb_object_agg(t.tok, t.idf), '{}'::jsonb)
+    INTO v_idf
+    FROM list_hub.receipt_token_idf(p_group_id) t;
+
+  SELECT coalesce(jsonb_agg(jsonb_build_object(
+           'id', s.id, 'name', s.name, 'score', s.score, 'reason', s.reason
+         ) ORDER BY s.score DESC, s.name), '[]'::jsonb)
     INTO v_sugg
     FROM (
-      SELECT i.id, i.name
-        FROM list_hub.items i
-        JOIN list_hub.lists l ON l.id = i.list_id
-       WHERE l.group_id = p_group_id
-         AND (p_list_id IS NULL OR i.list_id = p_list_id)
-         AND (v_n = 0 OR i.id <> v_found.id)
-         AND list_hub.possible_duplicate_pair(p_name, i.name)
-       ORDER BY i.name
-       LIMIT 5
+      SELECT d.id, d.name, d.score, d.reason
+        FROM (
+          SELECT DISTINCT ON (lower(i.name))
+                 i.id, i.name, sug.score, sug.reason
+            FROM list_hub.items i
+            JOIN list_hub.lists l ON l.id = i.list_id
+            JOIN LATERAL list_hub.receipt_suggest(p_name, i.name, v_idf) AS sug ON true
+           WHERE l.group_id = p_group_id
+             AND (p_list_id IS NULL OR i.list_id = p_list_id)
+             AND (v_n = 0 OR i.id <> v_found.id)
+             AND sug.score >= 0.72
+           ORDER BY lower(i.name), sug.score DESC, i.name
+        ) d
+       ORDER BY d.score DESC, d.name
+       LIMIT 3
     ) s;
 
   IF v_n = 0 THEN
@@ -558,7 +787,7 @@ END
 $$;
 
 -- ---------------------------------------------------------------------------
--- 4. Check-off: record trip store else preferred store; no twin null-item_id row
+-- Check-off: never attach older orphans. Uncheck deletes only last_checkoff_purchase_id.
 -- ---------------------------------------------------------------------------
 CREATE OR REPLACE FUNCTION list_hub.items_record_purchase() RETURNS trigger
 LANGUAGE plpgsql SECURITY DEFINER
@@ -569,21 +798,18 @@ DECLARE
   v_kind text;
   v_store uuid;
   v_store_name text;
-  v_key text;
-  v_exist uuid;
+  v_id uuid;
 BEGIN
   IF NEW.status IS NOT DISTINCT FROM OLD.status THEN RETURN NEW; END IF;
   SELECT l.group_id, l.kind INTO v_hh, v_kind FROM list_hub.lists l WHERE l.id = NEW.list_id;
   IF v_hh IS NULL OR v_kind = 'wish' THEN RETURN NEW; END IF;
-  v_key := list_hub.purchase_name_key(NEW.name);
 
   IF OLD.status = 'checked' AND NEW.status = 'needed' THEN
-    DELETE FROM list_hub.purchases
-     WHERE source = 'checkoff'
-       AND purchased_at > now() - interval '24 hours'
-       AND (item_id = NEW.id
-            OR (item_id IS NULL AND group_id = v_hh AND name_key = v_key
-                AND purchased_at > now() - interval '2 minutes'));
+    IF NEW.last_checkoff_purchase_id IS NOT NULL THEN
+      DELETE FROM list_hub.purchases
+       WHERE id = NEW.last_checkoff_purchase_id
+         AND source = 'checkoff';
+    END IF;
     RETURN NEW;
   END IF;
 
@@ -610,30 +836,6 @@ BEGIN
       SELECT s.name INTO v_store_name FROM list_hub.stores s WHERE s.id = v_store;
     END IF;
 
-    -- Same-second twin: a checkoff for this name with null item_id (item was
-    -- deleted after check, or a race) is the same event. Attach, do not insert.
-    SELECT p.id INTO v_exist
-      FROM list_hub.purchases p
-     WHERE p.group_id = v_hh
-       AND p.source = 'checkoff'
-       AND p.name_key = v_key
-       AND p.purchased_at > now() - interval '2 minutes'
-       AND (p.item_id IS NULL OR p.item_id = NEW.id)
-     ORDER BY p.purchased_at DESC
-     LIMIT 1;
-    IF v_exist IS NOT NULL THEN
-      UPDATE list_hub.purchases SET
-        item_id = NEW.id,
-        trip_id = coalesce(NEW.checked_trip_id, NEW.trip_id, trip_id),
-        store_id = coalesce(v_store, store_id),
-        store_name = coalesce(v_store_name, store_name),
-        qty = coalesce(NEW.qty, qty),
-        category = coalesce(NEW.category, category),
-        subsection = coalesce(NEW.subsection, subsection)
-       WHERE id = v_exist;
-      RETURN NEW;
-    END IF;
-
     INSERT INTO list_hub.purchases (
       group_id, name, purchased_at, source, store_id, store_name,
       qty, category, subsection, item_id, trip_id, created_by)
@@ -641,7 +843,12 @@ BEGIN
       v_hh, NEW.name, coalesce(NEW.bought_at, NEW.checked_at, now()), 'checkoff',
       v_store, v_store_name, NEW.qty, NEW.category, NEW.subsection, NEW.id,
       coalesce(NEW.checked_trip_id, NEW.trip_id),
-      coalesce(auth.jwt() ->> 'email', 'system'));
+      coalesce(auth.jwt() ->> 'email', 'system'))
+    RETURNING id INTO v_id;
+
+    IF v_id IS NOT NULL THEN
+      UPDATE list_hub.items SET last_checkoff_purchase_id = v_id WHERE id = NEW.id;
+    END IF;
   END IF;
   RETURN NEW;
 END
@@ -687,6 +894,7 @@ DECLARE
   v_unmatched jsonb := '[]'::jsonb;
   v_ambiguous jsonb := '[]'::jsonb;
   v_skipped_rows jsonb := '[]'::jsonb;
+  v_warnings jsonb := '[]'::jsonb;
   v_name text;
   v_key text;
   v_receipt_key text;
@@ -714,6 +922,13 @@ DECLARE
   v_cat text;
   v_sub text;
   v_exist list_hub.purchases;
+  v_can_fold boolean;
+  v_batch_keys jsonb := '{}'::jsonb;
+  v_batch_fold jsonb := '{}'::jsonb;
+  v_dup_key text;
+  v_fold_key text;
+  v_fold jsonb;
+  v_missing_ref boolean := false;
 BEGIN
   IF p_group_id IS NULL OR NOT EXISTS (SELECT 1 FROM list_hub.groups g WHERE g.id = p_group_id) THEN
     RAISE EXCEPTION 'not_found' USING ERRCODE = 'P0002';
@@ -750,11 +965,14 @@ BEGIN
     v_cat := NULL;
     v_sub := NULL;
     v_exist := NULL;
+    v_can_fold := false;
+    v_fold := NULL;
 
     IF v_name = '' THEN
       v_rejected := v_rejected || jsonb_build_array(jsonb_build_object('index', v_i - 1, 'error', 'bad_name', 'message', 'item is required.'));
       CONTINUE;
     END IF;
+    IF v_ref IS NULL THEN v_missing_ref := true; END IF;
 
     v_hit := false;
     IF p_skip IS NOT NULL AND jsonb_typeof(p_skip) = 'array' THEN
@@ -884,12 +1102,13 @@ BEGIN
     v_stats_key := list_hub.canonical_name_key(p_group_id, v_stats_key);
     v_key := v_stats_key;
     v_ext := CASE WHEN v_ref IS NOT NULL THEN v_ref || ':' || v_receipt_key ELSE NULL END;
+    v_dup_key := CASE WHEN v_ref IS NOT NULL THEN v_ref || chr(31) || v_receipt_key ELSE NULL END;
+    v_fold_key := CASE WHEN v_ref IS NOT NULL AND v_item_id IS NOT NULL THEN v_ref || chr(31) || v_item_id::text ELSE NULL END;
 
-    -- Idempotency: same group + order_ref + receipt_key (normalized receipt name).
-    -- purchased_at is not part of the key; a re-send of the same receipt line skips.
-    -- Folded extra names are stored in purchase_import_keys so they skip too.
-    IF v_ref IS NOT NULL AND (
-      EXISTS (
+    -- Idempotency only when order_ref is present: (group, order_ref, receipt_key).
+    IF v_dup_key IS NOT NULL AND (
+      (v_batch_keys ? v_dup_key)
+      OR EXISTS (
         SELECT 1 FROM list_hub.purchases p
          WHERE p.group_id = p_group_id AND p.order_ref = v_ref AND p.receipt_key = v_receipt_key)
       OR EXISTS (
@@ -902,37 +1121,58 @@ BEGIN
       CONTINUE;
     END IF;
 
-    -- Same order, two receipt names that mapped to the same item_id: one row, summed qty/price.
     IF v_item_id IS NOT NULL AND v_ref IS NOT NULL THEN
       SELECT * INTO v_exist FROM list_hub.purchases p
        WHERE p.group_id = p_group_id AND p.order_ref = v_ref AND p.item_id = v_item_id
        ORDER BY p.purchased_at
        LIMIT 1;
+      IF v_exist.id IS NULL AND v_fold_key IS NOT NULL AND (v_batch_fold ? v_fold_key) THEN
+        v_fold := v_batch_fold -> v_fold_key;
+      ELSIF v_exist.id IS NOT NULL THEN
+        v_fold := jsonb_build_object(
+          'unit', coalesce(v_exist.qty_unit, ''),
+          'num', v_exist.qty_num,
+          'price', v_exist.price,
+          'id', v_exist.id);
+      END IF;
     END IF;
 
-    IF p_dry_run THEN
-      v_out := v_out || jsonb_build_array(jsonb_build_object(
-        'item', v_name, 'matched_item', CASE WHEN v_kind IN ('override','exact','alias') THEN v_stats_name ELSE NULL END,
-        'item_id', v_item_id, 'store', v_store_name, 'purchased_at', v_at,
-        'qty', v_qty, 'qty_num', v_qty_num, 'qty_unit', v_qty_unit,
-        'price', v_price, 'order_ref', v_ref, 'match', v_kind,
-        'category', v_cat, 'subsection', v_sub,
-        'would_import', v_exist.id IS NULL,
-        'would_merge', v_exist.id IS NOT NULL,
-        'suggestions', coalesce(v_match -> 'suggestions', '[]'::jsonb)));
-      CONTINUE;
+    v_can_fold := v_fold IS NOT NULL
+      AND lower(coalesce(v_fold ->> 'unit', '')) = lower(coalesce(v_qty_unit, ''));
+
+    IF v_dup_key IS NOT NULL THEN
+      v_batch_keys := v_batch_keys || jsonb_build_object(v_dup_key, true);
     END IF;
 
-    IF v_exist.id IS NOT NULL THEN
+    IF v_can_fold AND (p_dry_run OR v_exist.id IS NOT NULL) THEN
+      v_merged := v_merged + 1;
+      IF v_fold_key IS NOT NULL THEN
+        v_batch_fold := v_batch_fold || jsonb_build_object(v_fold_key, jsonb_build_object(
+          'unit', v_fold ->> 'unit',
+          'num', CASE WHEN (v_fold ->> 'num') IS NOT NULL AND v_qty_num IS NOT NULL
+            THEN (v_fold ->> 'num')::numeric + v_qty_num ELSE coalesce((v_fold ->> 'num')::numeric, v_qty_num) END,
+          'price', CASE WHEN (v_fold ? 'price' AND v_fold ->> 'price' IS NOT NULL) OR v_price IS NOT NULL
+            THEN coalesce((v_fold ->> 'price')::numeric, 0) + coalesce(v_price, 0) ELSE NULL END,
+          'id', v_fold ->> 'id'));
+      END IF;
+      IF p_dry_run THEN
+        v_out := v_out || jsonb_build_array(jsonb_build_object(
+          'item', v_name, 'matched_item', CASE WHEN v_kind IN ('override','exact','alias') THEN v_stats_name ELSE NULL END,
+          'item_id', v_item_id, 'store', v_store_name, 'purchased_at', v_at,
+          'qty', v_qty, 'qty_num', v_qty_num, 'qty_unit', v_qty_unit,
+          'price', v_price, 'order_ref', v_ref, 'match', v_kind,
+          'category', v_cat, 'subsection', v_sub,
+          'would_import', false, 'would_merge', true,
+          'suggestions', coalesce(v_match -> 'suggestions', '[]'::jsonb)));
+        CONTINUE;
+      END IF;
       UPDATE list_hub.purchases SET
         qty_num = CASE
           WHEN qty_num IS NOT NULL AND v_qty_num IS NOT NULL
-           AND lower(coalesce(qty_unit, '')) = lower(coalesce(v_qty_unit, ''))
           THEN qty_num + v_qty_num ELSE coalesce(qty_num, v_qty_num) END,
         qty_unit = coalesce(qty_unit, v_qty_unit),
         qty = CASE
           WHEN qty_num IS NOT NULL AND v_qty_num IS NOT NULL
-           AND lower(coalesce(qty_unit, '')) = lower(coalesce(v_qty_unit, ''))
           THEN trim(to_char(qty_num + v_qty_num, 'FM999999990.099999')
             || coalesce(' ' || coalesce(qty_unit, v_qty_unit), ''))
           ELSE coalesce(qty, v_qty) END,
@@ -945,13 +1185,32 @@ BEGIN
       INSERT INTO list_hub.purchase_import_keys (group_id, order_ref, receipt_key, purchase_id)
       VALUES (p_group_id, v_ref, v_receipt_key, v_id)
       ON CONFLICT (group_id, order_ref, receipt_key) DO NOTHING;
-      v_merged := v_merged + 1;
       v_out := v_out || jsonb_build_array(jsonb_build_object(
         'id', v_id, 'item', v_stats_name, 'receipt_item', v_name, 'item_id', v_item_id,
         'store', v_store.name, 'purchased_at', v_at,
         'qty', v_qty, 'qty_num', v_qty_num, 'qty_unit', v_qty_unit,
         'price', v_price, 'order_ref', v_ref, 'match', v_kind, 'merged', true,
         'category', v_cat, 'subsection', v_sub));
+      CONTINUE;
+    END IF;
+
+    v_imported := v_imported + 1;
+    IF v_fold_key IS NOT NULL THEN
+      v_batch_fold := v_batch_fold || jsonb_build_object(v_fold_key, jsonb_build_object(
+        'unit', coalesce(v_qty_unit, ''),
+        'num', v_qty_num,
+        'price', v_price,
+        'id', NULL));
+    END IF;
+    IF p_dry_run THEN
+      v_out := v_out || jsonb_build_array(jsonb_build_object(
+        'item', v_name, 'matched_item', CASE WHEN v_kind IN ('override','exact','alias') THEN v_stats_name ELSE NULL END,
+        'item_id', v_item_id, 'store', v_store_name, 'purchased_at', v_at,
+        'qty', v_qty, 'qty_num', v_qty_num, 'qty_unit', v_qty_unit,
+        'price', v_price, 'order_ref', v_ref, 'match', v_kind,
+        'category', v_cat, 'subsection', v_sub,
+        'would_import', true, 'would_merge', false,
+        'suggestions', coalesce(v_match -> 'suggestions', '[]'::jsonb)));
       CONTINUE;
     END IF;
 
@@ -971,21 +1230,14 @@ BEGIN
       ON CONFLICT (group_id, order_ref, receipt_key) DO NOTHING;
     END IF;
     IF v_id IS NULL THEN
+      v_imported := v_imported - 1;
       v_skipped := v_skipped + 1;
       v_skipped_rows := v_skipped_rows || jsonb_build_array(jsonb_build_object(
         'index', v_i - 1, 'item', v_name, 'reason', 'duplicate'));
       CONTINUE;
     END IF;
+    -- Imports do not create item_prefs or set preferred_store_id.
 
-    IF v_kind IN ('override', 'exact', 'alias') AND v_item_id IS NOT NULL THEN
-      INSERT INTO list_hub.item_prefs (group_id, name_key, preferred_store_id, use_count, last_used_at)
-      VALUES (p_group_id, v_key, v_store.id, 1, v_at)
-      ON CONFLICT (group_id, name_key) DO UPDATE
-        SET use_count = list_hub.item_prefs.use_count + 1,
-            last_used_at = GREATEST(list_hub.item_prefs.last_used_at, EXCLUDED.last_used_at);
-    END IF;
-
-    v_imported := v_imported + 1;
     v_out := v_out || jsonb_build_array(jsonb_build_object(
       'id', v_id, 'item', v_stats_name, 'receipt_item', v_name, 'item_id', v_item_id,
       'store', v_store.name, 'purchased_at', v_at,
@@ -993,6 +1245,11 @@ BEGIN
       'price', v_price, 'order_ref', v_ref, 'match', v_kind, 'skipped', false,
       'category', v_cat, 'subsection', v_sub, 'merged', false));
   END LOOP;
+
+  IF v_missing_ref THEN
+    v_warnings := v_warnings || jsonb_build_array(
+      'Rows without order_ref are not idempotent: importing them again will insert duplicates.');
+  END IF;
 
   RETURN json_build_object(
     'ok', true,
@@ -1005,13 +1262,14 @@ BEGIN
     'ambiguous', v_ambiguous,
     'skipped_rows', v_skipped_rows,
     'rejected', v_rejected,
+    'warnings', v_warnings,
     'purchases', v_out,
     'by', nullif(p_by, ''));
 END
 $$;
 
 COMMENT ON FUNCTION public.lh_agent_import_purchases(uuid, jsonb, text, uuid, boolean, jsonb) IS
-  'Import purchase history. Idempotent on (group, order_ref, receipt_key). Same receipt name in one order is summed before insert. Different receipt names that map to the same item_id in one order become one purchase with summed qty/price. Unmatched names stay separate rows. Does not check items off.';
+  'Import purchase history. Idempotent on (group, order_ref, receipt_key) only when order_ref is set; rows without order_ref warn and will duplicate on re-import. Same receipt name in one order is summed before insert. Different receipt names that map to the same item_id in one order become one purchase with summed qty/price only when qty units match; otherwise they stay separate rows. Unmatched names stay separate. Does not check items off. Does not create item_prefs or set preferred_store_id. dry_run reports the same imported/merged/skipped counts as a real run.';
 
 -- ---------------------------------------------------------------------------
 -- 6. Grants / lockdown
@@ -1024,7 +1282,17 @@ GRANT ALL ON FUNCTION list_hub.trigram_dice(text, text) TO authenticated, servic
 GRANT ALL ON FUNCTION list_hub.possible_duplicate_pair(text, text) TO authenticated, service_role;
 GRANT ALL ON FUNCTION list_hub.repurchase_tokens(text) TO authenticated, service_role;
 GRANT ALL ON FUNCTION list_hub.repurchase_similar(text, text) TO authenticated, service_role;
+GRANT ALL ON FUNCTION list_hub.canon_token(text) TO authenticated, service_role;
+GRANT ALL ON FUNCTION list_hub.token_forms(text) TO authenticated, service_role;
+GRANT ALL ON FUNCTION list_hub.receipt_expand(text) TO authenticated, service_role;
+GRANT ALL ON FUNCTION list_hub.receipt_size_tokens() TO authenticated, service_role;
+GRANT ALL ON FUNCTION list_hub.receipt_tokens(text) TO authenticated, service_role;
+GRANT ALL ON FUNCTION list_hub.receipt_content_tokens(text) TO authenticated, service_role;
+GRANT ALL ON FUNCTION list_hub.receipt_head_noun(text) TO authenticated, service_role;
+GRANT ALL ON FUNCTION list_hub.receipt_token_idf(uuid) TO authenticated, service_role;
+GRANT ALL ON FUNCTION list_hub.receipt_suggest(text, text, jsonb) TO authenticated, service_role;
 GRANT ALL ON FUNCTION list_hub.repurchase_stats(uuid) TO authenticated, service_role;
+GRANT ALL ON FUNCTION list_hub.repurchase_with_duplicates(uuid) TO authenticated, service_role;
 GRANT ALL ON FUNCTION list_hub.match_receipt_item(uuid, text, uuid, uuid) TO authenticated, service_role;
 GRANT ALL ON FUNCTION list_hub.items_record_purchase() TO authenticated, service_role;
 
@@ -1037,7 +1305,8 @@ BEGIN
     'public.lh_repurchase_muted()',
     'public.lh_item_aliases()',
     'public.lh_set_item_alias(text,text)',
-    'public.lh_delete_item_alias(text)'
+    'public.lh_delete_item_alias(text)',
+    'public.lh_repurchase_signal(text,text)'
   ]
   LOOP
     EXECUTE format('REVOKE ALL ON FUNCTION %s FROM PUBLIC', fn);
@@ -1070,8 +1339,6 @@ BEGIN
 END
 $$;
 
--- Keep the lockdown pattern: list_hub SECURITY DEFINER helpers that take a
--- caller-supplied group id stay service_role only.
 REVOKE ALL ON FUNCTION list_hub.item_alias_set(uuid, text, text, text) FROM PUBLIC, anon, authenticated;
 GRANT EXECUTE ON FUNCTION list_hub.item_alias_set(uuid, text, text, text) TO postgres, service_role;
 REVOKE ALL ON FUNCTION list_hub.repurchase_nudge_apply(uuid, text, text) FROM PUBLIC, anon, authenticated;
