@@ -21,7 +21,6 @@ Do not merge or deploy from the draft PR until you have reviewed it. Create a br
    supabase functions deploy lh-agent-api --no-verify-jwt
    supabase functions deploy lh-categorize
    supabase functions deploy lh-recipe-import
-   supabase functions deploy lh-transcribe
    supabase functions deploy lh-product-lookup
    ```
 
@@ -35,9 +34,11 @@ Do not merge or deploy from the draft PR until you have reviewed it. Create a br
 
    - Auto-injected: `SUPABASE_URL`, `SUPABASE_SERVICE_ROLE_KEY`
    - `LISTHUB_API_BASE` if the public agent URL should differ from `{SUPABASE_URL}/functions/v1/lh-agent-api`
-   - `LISTHUB_ALLOWED_ORIGINS` comma-separated (voice, categorize, recipe import, barcode lookup)
+   - `LISTHUB_ALLOWED_ORIGINS` comma-separated (categorize, recipe import, barcode lookup)
    - `KROGER_CLIENT_ID`, `KROGER_CLIENT_SECRET` for aisle lookup later
-   - `XAI_API_KEY` / `OPENAI_API_KEY` / `GROQ_API_KEY` / `DEEPGRAM_API_KEY` for voice and categorize
+   - `XAI_API_KEY` for auto-categorize and recipe import
+
+There is no transcription backend. Voice input is the phone keyboard's dictation on the Add item box.
 
 7. Auth Site URL and redirect URLs: the new app origin (and `/listhub/` if you serve under that path).
 8. Move data with `scripts/move-list-hub.mjs` (below), then smoke-test sign-in, lists, embed, and one agent token.

@@ -12,8 +12,8 @@ CREATE SCHEMA IF NOT EXISTS list_hub;
 GRANT USAGE ON SCHEMA list_hub TO anon, authenticated, service_role;
 GRANT USAGE ON SCHEMA extensions TO anon, authenticated, service_role;
 
--- Optional vault helper used by voice-add (lh-transcribe). Secrets themselves
--- come from function env vars (XAI_API_KEY, OPENAI_API_KEY, GROQ_API_KEY, DEEPGRAM_API_KEY).
+-- Optional vault helper for the xAI key used by categorize and recipe import
+-- (function env XAI_API_KEY, or Vault via lh_stt_key_get).
 CREATE SCHEMA IF NOT EXISTS lh_private;
 REVOKE ALL ON SCHEMA lh_private FROM PUBLIC, anon, authenticated;
 GRANT USAGE ON SCHEMA lh_private TO service_role;

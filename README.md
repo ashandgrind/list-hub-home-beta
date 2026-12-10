@@ -22,7 +22,8 @@ Short version:
 - **Invite-only** by default. Self-serve "Start a group" is a flag (`lh_set_self_serve_signup`). People who already belong can start another group from Menu with no cap.
 - Several groups per person, switch in Menu. Lists grouped by area of life (Home, Work, and so on).
 - **List** (everyday / groceries) and **Wishlist**
-- Auto-categories (section then aisle), voice add, barcode scan, store trip planning
+- Auto-categories (section then aisle), barcode scan, store trip planning
+- Voice input uses the phone keyboard's dictation on the Add item box. There is no transcription backend.
 - Wishlist Finds and Find options for Shopping Buddy. See [docs/finds.md](docs/finds.md)
 - **AI agents:** Menu > AI agents (`lh_` tokens). Optional Kroger aisle lookup. See [docs/AGENT_API.md](docs/AGENT_API.md)
 - **TV embed:** [docs/EMBED.md](docs/EMBED.md)

@@ -28,6 +28,8 @@ Merging to `main` deploys the front end only (Vercel). Migrations and edge funct
 
 4. Set Vercel `SUPABASE_URL` and `SUPABASE_ANON_KEY`, then deploy the app.
 
+There is no `lh-transcribe` function and no transcription backend. Voice input is the phone keyboard's dictation on the Add item box.
+
 ## Base URL
 
 ```

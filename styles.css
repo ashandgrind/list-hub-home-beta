@@ -257,12 +257,6 @@ select {
     font-size: 1.15rem
 }
 
-.btn.icon.listening {
-    border-color: var(--danger);
-    background: #c0392b;
-    color: #fff
-}
-
 .splash {
     display: grid;
     place-items: center;

@@ -1,5 +1,5 @@
 <!DOCTYPE html>
-<html lang="en" data-lh-shell="voice-barcode-v1">
+<html lang="en" data-lh-shell="barcode-v2">
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
@@ -135,13 +135,11 @@
     <form id="add-form" class="add-form" autocomplete="off">
       <div class="name-row">
         <input id="item-name" type="text" placeholder="Add item…" autocomplete="off" enterkeyhint="done">
-        <button id="mic-btn" class="btn icon" type="button" aria-label="Voice add">🎤</button>
         <button id="barcode-btn" class="btn icon" type="button" aria-label="Scan barcode">📷</button>
         <button class="btn primary" type="submit">Add</button>
         <input id="barcode-file" type="file" accept="image/*" capture="environment" class="hidden">
       </div>
       <div id="suggest-chips" class="chips hidden"></div>
-      <div id="voice-confirm" class="chips hidden"></div>
       <div id="split-chip" class="chips hidden"></div>
       <div id="recipe-chip" class="chips hidden"></div>
       <div class="add-extras">
