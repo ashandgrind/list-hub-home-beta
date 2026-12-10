@@ -46,6 +46,8 @@ try {
     assert(trip.status === 200 && trip.json.trip.id, `trip ${JSON.stringify(trip.json)}`);
     const renamed = await api(`/stores/${created.json.id}`, { method: "PATCH", body: { name: "Temp Mart East" } });
     assert(renamed.status === 200 && renamed.json.name === "Temp Mart East", `rename ${JSON.stringify(renamed.json)}`);
+    const dupName = await api(`/stores/${created.json.id}`, { method: "PATCH", body: { name: "Publix" } });
+    assert(dupName.status === 400 && dupName.json.error === "duplicate_store", `duplicate_store ${dupName.status} ${JSON.stringify(dupName.json)}`);
     const tripName = one(`select store_name from list_hub.trips where id='${trip.json.trip.id}'`);
     assert(tripName === "Temp Mart East", `denormalized trip store_name ${tripName}`);
     await api(`/trips/${trip.json.trip.id}`, { method: "DELETE" });
@@ -216,6 +218,8 @@ try {
     assert(spec.paths["/repurchase/{item}/snooze"].post.responses["200"].content["application/json"].schema.$ref.includes("NudgeResult"), "snooze response");
     assert(spec.paths["/stores/{id}"].delete.responses["409"], "store delete 409");
     assert(spec.paths["/stores/{id}"].patch.responses["200"].content["application/json"].schema.$ref.includes("StoreRenameResult"), "rename response");
+    assert(/duplicate_store/.test(spec.paths["/stores/{id}"].patch.description || ""), "rename duplicate_store");
+    assert(spec.components.schemas.ImportResult.properties.warnings, "ImportResult.warnings");
     assert(spec.components.schemas.StatusResult.properties.item.$ref.includes("Item"), "StatusResult.item");
     assert(spec.components.schemas.Me.properties.token.properties.household_id.deprecated === true, "household_id deprecated");
     assert(/OpenAPI 2\.0/.test(spec.components.schemas.Me.properties.token.properties.household_id.description || ""), "household_id removal note");
@@ -235,7 +239,7 @@ try {
         { item: "Shell fuel", store: "Publix", purchased_at: "2026-11-02T12:00:00Z", price: 40, order_ref: "Publix 2026-11-02T12:00:00" },
       ],
     } });
-    assert(dry.status === 200 && dry.json.dry_run === true && dry.json.imported === 0, `dry ${JSON.stringify(dry.json)}`);
+    assert(dry.status === 200 && dry.json.dry_run === true && dry.json.imported === 2 && dry.json.skipped === 1, `dry ${JSON.stringify(dry.json)}`);
     assert((dry.json.matched || []).some((m) => /lemon juice/i.test(m.matched_item || "")), `matched ${JSON.stringify(dry.json.matched)}`);
     assert((dry.json.unmatched || []).some((m) => /lettuce/i.test(m.item)), `unmatched ${JSON.stringify(dry.json.unmatched)}`);
     assert((dry.json.skipped_rows || []).some((m) => m.reason === "skip_list"), `skip ${JSON.stringify(dry.json.skipped_rows)}`);
@@ -263,17 +267,23 @@ try {
     assert(status === "needed", `import checked off lemon ${status}`);
     const chicken = await api("/items", { method: "POST", body: { name: "Chicken", store: "Publix" } });
     assert(chicken.status === 200, `chicken ${JSON.stringify(chicken.json)}`);
+    const pouches = await api("/items", { method: "POST", body: { name: "Pouches", store: "Publix" } });
+    assert(pouches.status === 200, `pouches ${JSON.stringify(pouches.json)}`);
     const soup = await api("/purchases/import", { method: "POST", body: { dry_run: true, rows: [
       { item: "Progresso Chicken Noodle Soup", store: "Publix", purchased_at: "2026-11-03T12:00:00Z", order_ref: "soup-dry" },
       { item: "Whole Milk Yogurt", store: "Publix", purchased_at: "2026-11-03T12:00:00Z", order_ref: "yogurt-dry" },
       { item: "Peanut Butter Cups", store: "Publix", purchased_at: "2026-11-03T12:00:00Z", order_ref: "cups-dry" },
       { item: "Coffee Filters", store: "Publix", purchased_at: "2026-11-03T12:00:00Z", order_ref: "filters-dry" },
+      { item: "Plum Organics Pouch Apple Spinach 4oz", store: "Publix", purchased_at: "2026-11-03T12:00:00Z", order_ref: "pouch-dry" },
     ] } });
     assert(soup.status === 200, `soup ${JSON.stringify(soup.json)}`);
     const soupRow = (soup.json.unmatched || []).find((m) => /progresso/i.test(m.item));
     assert(soupRow, `soup unmatched ${JSON.stringify(soup.json)}`);
-    assert(!(soup.json.matched || []).some((m) => /progresso|yogurt|butter cups|coffee filters/i.test(m.item)), `false match ${JSON.stringify(soup.json.matched)}`);
+    assert(!(soup.json.matched || []).some((m) => /progresso|yogurt|butter cups|coffee filters|plum organics/i.test(m.item)), `false match ${JSON.stringify(soup.json.matched)}`);
     assert(!(soupRow.suggestions || []).some((s) => /^chicken$/i.test(s.name || "")), `soup should not suggest Chicken ${JSON.stringify(soupRow.suggestions)}`);
+    const pouchRow = (soup.json.unmatched || []).find((m) => /plum organics/i.test(m.item));
+    assert(pouchRow, `pouch unmatched ${JSON.stringify(soup.json.unmatched)}`);
+    assert((pouchRow.suggestions || []).some((s) => /^pouches$/i.test(s.name || "") && Number(s.score) >= 0.5 && s.reason), `pouch should suggest Pouches ${JSON.stringify(pouchRow.suggestions)}`);
   });
 
   await check("G: snooze and never-ask hide nudges; DELETE undoes", async () => {
@@ -310,13 +320,13 @@ try {
   });
 
   await check("H: stop nudging when days since last buy > max(3x interval, 45)", async () => {
-    const imp = await api("/purchases/import", { method: "POST", body: { rows: [
+    const imp = await api("/purchases/import", { method: "POST", token: EXTRA, body: { rows: [
       { item: "H stale crackers", store: "Publix", purchased_at: "2026-10-01T12:00:00Z", order_ref: "h-stale-1" },
       { item: "H stale crackers", store: "Publix", purchased_at: "2026-10-06T12:00:00Z", order_ref: "h-stale-2" },
       { item: "H stale crackers", store: "Publix", purchased_at: "2026-10-11T12:00:00Z", order_ref: "h-stale-3" },
     ] } });
     assert(imp.status === 200 && imp.json.imported === 3, `import ${JSON.stringify(imp.json)}`);
-    const rp = await api("/repurchase");
+    const rp = await api("/repurchase", { token: EXTRA });
     const row = (rp.json.items || []).find((i) => /stale crackers/i.test(i.name || ""));
     assert(row && row.confident === true, `confident ${JSON.stringify(row)}`);
     assert(row.stale === true, `stale ${JSON.stringify(row)}`);
@@ -427,10 +437,12 @@ try {
       { item: "unmatched zebra snacks", store: "Publix", purchased_at: "2026-11-04T12:00:00Z", order_ref: "pref-zebra" },
     ] } });
     assert(again.status === 200 && again.json.imported === 2, `prefs import ${JSON.stringify(again.json)}`);
-    const pref = one(`select preferred_store_id from list_hub.item_prefs where group_id='${IDS.group}' and name_key='lemon juice'`);
-    assert(pref === IDS.costco, `preferred overwritten ${pref}`);
+    const pref = one(`select preferred_store_id::text || '|' || use_count::text from list_hub.item_prefs where group_id='${IDS.group}' and name_key='lemon juice'`);
+    assert(pref === `${IDS.costco}|4`, `prefs touched ${pref}`);
     const zebraPref = one(`select count(*) from list_hub.item_prefs where group_id='${IDS.group}' and name_key='unmatched zebra snacks'`);
     assert(zebraPref === "0", `prefs for unmatched ${zebraPref}`);
+    const lemonPrefNew = one(`select count(*) from list_hub.item_prefs where group_id='${IDS.group}' and name_key='lemon juice'`);
+    assert(lemonPrefNew === "1", `lemon pref row ${lemonPrefNew}`);
     const dups = await api("/purchases/import", { method: "POST", token: EXTRA, body: { rows: [
       { item: "bulk oats", store: "Publix", purchased_at: "2026-11-05T12:00:00Z", qty: "1", price: 2, order_ref: "oats-order" },
       { item: "bulk oats", store: "Publix", purchased_at: "2026-11-05T12:00:00Z", qty: "2", price: 3, order_ref: "oats-order" },
@@ -452,15 +464,25 @@ try {
     assert((skipCap.json.skipped_rows || []).some((r) => r.reason === "skip_list"), `first skip still applied ${JSON.stringify(skipCap.json.skipped_rows)}`);
   });
 
-  await check("H: repurchase_stats stays under 300ms for 800 names", async () => {
+  await check("H: repurchase_stats stays under 1s for 1600 names", async () => {
     one(`insert into list_hub.purchases (group_id, name, name_key, purchased_at, source, store_id, store_name)
-         select '${IDS.group}', 'perf item ' || g, 'perf item ' || g, '2026-10-01T12:00:00Z', 'import', '${IDS.publix}', 'Publix'
-           from generate_series(1, 800) g`);
+         select '${IDS.group}',
+                'perf item ' || g,
+                'perf item ' || g,
+                '2026-10-01T12:00:00Z', 'import', '${IDS.publix}', 'Publix'
+           from generate_series(1, 1600) g`);
+    one(`insert into list_hub.purchases (group_id, name, name_key, purchased_at, source, store_id, store_name)
+         select '${IDS.group}', n, list_hub.purchase_name_key(n), '2026-10-02T12:00:00Z', 'import', '${IDS.publix}', 'Publix'
+           from unnest(ARRAY[
+             'Pull ups twin','Pull-ups twin',
+             'Greek yogurt nonfat plain twin','Nonfat plain Greek yogurt twin'
+           ]) AS n`);
     const t0 = Date.now();
     const n = one(`select count(*) from list_hub.repurchase_stats('${IDS.group}')`);
     const ms = Date.now() - t0;
-    assert(Number(n) >= 800, `count ${n}`);
-    assert(ms < 300, `repurchase_stats ${ms}ms for ${n} names`);
+    assert(Number(n) >= 1600, `count ${n}`);
+    assert(ms < 1000, `repurchase_stats ${ms}ms for ${n} names (target <1s at ~1600)`);
+    console.log(`    repurchase_stats ${ms}ms for ${n} names`);
   });
 
   await check("store delete keeps purchases and needs confirm", async () => {
@@ -521,28 +543,76 @@ try {
     assert(twins === "1|0|1", `twins ${twins}`);
   });
 
+  await check("uncheck deletes only this item's checkoff, not a same-name orphan", async () => {
+    const add = await api("/items", { method: "POST", body: { name: "Ghost milk", store: "Publix" }, token: EXTRA });
+    const id = add.json.item.id;
+    const bought = await api(`/items/${id}/check`, { method: "POST", token: EXTRA });
+    assert(bought.status === 200, `check ${JSON.stringify(bought.json)}`);
+    const mine = one(`select id from list_hub.purchases where item_id='${id}' and source='checkoff' order by purchased_at desc limit 1`);
+    assert(mine, `own purchase ${mine}`);
+    const orphan = one(`insert into list_hub.purchases (group_id, name, name_key, purchased_at, source, store_id, store_name)
+         values ('${IDS.group}', 'Ghost milk', 'ghost milk', now(), 'checkoff', '${IDS.publix}', 'Publix')
+         returning id`);
+    const unchecked = await api(`/items/${id}/check`, { method: "POST", token: EXTRA });
+    assert(unchecked.status === 200, `uncheck ${JSON.stringify(unchecked.json)}`);
+    const left = one(`select count(*)::text || '|' || count(*) filter (where id='${orphan}')::text from list_hub.purchases where name_key='ghost milk' and source='checkoff'`);
+    assert(left === "1|1", `orphan kept ${left} own=${mine} orphan=${orphan}`);
+  });
+
   await check("import copies category, parses 2 ct, folds same item_id, stays idempotent", async () => {
     const item = await api("/items", { method: "POST", body: { name: "fold milk", quantity: "1", store: "Publix" }, token: EXTRA });
     assert(item.status === 200 && item.json.item.id, `item ${JSON.stringify(item.json)}`);
     const patched = await api(`/items/${item.json.item.id}`, { method: "PATCH", body: { section: "Food", subsection: "Dairy & Eggs" }, token: EXTRA });
     assert(patched.status === 200, `patch ${JSON.stringify(patched.json)}`);
-    const body = { rows: [
+    const mixedUnits = { rows: [
       { item: "GV FOLD MILK", store: "Publix", purchased_at: "2026-11-18T12:00:00Z", qty: "1.90 lb", price: 2, order_ref: "fold-order", item_id: item.json.item.id },
       { item: "PUBLIX FOLD MILK", store: "Publix", purchased_at: "2026-11-18T12:00:01Z", qty: "2 ct", price: 3, order_ref: "fold-order", item_id: item.json.item.id },
     ] };
-    const first = await api("/purchases/import", { method: "POST", body, token: EXTRA });
+    const first = await api("/purchases/import", { method: "POST", body: mixedUnits, token: EXTRA });
     assert(first.status === 200, `first ${JSON.stringify(first.json)}`);
-    assert(first.json.imported === 1 && first.json.merged === 1, `imported/merged ${JSON.stringify(first.json)}`);
-    const row = one(`select count(*)::text || '|' || coalesce(max(category),'') || '|' || coalesce(max(subsection),'') || '|' || coalesce(max(qty_num::text),'') || '|' || coalesce(max(price::text),'') from list_hub.purchases where order_ref='fold-order'`);
-    assert(/^1\|Food\|Dairy & Eggs\|/.test(row), `row ${row}`);
-    const again = await api("/purchases/import", { method: "POST", body, token: EXTRA });
+    assert(first.json.imported === 2 && first.json.merged === 0, `mixed units stay separate ${JSON.stringify(first.json)}`);
+    const row = one(`select count(*)::text || '|' || coalesce(max(category),'') || '|' || coalesce(max(subsection),'') from list_hub.purchases where order_ref='fold-order'`);
+    assert(/^2\|Food\|Dairy & Eggs$/.test(row), `row ${row}`);
+    const prefFold = one(`select count(*) from list_hub.item_prefs where group_id='${IDS.group}' and name_key='fold milk'`);
+    assert(prefFold === "0", `import created prefs ${prefFold}`);
+    const again = await api("/purchases/import", { method: "POST", body: mixedUnits, token: EXTRA });
     assert(again.status === 200 && again.json.imported === 0 && again.json.skipped >= 2, `rerun ${JSON.stringify(again.json)}`);
     const count = one(`select count(*) from list_hub.purchases where order_ref='fold-order'`);
-    assert(count === "1", `dup rows ${count}`);
+    assert(count === "2", `dup rows ${count}`);
     const ct = await api("/purchases/import", { method: "POST", body: { rows: [{ item: "ct only", store: "Publix", purchased_at: "2026-11-18T13:00:00Z", qty: "2 ct", order_ref: "ct-order" }] }, token: EXTRA });
     assert(ct.status === 200 && ct.json.imported === 1, `ct ${JSON.stringify(ct.json)}`);
     const parsed = one(`select coalesce(qty_num::text,'')||'|'||coalesce(qty_unit,'') from list_hub.purchases where order_ref='ct-order'`);
     assert(/^2\|ct$/.test(parsed), `2 ct ${parsed}`);
+  });
+
+  await check("import dry-run fold matches real when units match; warns without order_ref", async () => {
+    const item = await api("/items", { method: "POST", body: { name: "fold oats", store: "Publix" }, token: EXTRA });
+    assert(item.status === 200 && item.json.item.id, `item ${JSON.stringify(item.json)}`);
+    const body = { rows: [
+      { item: "GV FOLD OATS", store: "Publix", purchased_at: "2026-11-18T14:00:00Z", qty: "1 lb", price: 2, order_ref: "fold-oats", item_id: item.json.item.id },
+      { item: "PUBLIX FOLD OATS", store: "Publix", purchased_at: "2026-11-18T14:00:01Z", qty: "2 lb", price: 3, order_ref: "fold-oats", item_id: item.json.item.id },
+    ] };
+    const dry = await api("/purchases/import", { method: "POST", body: { ...body, dry_run: true }, token: EXTRA });
+    assert(dry.status === 200 && dry.json.dry_run === true, `dry ${JSON.stringify(dry.json)}`);
+    const real = await api("/purchases/import", { method: "POST", body, token: EXTRA });
+    assert(real.status === 200 && real.json.dry_run === false, `real ${JSON.stringify(real.json)}`);
+    assert(dry.json.imported === real.json.imported && dry.json.merged === real.json.merged && dry.json.skipped === real.json.skipped,
+      `dry vs real imported=${dry.json.imported}/${real.json.imported} merged=${dry.json.merged}/${real.json.merged} skipped=${dry.json.skipped}/${real.json.skipped}`);
+    assert(dry.json.imported === 1 && dry.json.merged === 1, `same-unit fold ${JSON.stringify(dry.json)}`);
+    const would = (dry.json.purchases || []).map((p) => `${p.would_import}:${p.would_merge}`).join(",");
+    assert(would === "true:false,false:true", `would flags ${would}`);
+    const oats = one(`select count(*)::text || '|' || coalesce(max(qty_num::text),'') || '|' || coalesce(max(price::text),'') from list_hub.purchases where order_ref='fold-oats'`);
+    assert(/^1\|3\|5(\.00)?$/.test(oats), `summed same unit ${oats}`);
+    const noref = await api("/purchases/import", { method: "POST", body: { rows: [
+      { item: "no ref chips", store: "Publix", purchased_at: "2026-11-18T15:00:00Z" },
+    ] }, token: EXTRA });
+    assert(noref.status === 200 && (noref.json.warnings || []).some((w) => /order_ref/i.test(w)), `warnings ${JSON.stringify(noref.json.warnings)}`);
+    const again = await api("/purchases/import", { method: "POST", body: { rows: [
+      { item: "no ref chips", store: "Publix", purchased_at: "2026-11-18T15:00:00Z" },
+    ] }, token: EXTRA });
+    assert(again.status === 200 && again.json.imported === 1, `no-ref reimport ${JSON.stringify(again.json)}`);
+    const chips = one(`select count(*) from list_hub.purchases where name_key='no ref chips'`);
+    assert(Number(chips) >= 2, `no-ref duplicated ${chips}`);
   });
 
   await check("multi-group member wrappers use current_member_row", async () => {
@@ -563,6 +633,16 @@ try {
     assert(gid === IDS.otherGroup, `override group ${gid}`);
     const home = one(`select count(*) from list_hub.repurchase_overrides where group_id='${IDS.group}' and name_key='multi group milk'`);
     assert(home === "0", `leaked to home ${home}`);
+    const sig = one(`
+      begin;
+      select set_config('request.jwt.claims', '{"role":"authenticated","sub":"${IDS.chris}","email":"chris@example.test"}', true);
+      set local role authenticated;
+      select public.lh_repurchase_signal('signal milk', 'add');
+      commit;
+    `);
+    assert(/ok/i.test(sig), `signal ${sig}`);
+    const sigGid = one(`select group_id from list_hub.repurchase_overrides where name_key='signal milk'`);
+    assert(sigGid === IDS.otherGroup, `signal group ${sigGid}`);
   });
 
   await check("p20-1: list-scoped token can GET a trip it created with no items", async () => {

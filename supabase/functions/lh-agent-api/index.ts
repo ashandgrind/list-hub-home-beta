@@ -1290,12 +1290,13 @@ function openApiSpec(req: Request) {
             dry_run: { type: "boolean" },
             imported: { type: "integer" },
             skipped: { type: "integer" },
-            merged: { type: "integer", description: "Rows folded into an existing same-order item_id purchase (summed qty/price)" },
+            merged: { type: "integer", description: "Rows folded into an existing same-order item_id purchase (summed qty/price). Units must match to fold. dry_run uses the same count." },
             matched: { type: "array", items: { type: "object" } },
             unmatched: { type: "array", items: { type: "object" } },
             ambiguous: { type: "array", items: { type: "object" } },
             skipped_rows: { type: "array", items: { type: "object" } },
             rejected: { type: "array", items: { type: "object" } },
+            warnings: { type: "array", items: { type: "string" }, description: "Includes a notice when any row lacked order_ref (those rows are not idempotent)." },
             purchases: { type: "array", items: { type: "object" } },
             by: { type: ["string", "null"] },
           },
@@ -1748,9 +1749,9 @@ function helperTips() {
     "Never say you added, marked, removed, or invited until that write came back ok.",
     "For a store run, use GET /store-list?store=... so items are in aisle order, then POST /trips with store and those item ids.",
     "Use GET /recents for recently checked items (time, trip, store). Use GET /repurchase for restocks (it includes last purchase dates). Say last bought <Mon D> at <store>. possible_duplicates is a hint only: ask the user, then POST /aliases {from, to}. POST /repurchase/{item}/snooze or /never to dismiss a nudge on their behalf when they say so.",
-    "Confirm before removing or clearing more than one item, and before store deletes, list deletes, or other destructive actions. Store delete needs ?confirm=true after you show the preview. Never use clear-done to empty a list.",
+    "Confirm before removing or clearing more than one item, and before store deletes or other destructive actions. Store delete needs ?confirm=true after you show the preview. You cannot delete a list. Never use clear-done to empty a list.",
     "Rate limit is 60 requests per minute per IP and per token. A 429 includes a Retry-After header (seconds).",
-    "POST /purchases/import writes backdated purchase history without checking items off the list. Receipt qty like 1.90 lb or 2 ct is stored as a number plus unit. Same order_ref + item skips on re-send. Different receipt names that map to one item_id in one order become one summed purchase. dry_run returns matches without writing. skip drops membership/fuel/prescription lines. Unmatched rows still count as history.",
+    "POST /purchases/import writes backdated purchase history without checking items off the list. Receipt qty like 1.90 lb or 2 ct is stored as a number plus unit. Same order_ref + item skips on re-send. Different receipt names that map to one item_id in one order become one summed purchase only when qty units match. dry_run reports the same imported/merged counts without writing. Rows without order_ref are not idempotent (see warnings). skip drops membership/fuel/prescription lines. Unmatched rows still count as history. Import does not create prefs.",
   ];
 }
 

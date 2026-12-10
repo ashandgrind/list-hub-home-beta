@@ -106,12 +106,24 @@ if (!handoff.includes("20261210140000_list_hub_agent_fixes.sql")) {
 if (!handoff.includes("20261210150000_list_hub_agent_safety.sql")) {
   results.push(["docs/HANDOFF.md safety migration", "FAIL", "missing 20261210150000_list_hub_agent_safety.sql"]);
 } else results.push(["docs/HANDOFF.md safety migration", "PASS", ""]);
+if (!handoff.includes("20261210160000_list_hub_agent_safety_perf.sql")) {
+  results.push(["docs/HANDOFF.md perf migration", "FAIL", "missing 20261210160000_list_hub_agent_safety_perf.sql"]);
+} else results.push(["docs/HANDOFF.md perf migration", "PASS", ""]);
 if (!agentDocs.includes("1.9.0") || !agentDocs.includes("needs_confirm") || !agentDocs.includes("OpenAPI 2.0") || !agentDocs.includes("confirm=true")) {
   results.push(["docs/AGENT_API.md 1.9.0 safety", "FAIL", "missing 1.9.0, needs_confirm, household_id removal, or confirm=true"]);
 } else results.push(["docs/AGENT_API.md 1.9.0 safety", "PASS", ""]);
 if (!/confirm=true/.test(snip) || !/Store deletes/.test(snip) && !/store deletes/.test(snip)) {
   results.push(["app.js copy AI instructions store delete confirm", "FAIL", "rule 5 missing store delete confirmation"]);
 } else results.push(["app.js copy AI instructions store delete confirm", "PASS", ""]);
+if (!/GET \/items\/\{id\}/.test(snip) || !/PUT \/prefs/.test(snip) || !/GET \/areas/.test(snip) || !/find-request/.test(snip) || !/invites\/\{id\}\/cancel/.test(snip)) {
+  results.push(["app.js copy AI instructions remaining endpoints", "FAIL", "missing items/{id}, PUT /prefs, areas, finds, or invite cancel"]);
+} else results.push(["app.js copy AI instructions remaining endpoints", "PASS", ""]);
+if (/Store deletes, list deletes/.test(snip)) {
+  results.push(["app.js copy AI instructions no list-delete claim", "FAIL", "rule 5 still says list deletes as if agents can delete lists"]);
+} else results.push(["app.js copy AI instructions no list-delete claim", "PASS", ""]);
+if (!/duplicate_store/.test(snip) || !agentDocs.includes("duplicate_store")) {
+  results.push(["docs duplicate_store", "FAIL", "copy instructions or AGENT_API missing duplicate_store"]);
+} else results.push(["docs duplicate_store", "PASS", ""]);
 
 const evalPath = join(repo, "tests/agent-eval/prompts.json");
 try {

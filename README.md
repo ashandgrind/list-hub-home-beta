@@ -55,7 +55,7 @@ Start with `GET /me`. Then:
 | `DELETE /stores/{id}` | Preview unless `?confirm=true`. Purchases are kept |
 | `DELETE /trips/{id}` | Delete a trip (group-wide write) |
 | `GET /stores/{id}/aisles` | Walk order (`id`, name, or slug). `DELETE` resets to learned/default |
-| `POST /purchases/import` | Backdated history without checking items off the list. Receipt qty (`1.90 lb`, `2 ct`), dry_run, skip, match report. Same `order_ref` + item skips |
+| `POST /purchases/import` | Backdated history without checking items off the list. Receipt qty (`1.90 lb`, `2 ct`), dry_run (same imported/merged counts), skip, match report. Same `order_ref` + item skips. No `order_ref`: not idempotent |
 
 OpenAPI: `GET {base}/openapi.json` (version 1.9.0). Full list: [docs/AGENT_API.md](docs/AGENT_API.md).
 
