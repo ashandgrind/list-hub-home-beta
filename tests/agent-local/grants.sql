@@ -16,4 +16,23 @@ BEGIN
     EXECUTE format('GRANT EXECUTE ON FUNCTION %s TO authenticated, service_role', f.sig);
   END LOOP;
 END $$;
+-- Hosted Supabase default-grants EXECUTE to anon and authenticated. REVOKE PUBLIC
+-- is not enough. Agent RPCs are service_role only (lh_agent_token_labels also authenticated).
+DO $$
+DECLARE r record;
+BEGIN
+  FOR r IN
+    SELECT p.oid::regprocedure AS sig, p.proname
+      FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace
+     WHERE n.nspname = 'public' AND p.proname LIKE 'lh\_agent\_%'
+  LOOP
+    EXECUTE format('REVOKE ALL ON FUNCTION %s FROM PUBLIC', r.sig);
+    EXECUTE format('REVOKE ALL ON FUNCTION %s FROM anon', r.sig);
+    EXECUTE format('REVOKE ALL ON FUNCTION %s FROM authenticated', r.sig);
+    EXECUTE format('GRANT EXECUTE ON FUNCTION %s TO service_role', r.sig);
+    IF r.proname = 'lh_agent_token_labels' THEN
+      EXECUTE format('GRANT EXECUTE ON FUNCTION %s TO authenticated', r.sig);
+    END IF;
+  END LOOP;
+END $$;
 NOTIFY pgrst, 'reload schema';

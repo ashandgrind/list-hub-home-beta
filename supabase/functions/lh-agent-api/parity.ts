@@ -17,7 +17,7 @@ export type ParityCtx = {
   token: AgentToken;
   json: (req: Request, status: number, body: unknown, extra?: Record<string, string>) => Response;
   hub: { from: (table: string) => any };
-  admin: { rpc: (name: string, args?: Record<string, unknown>) => Promise<{ data: any; error: any }> };
+  svc: { rpc: (name: string, args?: Record<string, unknown>) => Promise<{ data: any; error: any }> };
   tokenCanWrite: (token: AgentToken) => boolean;
   loadGroupLists: (token: AgentToken) => Promise<any[]>;
   groceryListId: (token: AgentToken, requested: string | null) => Promise<string | null | "missing">;
@@ -88,6 +88,7 @@ export function extraDiscoveryEndpoints() {
     "POST /items/{id}/find-request/resume",
     "POST /items/{id}/find-request/cancel",
     "GET /history",
+    "GET /recents",
     "GET /repurchase",
     "POST /repurchase/signal",
     "GET /prefs",
@@ -109,6 +110,40 @@ function needGroupWide(c: ParityCtx, action: string) {
     return c.json(c.req, 403, { error: "forbidden", message: `This token is limited to one list and cannot ${action}.` });
   }
   return null;
+}
+
+function nameKey(s: string) {
+  return String(s || "").trim().toLowerCase().replace(/\s+/g, " ").slice(0, 120);
+}
+
+async function tokenListItems(c: ParityCtx): Promise<{ id: string; name: string }[] | null> {
+  if (!c.token.list_id) return null;
+  const { data, error } = await c.hub.from("items").select("id, name").eq("list_id", c.token.list_id);
+  if (error) throw error;
+  return data || [];
+}
+
+async function tokenListItemIds(c: ParityCtx): Promise<string[] | null> {
+  const rows = await tokenListItems(c);
+  return rows ? rows.map((r) => r.id) : null;
+}
+
+async function tokenListNameKeys(c: ParityCtx): Promise<Set<string> | null> {
+  const rows = await tokenListItems(c);
+  return rows ? new Set(rows.map((r) => nameKey(r.name))) : null;
+}
+
+async function tripIdsForTokenList(c: ParityCtx): Promise<string[] | null> {
+  const ids = await tokenListItemIds(c);
+  if (ids === null) return null;
+  if (!ids.length) return [];
+  const { data, error } = await c.hub
+    .from("trip_items")
+    .select("trip_id")
+    .eq("group_id", c.token.group_id)
+    .in("item_id", ids);
+  if (error) throw error;
+  return [...new Set((data || []).map((r: { trip_id: string }) => r.trip_id))];
 }
 
 function rpcFail(c: ParityCtx, error: { message?: string; code?: string } | null, fallback = "Something went wrong.") {
@@ -370,7 +405,7 @@ export async function handleParity(c: ParityCtx): Promise<Response | null> {
     const name = c.optionalText(body?.name, "name", 80);
     if ("error" in name) return c.json(req, 400, { error: "bad_name", message: name.error });
     if (!name.value) return c.json(req, 400, { error: "bad_name", message: "name is required." });
-    const { data, error } = await c.admin.rpc("lh_agent_create_area", { p_group_id: token.group_id, p_name: name.value, p_by: token.label });
+    const { data, error } = await c.svc.rpc("lh_agent_create_area", { p_group_id: token.group_id, p_name: name.value, p_by: token.label });
     if (error) return rpcFail(c, error);
     return c.json(req, 200, data);
   }
@@ -382,7 +417,7 @@ export async function handleParity(c: ParityCtx): Promise<Response | null> {
     const body = await req.json().catch(() => ({}));
     const name = c.optionalText(body?.name, "name", 80);
     if ("error" in name || !name.value) return c.json(req, 400, { error: "bad_name", message: ("error" in name ? name.error : "name is required.") });
-    const { data, error } = await c.admin.rpc("lh_agent_rename_area", { p_group_id: token.group_id, p_id: areaPatch[1], p_name: name.value });
+    const { data, error } = await c.svc.rpc("lh_agent_rename_area", { p_group_id: token.group_id, p_id: areaPatch[1], p_name: name.value });
     if (error) return rpcFail(c, error);
     return c.json(req, 200, data);
   }
@@ -396,7 +431,7 @@ export async function handleParity(c: ParityCtx): Promise<Response | null> {
     if (!name.value) return c.json(req, 400, { error: "bad_name", message: "name is required." });
     const kind = typeof body?.kind === "string" ? body.kind.trim() : "needs";
     const areaId = typeof body?.area_id === "string" && UUID_RE.test(body.area_id) ? body.area_id : null;
-    const { data, error } = await c.admin.rpc("lh_agent_create_list", {
+    const { data, error } = await c.svc.rpc("lh_agent_create_list", {
       p_group_id: token.group_id,
       p_name: name.value,
       p_kind: kind,
@@ -415,7 +450,7 @@ export async function handleParity(c: ParityCtx): Promise<Response | null> {
     if ("error" in name) return c.json(req, 400, { error: "bad_name", message: name.error });
     if (!name.value) return c.json(req, 400, { error: "bad_name", message: "name is required." });
     const kind = typeof body?.kind === "string" ? body.kind.trim().slice(0, 32) : "other";
-    const { data, error } = await c.admin.rpc("lh_agent_create_store", {
+    const { data, error } = await c.svc.rpc("lh_agent_create_store", {
       p_group_id: token.group_id,
       p_name: name.value,
       p_kind: kind || "other",
@@ -430,8 +465,15 @@ export async function handleParity(c: ParityCtx): Promise<Response | null> {
     const store = await c.resolveStore(token.group_id, aisleMatch[1]);
     if (!store) return c.json(req, 404, { error: "not_found", message: "No store with that id." });
     if (method === "GET") {
+      const { data, error } = await c.svc.rpc("lh_agent_aisle_order", { p_group_id: token.group_id, p_store_id: store.id });
+      if (!error && data) return c.json(req, 200, data);
       const aisles = await c.loadAisleOrder(token.group_id, store.id);
-      return c.json(req, 200, { store_id: store.id, store: store.name, aisles: aisles || [] });
+      return c.json(req, 200, {
+        store_id: store.id,
+        store: store.name,
+        aisles: aisles || [],
+        source: aisles && aisles.length ? "group" : "default",
+      });
     }
     const blocked = needWrite(c) || needGroupWide(c, "set aisle order");
     if (blocked) return blocked;
@@ -439,7 +481,7 @@ export async function handleParity(c: ParityCtx): Promise<Response | null> {
     const aisles = Array.isArray(body?.aisles) ? body.aisles : null;
     if (!aisles) return c.json(req, 400, { error: "bad_aisles", message: "aisles must be an array of names." });
     if (aisles.length > 40) return c.json(req, 400, { error: "limit", message: "aisles is limited to 40 names." });
-    const { data, error } = await c.admin.rpc("lh_agent_set_aisle_order", {
+    const { data, error } = await c.svc.rpc("lh_agent_set_aisle_order", {
       p_group_id: token.group_id,
       p_store_id: store.id,
       p_aisles: aisles.map((a: unknown) => String(a)),
@@ -692,12 +734,16 @@ export async function handleParity(c: ParityCtx): Promise<Response | null> {
   }
 
   if (method === "GET" && path === "/members") {
+    const blocked = needGroupWide(c, "list members");
+    if (blocked) return blocked;
     const { data, error } = await c.hub.from("members").select("display_name, role, created_at").eq("group_id", token.group_id).order("created_at");
     if (error) throw error;
     return c.json(req, 200, { members: (data || []).map((m: any) => ({ display_name: m.display_name, role: m.role, created_at: m.created_at })) });
   }
 
   if (method === "GET" && path === "/invites") {
+    const blocked = needGroupWide(c, "list invites");
+    if (blocked) return blocked;
     const { data, error } = await c.hub
       .from("group_invites")
       .select("id, email, display_name, role, created_by_name, created_at, expires_at, used_at, cancelled_at")
@@ -714,7 +760,7 @@ export async function handleParity(c: ParityCtx): Promise<Response | null> {
     const body = await req.json().catch(() => ({}));
     const email = body?.email == null || body.email === "" ? null : String(body.email).trim().slice(0, 200);
     const display = body?.display_name == null ? null : String(body.display_name).trim().slice(0, 80);
-    const { data, error } = await c.admin.rpc("lh_agent_create_invite", {
+    const { data, error } = await c.svc.rpc("lh_agent_create_invite", {
       p_group_id: token.group_id,
       p_email: email,
       p_display_name: display,
@@ -731,18 +777,22 @@ export async function handleParity(c: ParityCtx): Promise<Response | null> {
     const fn = inviteAction[2].toLowerCase() === "cancel" ? "lh_agent_cancel_invite" : "lh_agent_resend_invite";
     const args: Record<string, unknown> = { p_group_id: token.group_id, p_invite_id: inviteAction[1] };
     if (fn === "lh_agent_resend_invite") args.p_by = token.label;
-    const { data, error } = await c.admin.rpc(fn, args);
+    const { data, error } = await c.svc.rpc(fn, args);
     if (error) return rpcFail(c, error);
     return c.json(req, 200, data);
   }
 
   if (method === "GET" && path === "/trips") {
-    const { data, error } = await c.hub
+    const scopedIds = await tripIdsForTokenList(c);
+    if (scopedIds && !scopedIds.length) return c.json(req, 200, { trips: [] });
+    let q = c.hub
       .from("trips")
       .select("id, store_id, store_name, status, created_by, created_at, completed_at, notes")
       .eq("group_id", token.group_id)
       .order("created_at", { ascending: false })
       .limit(30);
+    if (scopedIds) q = q.in("id", scopedIds);
+    const { data, error } = await q;
     if (error) throw error;
     return c.json(req, 200, { trips: data || [] });
   }
@@ -758,7 +808,7 @@ export async function handleParity(c: ParityCtx): Promise<Response | null> {
     if (!store) return c.json(req, 400, { error: "unknown_store", message: `No store named "${storeIn.value}".` });
     const notes = c.optionalText(body?.notes, "notes", 240);
     if ("error" in notes) return c.json(req, 400, { error: "bad_note", message: notes.error });
-    const created = await c.admin.rpc("lh_agent_create_trip", {
+    const created = await c.svc.rpc("lh_agent_create_trip", {
       p_group_id: token.group_id,
       p_store_id: store.id,
       p_store_name: store.name,
@@ -794,6 +844,12 @@ export async function handleParity(c: ParityCtx): Promise<Response | null> {
       .select("id, name, qty, checked, checked_at, item_id")
       .maybeSingle();
     if (ue) throw ue;
+    if (next && data?.item_id) {
+      const owned = await loadOwnedItem(c, data.item_id);
+      if (owned.code === 200 && owned.item.status === "needed") {
+        await c.hub.from("items").update({ status: "checked", updated_at: new Date().toISOString() }).eq("id", data.item_id);
+      }
+    }
     return c.json(req, 200, { ok: true, by: token.label, item: data });
   }
 
@@ -806,11 +862,29 @@ export async function handleParity(c: ParityCtx): Promise<Response | null> {
     if (trip.trip.status !== "active") return c.json(req, 400, { error: "bad_status", message: "Trip is not active." });
     const body = await req.json().catch(() => ({}));
     const itemIds = Array.isArray(body?.item_ids) ? body.item_ids.map((id: unknown) => String(id)).filter((id: string) => UUID_RE.test(id)) : [];
-    if (!itemIds.length) return c.json(req, 400, { error: "bad_items", message: "item_ids is required." });
-    if (itemIds.length > 80) return c.json(req, 400, { error: "limit", message: "item_ids is limited to 80." });
-    const added = await addTripItems(c, trip.trip.id, itemIds);
-    if (added.error) return c.json(req, added.error.code, added.error.body);
-    return c.json(req, 200, { ok: true, added: added.count, by: token.label, items: await loadTripItems(c, trip.trip.id) });
+    const name = c.optionalText(body?.name, "name", c.limits.name);
+    if ("error" in name) return c.json(req, 400, { error: "bad_name", message: name.error });
+    if (itemIds.length) {
+      if (itemIds.length > 80) return c.json(req, 400, { error: "limit", message: "item_ids is limited to 80." });
+      const added = await addTripItems(c, trip.trip.id, itemIds);
+      if (added.error) return c.json(req, added.error.code, added.error.body);
+      return c.json(req, 200, { ok: true, added: added.count, by: token.label, items: await loadTripItems(c, trip.trip.id) });
+    }
+    if (name.value) {
+      const qty = c.optionalText(body?.quantity ?? body?.qty, "quantity", c.limits.qty);
+      if ("error" in qty) return c.json(req, 400, { error: "bad_quantity", message: qty.error });
+      const existing = await loadTripItems(c, trip.trip.id);
+      const { data, error } = await c.svc.rpc("lh_agent_add_trip_one_off", {
+        p_group_id: token.group_id,
+        p_trip_id: trip.trip.id,
+        p_name: name.value,
+        p_qty: qty.value,
+        p_sort: existing.length,
+      });
+      if (error) return rpcFail(c, error);
+      return c.json(req, 200, { ok: true, added: 1, one_off: true, by: token.label, item: data, items: await loadTripItems(c, trip.trip.id) });
+    }
+    return c.json(req, 400, { error: "bad_items", message: "item_ids or name is required." });
   }
 
   const tripAction = path.match(/^\/trips\/([0-9a-f-]{36})\/(complete|cancel)$/i);
@@ -841,6 +915,10 @@ export async function handleParity(c: ParityCtx): Promise<Response | null> {
       .select("id, status, store_name, completed_at, created_by")
       .maybeSingle();
     if (error) throw error;
+    if (trip.trip.store_id) {
+      const learned = await c.svc.rpc("lh_agent_refresh_learned_aisles", { p_group_id: token.group_id, p_store_id: trip.trip.store_id });
+      if (learned.error) console.error("lh-agent-api refresh aisles", learned.error.message || learned.error);
+    }
     return c.json(req, 200, { ok: true, bought: checked.length, left_on_list: items.length - checked.length, by: token.label, trip: data });
   }
 
@@ -848,25 +926,50 @@ export async function handleParity(c: ParityCtx): Promise<Response | null> {
   if (method === "GET" && tripGet) {
     const trip = await loadOwnedTrip(c, tripGet[1]);
     if (trip.code !== 200) return c.json(req, trip.code, trip.body);
-    return c.json(req, 200, { trip: trip.trip, items: await loadTripItems(c, trip.trip.id) });
+    let items = await loadTripItems(c, trip.trip.id);
+    const ids = await tokenListItemIds(c);
+    if (ids) items = items.filter((row: any) => row.item_id && ids.includes(row.item_id));
+    return c.json(req, 200, { trip: trip.trip, items });
+  }
+
+  if (method === "GET" && path === "/recents") {
+    const limit = Math.min(80, Math.max(1, Number(url.searchParams.get("limit") || 40) || 40));
+    const { data, error } = await c.svc.rpc("lh_agent_recents", {
+      p_group_id: token.group_id,
+      p_list_id: token.list_id || null,
+      p_limit: limit,
+    });
+    if (error) return rpcFail(c, error);
+    return c.json(req, 200, { recents: data || [] });
   }
 
   if (method === "GET" && path === "/history") {
     const limit = Math.min(HISTORY_MAX, Math.max(1, Number(url.searchParams.get("limit") || HISTORY_MAX) || HISTORY_MAX));
-    const { data, error } = await c.hub
+    const ids = await tokenListItemIds(c);
+    if (ids && !ids.length) return c.json(req, 200, { purchases: [] });
+    let q = c.hub
       .from("purchases")
-      .select("id, name, qty, store_name, source, purchased_at, created_by, category, subsection")
+      .select("id, item_id, name, qty, store_name, source, purchased_at, created_by, category, subsection")
       .eq("group_id", token.group_id)
       .order("purchased_at", { ascending: false })
       .limit(limit);
+    if (ids) q = q.in("item_id", ids);
+    const { data, error } = await q;
     if (error) throw error;
     return c.json(req, 200, { purchases: data || [] });
   }
 
   if (method === "GET" && path === "/repurchase") {
-    const { data, error } = await c.admin.rpc("lh_agent_repurchase", { p_group_id: token.group_id });
+    const { data, error } = await c.svc.rpc("lh_agent_repurchase", {
+      p_group_id: token.group_id,
+      p_list_id: token.list_id || null,
+    });
     if (error) return rpcFail(c, error);
-    return c.json(req, 200, { items: data || [] });
+    const items = (data || []).map((row: any) => ({
+      ...row,
+      nudge: !!(row.due && !row.on_list),
+    }));
+    return c.json(req, 200, { items });
   }
 
   if (method === "POST" && path === "/repurchase/signal") {
@@ -876,17 +979,19 @@ export async function handleParity(c: ParityCtx): Promise<Response | null> {
     const name = c.optionalText(body?.name, "name", c.limits.name);
     if ("error" in name || !name.value) return c.json(req, 400, { error: "bad_name", message: ("error" in name ? name.error : "name is required.") });
     const kind = typeof body?.kind === "string" ? body.kind.trim().slice(0, 32) : "add";
-    const { data, error } = await c.admin.rpc("lh_agent_repurchase_signal", { p_group_id: token.group_id, p_name: name.value, p_kind: kind || "add" });
+    const { data, error } = await c.svc.rpc("lh_agent_repurchase_signal", { p_group_id: token.group_id, p_name: name.value, p_kind: kind || "add" });
     if (error) return rpcFail(c, error);
     return c.json(req, 200, { ...data, by: token.label });
   }
 
   if (method === "GET" && path === "/prefs") {
+    const keys = await tokenListNameKeys(c);
     const { data, error } = await c.hub.from("item_prefs").select("name_key, preferred_store_id, use_count, last_used_at").eq("group_id", token.group_id).order("last_used_at", { ascending: false }).limit(200);
     if (error) throw error;
     const stores = await c.loadGroupStores(token.group_id);
     const names = Object.fromEntries(stores.map((s: any) => [s.id, s.name]));
-    return c.json(req, 200, { prefs: (data || []).map((p: any) => ({ ...p, preferred_store: p.preferred_store_id ? names[p.preferred_store_id] || null : null })) });
+    const rows = (data || []).filter((p: any) => !keys || keys.has(p.name_key));
+    return c.json(req, 200, { prefs: rows.map((p: any) => ({ ...p, preferred_store: p.preferred_store_id ? names[p.preferred_store_id] || null : null })) });
   }
 
   if (method === "PUT" && path === "/prefs") {
@@ -901,7 +1006,7 @@ export async function handleParity(c: ParityCtx): Promise<Response | null> {
       if (!store) return c.json(req, 400, { error: "unknown_store", message: `No store named "${body.store}".` });
       storeId = store.id;
     }
-    const { data, error } = await c.admin.rpc("lh_agent_upsert_pref", {
+    const { data, error } = await c.svc.rpc("lh_agent_upsert_pref", {
       p_group_id: token.group_id,
       p_name: name.value,
       p_store_id: storeId,
@@ -963,6 +1068,10 @@ async function loadOwnedTrip(c: ParityCtx, tripId: string) {
   if (error) throw error;
   const gid = String((data && (data.group_id || data.household_id)) || "");
   if (!data || gid !== c.token.group_id) return { code: 404 as const, body: { error: "not_found", message: "No trip with that id." } };
+  const visible = await tripIdsForTokenList(c);
+  if (visible && !visible.includes(data.id)) {
+    return { code: 404 as const, body: { error: "not_found", message: "No trip with that id on this list." } };
+  }
   return { code: 200 as const, trip: data };
 }
 
@@ -986,7 +1095,7 @@ async function addTripItems(c: ParityCtx, tripId: string, itemIds: string[]) {
     if (have.has(id)) continue;
     const got = await loadOwnedItem(c, id);
     if (got.code !== 200) return { error: { code: got.code, body: got.body } };
-    const { error } = await c.admin.rpc("lh_agent_add_trip_item", {
+    const { error } = await c.svc.rpc("lh_agent_add_trip_item", {
       p_group_id: c.token.group_id,
       p_trip_id: tripId,
       p_item_id: got.item.id,
@@ -1025,8 +1134,8 @@ export function mergeOpenApiPaths(paths: Record<string, unknown>) {
       post: { tags: ["stores"], summary: "Add a group store", description: "Write, group-wide tokens only. Name max 80. Limit 40 stores.", responses: { ...ok, ...errs } },
     },
     "/stores/{id}/aisles": {
-      get: { tags: ["stores"], summary: "Saved aisle order for a store", parameters: [{ name: "id", in: "path", required: true, schema: { type: "string", format: "uuid" } }], responses: { ...ok, "401": { $ref: "#/components/responses/Error" }, "404": { $ref: "#/components/responses/Error" } } },
-      put: { tags: ["stores"], summary: "Set aisle order for a store", description: "Write, group-wide tokens. Body { aisles: string[] } max 40 names.", responses: { ...ok, ...errs } },
+      get: { tags: ["stores"], summary: "Aisle order for a store", description: "aisles plus source (manual, learned, or default). Manual overrides win.", parameters: [{ name: "id", in: "path", required: true, schema: { type: "string", format: "uuid" } }], responses: { ...ok, "401": { $ref: "#/components/responses/Error" }, "404": { $ref: "#/components/responses/Error" } } },
+      put: { tags: ["stores"], summary: "Set aisle order for a store", description: "Write, group-wide tokens. Body { aisles: string[] } max 40 names. Sets a manual override.", responses: { ...ok, ...errs } },
     },
     "/items/{id}": {
       get: { tags: ["items"], summary: "One item", parameters: [{ name: "id", in: "path", required: true, schema: { type: "string", format: "uuid" } }], responses: { ...ok, ...errs } },
@@ -1044,23 +1153,23 @@ export function mergeOpenApiPaths(paths: Record<string, unknown>) {
       post: { tags: ["items"], summary: "Add several items", description: "Write tokens. Body { items: [{ name, quantity, store, note, list_id, ... }], list_id? }. Max 40. Stops on the first error.", responses: { ...ok, ...errs } },
     },
     "/items/clear-done": {
-      post: { tags: ["items"], summary: "Mark checked items bought", description: "Same as the app Clear button on Got it. Bulk status update, not a delete. Optional list_id.", responses: { ...ok, ...errs } },
+      post: { tags: ["items"], summary: "Mark checked items bought", description: "Same as the app Clear button on Recents. Bulk status update, not a delete. Optional list_id.", responses: { ...ok, ...errs } },
     },
     "/members": {
-      get: { tags: ["meta"], summary: "Group members", description: "display_name, role, created_at. Email is not returned.", responses: { "200": { description: "Members" }, "401": { $ref: "#/components/responses/Error" } } },
+      get: { tags: ["meta"], summary: "Group members", description: "display_name, role, created_at. Email is not returned. List-scoped tokens get 403.", responses: { "200": { description: "Members" }, "401": { $ref: "#/components/responses/Error" }, "403": { $ref: "#/components/responses/Error" } } },
     },
     "/invites": {
-      get: { tags: ["meta"], summary: "Group invites", description: "Does not return invite tokens. Status is pending, used, cancelled, or expired.", responses: { "200": { description: "Invites" }, "401": { $ref: "#/components/responses/Error" } } },
+      get: { tags: ["meta"], summary: "Group invites", description: "Does not return invite tokens. Status is pending, used, cancelled, or expired. List-scoped tokens get 403.", responses: { "200": { description: "Invites" }, "401": { $ref: "#/components/responses/Error" }, "403": { $ref: "#/components/responses/Error" } } },
       post: { tags: ["meta"], summary: "Create an invite", description: "Write, group-wide tokens. Optional email and display_name. Returns the plaintext lhi_ token once.", responses: { ...ok, ...errs } },
     },
     "/invites/{id}/cancel": { post: { tags: ["meta"], summary: "Cancel an invite", responses: { ...ok, ...errs } } },
     "/invites/{id}/resend": { post: { tags: ["meta"], summary: "Resend an invite", description: "Issues a new plaintext token once.", responses: { ...ok, ...errs } } },
     "/trips": {
-      get: { tags: ["stores"], summary: "Shopping trips", responses: { "200": { description: "Trips" }, "401": { $ref: "#/components/responses/Error" } } },
+      get: { tags: ["stores"], summary: "Shopping trips", description: "List-scoped tokens only see trips that include an item on that list.", responses: { "200": { description: "Trips" }, "401": { $ref: "#/components/responses/Error" } } },
       post: { tags: ["stores"], summary: "Start a trip", description: "Write tokens. Body { store, item_ids?, notes? }. created_by is the token label.", responses: { ...ok, ...errs } },
     },
     "/trips/{id}": { get: { tags: ["stores"], summary: "One trip and its items", responses: { ...ok, ...errs } } },
-    "/trips/{id}/items": { post: { tags: ["stores"], summary: "Add list items to a trip", responses: { ...ok, ...errs } } },
+    "/trips/{id}/items": { post: { tags: ["stores"], summary: "Add items to a trip", description: "Body { item_ids } for list items, or { name, quantity? } for a one-off snag item not on the main list.", responses: { ...ok, ...errs } } },
     "/trips/{id}/items/{tid}/check": { post: { tags: ["stores"], summary: "Toggle a trip item checked", responses: { ...ok, ...errs } } },
     "/trips/{id}/complete": { post: { tags: ["stores"], summary: "Finish a trip", description: "Checked trip items are marked bought. Credits the token label on purchases.", responses: { ...ok, ...errs } } },
     "/trips/{id}/cancel": { post: { tags: ["stores"], summary: "Cancel a trip", responses: { ...ok, ...errs } } },
@@ -1076,8 +1185,9 @@ export function mergeOpenApiPaths(paths: Record<string, unknown>) {
     "/items/{id}/find-request/pause": { post: { tags: ["wishlist"], summary: "Pause a find-request", responses: { ...ok, ...errs } } },
     "/items/{id}/find-request/resume": { post: { tags: ["wishlist"], summary: "Resume a find-request", responses: { ...ok, ...errs } } },
     "/items/{id}/find-request/cancel": { post: { tags: ["wishlist"], summary: "Cancel a find-request", responses: { ...ok, ...errs } } },
-    "/history": { get: { tags: ["items"], summary: "Recent purchases", parameters: [{ name: "limit", in: "query", schema: { type: "integer", default: 50, maximum: 50 } }], responses: { "200": { description: "Purchases" }, "401": { $ref: "#/components/responses/Error" } } } },
-    "/repurchase": { get: { tags: ["items"], summary: "Repurchase suggestions", responses: { "200": { description: "Stats" }, "401": { $ref: "#/components/responses/Error" } } } },
+    "/history": { get: { tags: ["items"], summary: "Recent purchases", description: "List-scoped tokens only see purchases for items on that list.", parameters: [{ name: "limit", in: "query", schema: { type: "integer", default: 50, maximum: 50 } }], responses: { "200": { description: "Purchases" }, "401": { $ref: "#/components/responses/Error" } } } },
+    "/recents": { get: { tags: ["items"], summary: "Recently checked items", description: "Check-off log with time, trip, and store. Survives Clear. List-scoped tokens are limited to that list.", parameters: [{ name: "limit", in: "query", schema: { type: "integer", default: 40, maximum: 80 } }], responses: { "200": { description: "Recents" }, "401": { $ref: "#/components/responses/Error" } } } },
+    "/repurchase": { get: { tags: ["items"], summary: "Repurchase suggestions", description: "Includes due, on_list, and nudge. List-scoped tokens only see names on that list.", responses: { "200": { description: "Stats" }, "401": { $ref: "#/components/responses/Error" } } } },
     "/repurchase/signal": { post: { tags: ["items"], summary: "I still needed it", description: "Shortens the repurchase interval for that name.", responses: { ...ok, ...errs } } },
     "/prefs": {
       get: { tags: ["items"], summary: "Preferred stores by item name", responses: { "200": { description: "Prefs" }, "401": { $ref: "#/components/responses/Error" } } },

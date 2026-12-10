@@ -10,12 +10,12 @@ const RATE_LIMIT = 60;
 const RATE_WINDOW_MS = 60_000;
 const hits = new Map<string, number[]>();
 
-const admin = createClient(Deno.env.get("SUPABASE_URL")!, Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")!, {
+const svc = createClient(Deno.env.get("SUPABASE_URL")!, Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")!, {
   auth: { persistSession: false },
 });
 // PostgREST exposes `public` only on this project, so read list_hub tables through
 // the public lh_* views (lh_items, lh_lists, lh_stores, lh_agent_tokens).
-const hub = { from: (table: string) => admin.from(`lh_${table}`) };
+const hub = { from: (table: string) => svc.from(`lh_${table}`) };
 
 function corsHeaders(req: Request) {
   const origin = req.headers.get("origin") || "*";
@@ -718,7 +718,7 @@ function openApiSpec(req: Request) {
     openapi: "3.1.0",
     info: {
       title: "List Hub Agent API",
-      version: "1.4.0",
+      version: "1.5.0",
       description:
         "Household list API for AI agents. First action is GET /me. Tell the user first_run_brief, then wait until they pick. Read GET /list before adding. Plan store trips with GET /store-list then POST /trips. Authenticate with an lh_ agent token. GET / returns tips and first_run_brief. Does not mint agent tokens or change passwords. Deprecated household_id / household keys are aliases of group_id / group.",
     },
@@ -1107,7 +1107,8 @@ function openApiSpec(req: Request) {
             store: { type: "string" },
             store_id: { type: "string", format: "uuid" },
             generated_at: { type: "string", format: "date-time" },
-            order: { type: "string", enum: ["group", "default", "household"], description: "group = saved aisle order for this store; default = app section/subsection order. household is a deprecated alias of group." },
+            order: { type: "string", enum: ["group", "default", "household"], description: "group = saved or learned aisle order for this store; default = app section/subsection order. household is a deprecated alias of group." },
+            order_source: { type: "string", enum: ["manual", "learned", "default", "group"], description: "manual = someone saved a walk order; learned = from trip check-off timestamps; default = app Produce-to-Other order." },
             kroger_aisles: { $ref: "#/components/schemas/KrogerAisles" },
             count: { type: "integer" },
             groups: { type: "array", items: { type: "object" } },
@@ -1223,7 +1224,7 @@ async function removeItem(token: AgentToken, itemId: string) {
   // Same hard delete as the app remove button, done in lh_agent_remove_item so the
   // items_log_removal trigger records this token in list_hub.item_removals.
   // Wishlist items can be removed too. No purchase is recorded.
-  const { data, error } = await admin.rpc("lh_agent_remove_item", { p_item_id: itemId, p_token_id: token.id });
+  const { data, error } = await svc.rpc("lh_agent_remove_item", { p_item_id: itemId, p_token_id: token.id });
   if (error) throw error;
   if (!data || !data.ok) {
     if (data && data.error === "forbidden") {
@@ -1253,13 +1254,21 @@ async function loadGroupStores(groupId: string) {
   return data || [];
 }
 
-async function loadAisleOrder(groupId: string, storeId: string): Promise<string[] | null> {
+async function loadAisleMeta(groupId: string, storeId: string): Promise<{ aisles: string[] | null; source: string }> {
   let { data, error } = await hub
     .from("store_aisle_orders")
-    .select("aisles")
+    .select("aisles, learned_aisles, manual_override")
     .eq("group_id", groupId)
     .eq("store_id", storeId)
     .maybeSingle();
+  if (error && /learned_aisles|manual_override/i.test(error.message || "")) {
+    ({ data, error } = await hub
+      .from("store_aisle_orders")
+      .select("aisles")
+      .eq("group_id", groupId)
+      .eq("store_id", storeId)
+      .maybeSingle());
+  }
   if (error && /group_id/i.test(error.message || "")) {
     ({ data, error } = await hub
       .from("store_aisle_orders")
@@ -1268,10 +1277,21 @@ async function loadAisleOrder(groupId: string, storeId: string): Promise<string[
       .eq("store_id", storeId)
       .maybeSingle());
   }
-  if (error && /store_aisle_orders/i.test(error.message || "")) return null;
+  if (error && /store_aisle_orders/i.test(error.message || "")) return { aisles: null, source: "default" };
   if (error) throw error;
   const aisles = data && Array.isArray(data.aisles) ? data.aisles.map((a: unknown) => String(a).trim()).filter(Boolean) : [];
-  return aisles.length ? aisles : null;
+  const learned = data && Array.isArray((data as { learned_aisles?: unknown }).learned_aisles)
+    ? (data as { learned_aisles: unknown[] }).learned_aisles.map((a) => String(a).trim()).filter(Boolean)
+    : [];
+  let source = "default";
+  if ((data as { manual_override?: boolean } | null)?.manual_override && aisles.length) source = "manual";
+  else if (learned.length) source = "learned";
+  else if (aisles.length) source = "group";
+  return { aisles: aisles.length ? aisles : null, source };
+}
+
+async function loadAisleOrder(groupId: string, storeId: string): Promise<string[] | null> {
+  return (await loadAisleMeta(groupId, storeId)).aisles;
 }
 
 async function buildStoreList(token: AgentToken, storeQ: string) {
@@ -1293,7 +1313,8 @@ async function buildStoreList(token: AgentToken, storeQ: string) {
     const pref = (row.preferred_store || "").trim().toLowerCase();
     return !pref || pref === store.name.toLowerCase();
   });
-  const custom = await loadAisleOrder(token.group_id, store.id);
+  const meta = await loadAisleMeta(token.group_id, store.id);
+  const custom = meta.aisles;
   const withAisle = await attachKrogerAisles(token.group_id, forStore);
   const ordered = orderForStore(withAisle.items, custom);
   const groups: { aisle: string; items: typeof ordered }[] = [];
@@ -1310,6 +1331,7 @@ async function buildStoreList(token: AgentToken, storeQ: string) {
       store_id: store.id,
       generated_at: new Date().toISOString(),
       order: custom && custom.length ? "group" : "default",
+      order_source: meta.source,
       kroger_aisles: withAisle.kroger_aisles,
       count: ordered.length,
       groups,
@@ -1394,7 +1416,7 @@ function helperTips() {
     "Read before you write. Before adding, call GET /list?format=json&status=open. Skip what is already on it.",
     "Never say you added, marked, removed, or invited until that write came back ok.",
     "For a store run, use GET /store-list?store=... so items are in aisle order, then POST /trips with store and those item ids.",
-    "Use GET /repurchase for restocks (it includes last purchase dates). Say last bought <Mon D> at <store>.",
+    "Use GET /recents for recently checked items (time, trip, store). Use GET /repurchase for restocks (it includes last purchase dates). Say last bought <Mon D> at <store>.",
     "Confirm before removing or clearing more than one item. Never use clear-done to empty a list.",
   ];
 }
@@ -1513,7 +1535,7 @@ Deno.serve(async (req) => {
       token: authed.token,
       json,
       hub,
-      admin,
+      svc,
       tokenCanWrite,
       loadGroupLists,
       groceryListId,
@@ -1566,6 +1588,7 @@ Deno.serve(async (req) => {
           "GET /trips",
           "POST /trips",
           "GET /history",
+          "GET /recents",
           "GET /lookup",
           "POST /recipes/import",
           "GET /openapi.json",

@@ -27,7 +27,7 @@ Eval fixture for how models follow this: [`tests/agent-eval/prompts.json`](../te
 
 Tokens are created in the app: **Menu > AI agents**. The plaintext token is shown **once**. Only a SHA-256 hash is stored. Each token has a **label** (defaults to its name). Items the token adds show that label as who added them, and a group member can tap the label in Menu > AI agents to rename it. Renaming relabels items the token already added, because the app shows the token's current label.
 
-Tables live in schema `list_hub`. OpenAPI version: `1.4.0`. Setup from zero: [HANDOFF.md](HANDOFF.md).
+Tables live in schema `list_hub`. OpenAPI version: `1.5.0`. Setup from zero: [HANDOFF.md](HANDOFF.md).
 
 Phase one adds invite-only signup (self-serve is behind a flag, default off), several groups per person, list areas, a store walk-list endpoint, scoped tokens (read vs write, whole group vs one list), and optional Kroger aisle lookup. Existing `lh_` tokens stay group-wide write. JSON still includes deprecated `household_id` / `household` aliases. Later a remote MCP server with OAuth can mint the same token rows.
 
@@ -35,7 +35,7 @@ Phase one adds invite-only signup (self-serve is behind a flag, default off), se
 
 Merging to `main` deploys the front end only (Vercel). Migrations and edge functions are `supabase` CLI on the dedicated project.
 
-1. Apply `supabase/migrations/` (`supabase db push`) on the empty project. That set is complete, including `20261210120000_list_hub_agent_parity.sql`. Apply it before deploying the matching app and `lh-agent-api`. There is no degrade path if the schema is missing. Do not deploy `lh-agent-api` until the owner says yes.
+1. Apply `supabase/migrations/` (`supabase db push`) on the empty project. That set is complete, including `20261210130000_list_hub_recents_trips_aisles.sql`. Apply it before deploying the matching app and `lh-agent-api`. There is no degrade path if the schema is missing. Do not deploy `lh-agent-api` until the owner says yes.
 
 2. Deploy the edge function with **JWT verification OFF**. Auth is the `lh_` bearer token, checked with the service role.
 
@@ -67,7 +67,7 @@ OpenAPI 3.1 (no token required): `GET {base}/openapi.json`
 Authorization: Bearer lh_...
 ```
 
-Unknown, missing, or revoked tokens return `401` with `{ "error": "unauthorized", "message": "..." }`. A read-only token that tries to add, remove, or change status returns `403` (`forbidden`). A list-scoped token that points at some other list's item returns `404` (it does not leak that the item exists). Adding to another list with a list-scoped token returns `403`. Light rate limit: 60 requests per minute per IP and per token (`429`). CORS is open so agent platforms can call the API from a browser.
+Unknown, missing, or revoked tokens return `401` with `{ "error": "unauthorized", "message": "..." }`. A read-only token that tries to add, remove, or change status returns `403` (`forbidden`). A list-scoped token that points at some other list's item returns `404` (it does not leak that the item exists). Adding to another list with a list-scoped token returns `403`. List-scoped `GET /members` and `GET /invites` return `403`. `GET /history`, `/repurchase`, `/prefs`, `/trips`, and `/recents` return only that list's data. Light rate limit: 60 requests per minute per IP and per token (`429`). CORS is open so agent platforms can call the API from a browser.
 
 `GET /me` tells you the token's `capability` (`read` or `write`) and `scope` (`group` or `list`). Start there. `scope: household` is a deprecated alias of `group`.
 
@@ -110,8 +110,11 @@ Includes items whose preferred store is that store, plus items with no preferred
 
 Order:
 
-1. If the group saved an aisle order for that store (Menu, Store aisle order), use that walk order.
-2. Otherwise use the app's default aisle order (Produce first, Frozen near the end, then Household sections).
+1. If someone saved a walk order for that store (Menu, Store aisle order), use that (manual override).
+2. Else if List Hub learned an order from trip check-off timestamps, use that.
+3. Otherwise use the app's default aisle order (Produce first, Frozen near the end, then Household sections).
+
+JSON also includes `order_source`: `manual`, `learned`, `group`, or `default`.
 
 Does not scrape or log into any store site. Unknown store: `400 unknown_store` with `stores` (known names).
 
@@ -183,21 +186,25 @@ Batch add is `{ "items": [ { "name": "flour" } ], "list_id": "..." }` (max 40). 
 
 ### `POST /lists` / `GET|POST /areas` / `POST /stores` / `GET|PUT /stores/{id}/aisles`
 
-Group-wide write tokens only (list-scoped tokens get `403`). Limits: 30 lists, 20 areas, 40 stores, 40 aisle names. Creating a list or store credits the token label on the response. Aisle order is the walk order `GET /store-list` uses.
+Group-wide write tokens only (list-scoped tokens get `403`). Limits: 30 lists, 20 areas, 40 stores, 40 aisle names. Creating a list or store credits the token label on the response. Aisle order is the walk order `GET /store-list` uses. `GET /stores/{id}/aisles` returns `aisles` plus `source` (`manual`, `learned`, or `default`). A PUT is a manual override.
 
 ### `GET /members` / `GET|POST /invites` / `POST /invites/{id}/cancel|resend`
 
-Members: `display_name`, `role`, `created_at` (no email). Create invite returns the plaintext `lhi_` token **once**. List invites never returns tokens. Group-wide write tokens only for create/cancel/resend.
+Members: `display_name`, `role`, `created_at` (no email). Create invite returns the plaintext `lhi_` token **once**. List invites never returns tokens. Group-wide write tokens only for create/cancel/resend. List-scoped tokens get `403` on `GET /members` and `GET /invites`.
 
 ### `GET|POST /trips` / trip items / complete / cancel
 
-Start with `{ "store": "Publix", "item_ids": [] }`. `created_by` is the token label. Complete marks checked trip items bought and stamps purchases. Cancel leaves list items alone.
+Start with `{ "store": "Publix", "item_ids": [] }`. `created_by` is the token label. Complete marks checked trip items bought and stamps purchases. Cancel leaves list items alone. `POST /trips/{id}/items` accepts `{ "item_ids": [] }` or `{ "name": "batteries" }` for a one-off snag item not on the main list. List-scoped tokens only see trips that include an item on that list.
+
+### `GET /recents`
+
+Recently checked items (time, trip, store). Survives Clear. List-scoped tokens are limited to that list.
 
 ### Finds, history, prefs, lookup, recipes
 
 - `GET|POST /items/{id}/finds`, `POST /items/{id}/finds/{fid}/remove`
 - `GET|POST /items/{id}/find-request`, pause/resume/cancel
-- `GET /history`, `GET /repurchase`, `POST /repurchase/signal`
+- `GET /history`, `GET /repurchase`, `POST /repurchase/signal`. Repurchase rows include `due`, `on_list`, and `nudge`. List-scoped tokens only see names on that list. History is purchases whose `item_id` is on that list.
 - `GET /prefs`, `PUT /prefs` `{ "name": "milk", "store": "Publix" }`
 - `GET /lookup?code=` (8-14 digits; UPCitemdb then Open Food Facts; does not add the item)
 - `POST /recipes/import` `{ "text" }` or `{ "url" }` returns ingredients; add them with `POST /items/batch`
@@ -225,7 +232,9 @@ No foreign keys, so the log outlives the item, list, and token. RLS: group membe
 | `lh_set_kroger_location(p_location_id text, p_group_id uuid)` | owner-only. Stores the Kroger `locationId` on the group. Null clears it. |
 | `lh_kroger_aisles(p_group_id uuid)` | `{ enabled, location_id, group_id }` |
 
-Service role only: `lh_agent_remove_item(p_item_id uuid, p_token_id uuid)`.
+Service role only: `lh_agent_remove_item(p_item_id uuid, p_token_id uuid)` and every other `public.lh_agent_*` function except `lh_agent_token_labels` (the app calls that; it checks `current_member_row`).
+
+Hosted Supabase default-grants `EXECUTE` on new functions to `anon` and `authenticated`. `REVOKE FROM PUBLIC` is not enough. Every `lh_agent_*` function revokes `PUBLIC`, `anon`, and `authenticated`, then grants `service_role` (and `authenticated` only for `lh_agent_token_labels`).
 
 `EXECUTE` on `lh_create_agent_token` is revoked from `PUBLIC`. RLS on `list_hub.agent_tokens` is SELECT for group members only. Insert, rename, and revoke go through the SECURITY DEFINER RPCs.
 

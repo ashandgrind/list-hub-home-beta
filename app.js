@@ -526,7 +526,7 @@ function lhAuthRedirect() {
     }
 
     function y(e) {
-        document.documentElement.className = "", l("#splash").classList.toggle("hidden", "splash" !== e), l("#gate").classList.toggle("hidden", "gate" !== e), l("#setup") && l("#setup").classList.toggle("hidden", "setup" !== e), l("#app").classList.toggle("hidden", "app" !== e), w.view = e
+        document.documentElement.className = "", l("#splash").classList.toggle("hidden", "splash" !== e), l("#gate").classList.toggle("hidden", "gate" !== e), l("#setup") && l("#setup").classList.toggle("hidden", "setup" !== e), l("#app").classList.toggle("hidden", "app" !== e), w.view = e, syncPlanBarPad()
     }
 
     // The signed-in member's group, from lh_bootstrap. Never hardcoded.
@@ -714,7 +714,7 @@ function lhAuthRedirect() {
     }
 
     function E(e) {
-        w.member = e.member, w.stores = e.stores || [], w.lists = e.lists || [], w.items = e.items || [], w.history = e.history || [], w.prefs = e.prefs || [], w.cats = e.cats || {}, w.subcats = e.subcats || {}, w.trips = e.trips || [], w.areas = e.areas || [], w.groups = e.groups || e.households || [], w.households = w.groups, w.aisleOrders = e.aisle_orders || {}, w.displayName = e.member && e.member.display_name || "Member", w.who = p(w.displayName) || "member";
+        w.member = e.member, w.stores = e.stores || [], w.lists = e.lists || [], w.items = e.items || [], w.history = e.history || [], w.prefs = e.prefs || [], w.cats = e.cats || {}, w.subcats = e.subcats || {}, w.trips = e.trips || [], w.areas = e.areas || [], w.groups = e.groups || e.households || [], w.households = w.groups, w.aisleOrders = e.aisle_orders || {}, w.aisleMeta = e.aisle_meta || {}, w.recents = e.recents || [], w.recentTrips = e.recent_trips || [], w.displayName = e.member && e.member.display_name || "Member", w.who = p(w.displayName) || "member";
         var grp = e.group || e.household;
         grp && grp.name && (w.groupName = String(grp.name).trim(), w.householdName = w.groupName);
         try {
@@ -1250,14 +1250,17 @@ function lhAuthRedirect() {
         var inArea = function(t) {
             return !area || !t.area_id || t.area_id === area
         };
+        var live = function(t) {
+            return t && t.status !== "archived"
+        };
         return w.lists.find(function(t) {
-            return t.kind === e && inArea(t)
+            return t.kind === e && inArea(t) && live(t)
         }) || w.lists.find(function(t) {
-            return t.kind === e
+            return t.kind === e && live(t)
         }) || ("needs" === e ? w.lists.find(function(t) {
-            return "grocery" === t.kind && inArea(t)
+            return "grocery" === t.kind && inArea(t) && live(t)
         }) || w.lists.find(function(t) {
-            return "grocery" === t.kind
+            return "grocery" === t.kind && live(t)
         }) : null)
     }
 
@@ -1414,6 +1417,25 @@ function lhAuthRedirect() {
         return '<article class="item' + ("needed" !== e.status ? " checked" : "") + (o ? " wish-item" : "") + '" data-id="' + e.id + '"><button class="check-btn" type="button" data-act="toggle" aria-label="Got it">✓</button><div class="item-body"' + (o ? ' data-act="detail" role="button" tabindex="0"' : "") + '>' + LHRename.nameRowHtml(e.name, o, h) + '<div class="item-meta"><span class="badge cat' + ("local" === e.category_source ? " guess" : "") + '" data-act="cat" title="Tap to change category">' + (cat.subEmoji || cat.emoji || "📦") + " " + h(o ? cat.label : cat.chip || cat.section) + "</span>" + (e.qty ? '<span class="badge">' + h(e.qty) + "</span>" : "") + (t ? '<span class="badge">' + h(t.name) + "</span>" : "") + (e.preferred_source ? '<span class="badge">' + h(e.preferred_source) + "</span>" : "") + (e.discreet ? '<span class="badge discreet">Discreet</span>' : "") + (n ? '<span class="badge who">' + h(n) + "</span>" : "") + (i ? '<span class="badge deal">Best $' + h(money(i.price)) + "</span>" : "") + (z ? '<span class="badge search">' + h(z) + "</span>" : "") + (o ? '<span class="badge more">Details</span>' : "") + '</div>' + rpLine(e) + '</div>' + (o ? '<button class="find-btn" type="button" data-act="findopts" aria-label="Find options">🔎</button>' : "") + '<button class="x-btn" type="button" data-act="del" aria-label="Delete">✕</button></article>'
     }
 
+    function syncPlanBarPad() {
+        var bar = l("#plan-bar"),
+            app = l("#app");
+        if (!app) return;
+        var on = !!(bar && !bar.classList.contains("hidden") && "app" === w.view);
+        app.classList.toggle("has-plan-bar", on);
+        if (!on) {
+            document.documentElement.style.removeProperty("--plan-bar-h");
+            return
+        }
+        var apply = function() {
+            if (!bar || bar.classList.contains("hidden")) return;
+            var h = Math.ceil(bar.getBoundingClientRect().height);
+            if (h > 0) document.documentElement.style.setProperty("--plan-bar-h", h + "px")
+        };
+        apply();
+        requestAnimationFrame(apply)
+    }
+
     function se() {
         if (w.member) {
             l("#who-line").textContent = "Signed in as " + w.displayName + ((w.groupName || w.householdName) ? " · " + (w.groupName || w.householdName) : "");
@@ -1461,20 +1483,79 @@ function lhAuthRedirect() {
                 }),
                 c = {};
             w.trips.forEach(function(e) {
-                e.items.forEach(function(t) {
-                    t.item_id && (c[t.item_id] = e.store_name)
+                (e.items || []).forEach(function(t) {
+                    t.item_id && (c[t.item_id] = e.store_name);
+                    if ("needs" === w.kind && !t.item_id && t.checked) s.push({
+                        id: t.id,
+                        name: t.name,
+                        qty: t.qty,
+                        status: "checked",
+                        checked_at: t.checked_at,
+                        checked_trip_id: e.id,
+                        checked_store_name: e.store_name,
+                        one_off: !0,
+                        category: t.category,
+                        subsection: t.subsection
+                    })
                 })
             });
+            s.sort(function(a, b) {
+                return new Date(b.checked_at || 0) - new Date(a.checked_at || 0)
+            });
+            var low = "wish" === w.kind ? [] : runningLowItems();
+            var tips = "wish" === w.kind ? "" : aiTipHtml("home-store-apps", "<strong>AI pro tip.</strong> Sign in to your grocery sites, pull aisle numbers, compare prices, and build the in-store app list from your trip list.", '<button type="button" class="btn sm" data-open-ai>Copy AI instructions</button>');
+            var lowHtml = low.length ? '<section class="group" id="running-low"><div class="group-title"><span>Running low? · ' + low.length + "</span></div>" + low.map(function(x) {
+                var when = x.last_purchased_at ? new Date(x.last_purchased_at).toLocaleDateString(void 0, { month: "short", day: "numeric" }) : "";
+                return '<article class="item nudge"><div class="item-body"><div class="item-name">' + h(x.name) + '</div><div class="item-last">' + h((when ? "Last bought " + when : "") + (x.last_store ? " at " + x.last_store : "")) + '</div></div><button class="btn sm" type="button" data-nudge-add="' + h(x.name) + '">Add</button></article>'
+            }).join("") + "</section>" : "";
             var d = l("#items");
-            if (n.length) {
-                d.innerHTML = LHCats.renderGroups(o, oe, catOf) + (o.length ? "" : '<div class="empty">All done here.</div>') + (s.length ? '<section class="group"><div class="group-title"><span>Got it · ' + s.length + '</span><button class="btn ghost sm" id="clear-done" type="button">Clear</button></div>' + s.map(oe).join("") + "</section>" : ""), u("#items .item").forEach(function(e) {
+            if (n.length || low.length || tips) {
+                d.innerHTML = tips + lowHtml + (n.length || o.length ? LHCats.renderGroups(o, oe, catOf) + (o.length ? "" : '<div class="empty">All done here.</div>') : (low.length || tips ? "" : '<div class="empty">' + ("wish" === w.kind ? "Wishlist is empty. Add things you’d like someday." : "Nothing on the List. Add what you need. We'll sort it.") + "</div>")) + (s.length ? '<section class="group" id="recents"><div class="group-title"><span>Recents · ' + s.length + '</span><button class="btn ghost sm" id="clear-done" type="button">Clear</button></div>' + s.map(function(e) {
+                    var html = oe(e);
+                    return e.one_off ? html.replace('data-id="' + e.id + '"', 'data-id="' + e.id + '" data-one-off="1"') : html
+                }).join("") + "</section>" : ""), u("#items .item").forEach(function(e) {
                     var t = w.items.find(function(t) {
                         return t.id === e.dataset.id
                     });
-                    t && (c[t.id] && "needed" === t.status && e.querySelector(".item-meta").insertAdjacentHTML("beforeend", '<span class="badge">🛒 ' + h(c[t.id]) + " trip</span>"), e.querySelector('[data-act="toggle"]').onclick = function() {
+                    if (e.dataset.oneOff) {
+                        var one = s.find(function(x) { return x.one_off && x.id === e.dataset.id });
+                        one && e.querySelector(".item-body") && e.querySelector(".item-body").insertAdjacentHTML("beforeend", recentsMeta(one));
+                        one && one.checked_trip_id && e.setAttribute("data-trip", one.checked_trip_id);
+                        e.querySelector('[data-act="toggle"]') && (e.querySelector('[data-act="toggle"]').onclick = function() {
+                            var trip = findTrip(one && one.checked_trip_id);
+                            var row = trip && (trip.items || []).find(function(x) { return x.id === one.id });
+                            if (!row) return;
+                            row.checked = !row.checked;
+                            row.checked_at = row.checked ? (new Date).toISOString() : null;
+                            se();
+                            _().from("lh_trip_items").update({ checked: row.checked, checked_at: row.checked_at }).eq("id", row.id).then(function(r) { r.error && g(r.error.message, !0) })
+                        });
+                        e.querySelector('[data-act="del"]') && (e.querySelector('[data-act="del"]').onclick = function() {
+                            var trip = findTrip(one && one.checked_trip_id);
+                            if (!trip) return;
+                            trip.items = (trip.items || []).filter(function(x) { return x.id !== one.id });
+                            se();
+                            _().from("lh_trip_items").delete().eq("id", one.id)
+                        });
+                        return
+                    }
+                    t && (c[t.id] && "needed" === t.status && e.querySelector(".item-meta") && e.querySelector(".item-meta").insertAdjacentHTML("beforeend", '<span class="badge">🛒 ' + h(c[t.id]) + " trip</span>"), "needed" !== t.status && e.querySelector(".item-body") && e.querySelector(".item-body").insertAdjacentHTML("beforeend", recentsMeta(t)), (t.checked_trip_id || t.trip_id) && "needed" !== t.status && e.setAttribute("data-trip", t.checked_trip_id || t.trip_id), e.querySelector('[data-act="toggle"]').onclick = function() {
                         !async function(e) {
                             var t = "needed" === e.status ? "checked" : "needed";
-                            e.status = t, se();
+                            e.status = t;
+                            if ("checked" === t) {
+                                e.checked_at = (new Date).toISOString();
+                                var active = (w.trips || [])[0];
+                                if (active) {
+                                    e.checked_trip_id = active.id;
+                                    e.checked_store_id = active.store_id;
+                                    e.checked_store_name = active.store_name
+                                } else if (e.preferred_store_id) {
+                                    var st = Y(e.preferred_store_id);
+                                    st && (e.checked_store_id = st.id, e.checked_store_name = st.name)
+                                }
+                            } else e.checked_at = null, e.checked_trip_id = null;
+                            se();
                             var n = await _().from("lh_items").update({
                                 status: t,
                                 updated_at: (new Date).toISOString()
@@ -1519,10 +1600,25 @@ function lhAuthRedirect() {
                         })
                     })
                 });
+                u("#items .item[data-trip] .item-body").forEach(function(body) {
+                    body.onclick = function(ev) {
+                        if (ev && ev.target && ev.target.closest && ev.target.closest('[data-act="cat"], [data-act="findopts"], [data-act="rename"]')) return;
+                        var art = body.closest(".item");
+                        art && art.dataset.trip && le(art.dataset.trip)
+                    }
+                });
+                u("#items [data-nudge-add]").forEach(function(btn) {
+                    btn.onclick = function() {
+                        var name = btn.getAttribute("data-nudge-add");
+                        name && ne([{ name: name }])
+                    }
+                });
+                bindAiTips();
                 var m = l("#clear-done");
                 m && (m.onclick = ce)
             } else d.innerHTML = '<div class="empty">' + ("wish" === w.kind ? "Wishlist is empty. Add things you’d like someday." : "Nothing on the List. Add what you need — we’ll sort it.") + "</div>"
         }
+        syncPlanBarPad()
     }
     async function ce() {
         var e = K(w.kind).filter(function(e) {
@@ -1562,7 +1658,7 @@ function lhAuthRedirect() {
                         return t.picked[e]
                     }).length,
                     c = Y(t.storeId);
-                U('<div class="modal-top"><strong>Plan a trip</strong><button class="btn ghost sm" data-close>Close</button></div><p class="hint" style="margin-top:0">Where are you going?</p><div class="chips" id="trip-stores">' + w.stores.map(function(e) {
+                U('<div class="modal-top"><strong>Trip list</strong><button class="btn ghost sm" data-close>Close</button></div><p class="hint" style="margin-top:0">A sub-list of the main list for one store run.</p><p class="hint">Where are you going?</p><div class="chips" id="trip-stores">' + w.stores.map(function(e) {
                     return '<button class="chip-btn' + (t.storeId === e.id ? " on" : "") + '" data-store="' + e.id + '">' + h(e.name) + "</button>"
                 }).join("") + '<button class="chip-btn" data-store="__new__">+ Other store…</button></div><p class="hint">Tick what to get on this trip:</p>' + (o.length ? re(o).map(function(e) {
                     return '<div class="group-title"><span>' + e.emoji + " " + h(e.section) + '</span><button class="btn ghost sm" data-allcat="' + h(e.section) + '">All</button></div>' + e.subs.map(function(s) {
@@ -1640,35 +1736,77 @@ function lhAuthRedirect() {
             }()
     }
 
-    function le(e) {
-        var t = w.trips.find(function(t) {
-            return t.id === e
-        });
+    async function le(e) {
+        var t = findTrip(e);
+        if (!t) {
+            try {
+                var det = await _().rpc("lh_trip_detail", { p_trip: e });
+                if (det.error || !det.data) return;
+                t = det.data;
+                t.items = det.data.items || [];
+                w.recentTrips = w.recentTrips || [];
+                w.recentTrips.some(function(x) { return x.id === t.id }) || w.recentTrips.unshift(t)
+            } catch (err) { return }
+        }
         t && function e() {
             var n = t.items.length,
                 o = t.items.filter(function(e) {
                     return e.checked
                 }).length,
-                s = LHCats.groupItems(t.items, catOf);
+                order = (w.aisleOrders && w.aisleOrders[t.store_id]) || [];
+                var aisleIx = function(item) {
+                    var cat = catOf(item),
+                        names = [cat.subsection, cat.section, cat.chip, item.subsection, item.category].filter(Boolean),
+                        i = -1;
+                    if (Array.isArray(order) && order.length) names.forEach(function(nm) {
+                        var ix = order.findIndex(function(a) { return String(a).toLowerCase() === String(nm).toLowerCase() });
+                        if (ix >= 0 && (i < 0 || ix < i)) i = ix
+                    });
+                    return i < 0 ? 999 : i
+                };
+                var sorted = (t.items || []).slice().sort(function(a, b) { return aisleIx(a) - aisleIx(b) });
+                var s = LHCats.groupItems(sorted, catOf);
             var c = t.export_target || (Y(t.store_id) || {}).app_hint;
-            U('<div class="modal-top"><strong>🛒 ' + h(t.store_name) + ' trip</strong><button class="btn ghost sm" data-close>Close</button></div><p class="hint" style="margin-top:0" id="trip-count">' + o + " of " + n + " in the cart. Tap items as you grab them.</p>" + s.map(function(e) {
+            var tripTip = aiTipHtml("trip-" + (t.store_id || "x"), "<strong>AI pro tip.</strong> Sign in to " + h(t.store_name) + " (and other grocery sites), pull aisle numbers, compare prices, and build that store's in-store app list from this trip list.", '<button type="button" class="btn sm" data-open-ai>Copy AI instructions</button>');
+            U('<div class="modal-top"><strong>🛒 ' + h(t.store_name) + ' trip list</strong><button class="btn ghost sm" data-close>Close</button></div><p class="hint" style="margin-top:0" id="trip-count">' + o + " of " + n + " in the cart. Tap items as you grab them.</p>" + tripTip + s.map(function(e) {
                 return '<div class="group-title"><span>' + e.emoji + " " + h(e.section) + "</span></div>" + e.subs.map(function(sub) {
                     return (sub.name ? '<div class="subhead"><span>' + h(sub.name) + "</span></div>" : "") + sub.items.map(function(e) {
                         return '<div class="pick" data-ti="' + e.id + '"><span class="check-btn' + (e.checked ? " on" : "") + '">✓</span><div class="item-body"><div class="item-name" style="' + (e.checked ? "text-decoration:line-through;color:var(--muted)" : "") + '">' + h(e.name) + "</div>" + (e.qty ? '<div class="item-meta"><span class="badge">' + h(e.qty) + "</span></div>" : "") + "</div></div>"
                     }).join("")
                 }).join("")
-            }).join("") + (n ? "" : '<div class="empty">No items on this trip yet.</div>') + '<div class="sheet-foot"><button class="btn" id="trip-more">+ Add more from the List</button><button class="btn soon" id="trip-export" disabled title="Coming soon">📲 Send to ' + h(t.store_name) + ("amazon" === c ? "" : " / Amazon") + ' app — coming soon</button><button class="btn primary" id="trip-finish">Finish trip' + (o ? " · " + o + " bought" : "") + '</button><button class="btn ghost sm" id="trip-cancel" style="justify-self:center">Cancel trip</button></div>'), u("#sheet [data-ti]").forEach(function(n) {
+            }).join("") + (n ? "" : '<div class="empty">No items on this trip yet. Add from the List or snag a one-off below.</div>') + '<div class="trip-oneoff"><input id="trip-snag" type="text" maxlength="200" placeholder="Snag while there (not on the List)"><button type="button" class="btn sm" id="trip-snag-add">Add</button></div>' + '<div class="sheet-foot"><button class="btn" id="trip-more">+ Add more from the List</button><button class="btn primary" id="trip-finish">Finish trip' + (o ? " · " + o + " bought" : "") + '</button><button class="btn ghost sm" id="trip-cancel" style="justify-self:center">Cancel trip</button></div>'), bindAiTips(), u("#sheet [data-ti]").forEach(function(n) {
                 n.onclick = async function() {
                     var a = t.items.find(function(e) {
                         return e.id === n.dataset.ti
                     });
-                    a.checked = !a.checked, e(), se();
+                    a.checked = !a.checked;
+                    a.checked_at = a.checked ? (new Date).toISOString() : null;
+                    if (a.checked && a.item_id) {
+                        var item = w.items.find(function(x) { return x.id === a.item_id });
+                        if (item && item.status === "needed") {
+                            item.status = "checked";
+                            item.checked_at = a.checked_at;
+                            item.checked_trip_id = t.id;
+                            item.checked_store_id = t.store_id;
+                            item.checked_store_name = t.store_name;
+                            _().from("lh_items").update({ status: "checked", updated_at: a.checked_at }).eq("id", item.id)
+                        }
+                    }
+                    e(), se();
                     var i = await _().from("lh_trip_items").update({
                         checked: a.checked,
-                        checked_at: a.checked ? (new Date).toISOString() : null
+                        checked_at: a.checked_at
                     }).eq("id", a.id);
                     i.error && g(i.error.message, !0)
                 }
+            }), l("#trip-snag-add") && (l("#trip-snag-add").onclick = async function() {
+                var name = (l("#trip-snag").value || "").trim();
+                if (!name) return;
+                var r = await _().rpc("lh_trip_add_one_off", { p_trip: t.id, p_name: name });
+                if (r.error) return g(r.error.message, !0);
+                t.items = t.items.concat([r.data]);
+                l("#trip-snag").value = "";
+                e(), se()
             }), l("#trip-more").onclick = function() {
                 ! function(e, t) {
                     var n = {};
@@ -1800,8 +1938,70 @@ function lhAuthRedirect() {
             s = "Last bought " + dt.toLocaleDateString(void 0, {
                 month: "short",
                 day: "numeric"
-            }) + (x.confident && +x.interval_days >= 1 ? " · usually lasts " + rpSpan(x.interval_days) : "");
+            }) + (x.last_store ? " at " + x.last_store : "") + (x.confident && +x.interval_days >= 1 ? " · usually lasts " + rpSpan(x.interval_days) : "");
         return '<div class="item-last">' + h(s) + "</div>"
+    }
+
+    function recentWhen(iso) {
+        if (!iso) return "";
+        var d = new Date(iso);
+        if (isNaN(d.getTime())) return "";
+        var t = d.toLocaleTimeString(void 0, { hour: "numeric", minute: "2-digit" });
+        return d.toDateString() === (new Date).toDateString() ? t : d.toLocaleDateString(void 0, { month: "short", day: "numeric" }) + " · " + t
+    }
+
+    function recentsMeta(e) {
+        var when = recentWhen(e.checked_at),
+            where = e.checked_store_name || e.store_name || "";
+        if ((e.checked_trip_id || e.trip_id) && where) where += " trip";
+        else if (e.checked_trip_id || e.trip_id) where = "trip";
+        var bits = [];
+        when && bits.push(when);
+        where && bits.push(where);
+        return bits.length ? '<div class="recents-meta">' + h(bits.join(" · ")) + "</div>" : ""
+    }
+
+    function findTrip(id) {
+        return w.trips.find(function(t) { return t.id === id }) || (w.recentTrips || []).find(function(t) { return t.id === id }) || null
+    }
+
+    function runningLowItems() {
+        if (!rpMap || "wish" === w.kind) return [];
+        var on = {};
+        $("needs").forEach(function(e) { on[p(e.name)] = 1 });
+        var out = [];
+        Object.keys(rpMap).forEach(function(k) {
+            var x = rpMap[k];
+            if (!x || !x.last_purchased_at || !x.confident || !(+x.interval_days >= 1)) return;
+            if ((+x.days_since || 0) < +x.interval_days) return;
+            if (on[k] || on[p(x.name)]) return;
+            out.push(x)
+        });
+        out.sort(function(a, b) { return (+b.days_since || 0) - (+a.days_since || 0) });
+        return out.slice(0, 12)
+    }
+
+    function tipDismissed(id) {
+        try { return localStorage.getItem("lh-tip:" + id) === "1" } catch (e) { return !1 }
+    }
+    function dismissTip(id) {
+        try { localStorage.setItem("lh-tip:" + id, "1") } catch (e) {}
+    }
+    function aiTipHtml(id, body, extra) {
+        if (tipDismissed(id)) return "";
+        return '<div class="ai-tip" data-tip="' + h(id) + '"><div class="ai-tip-body">' + body + "</div><div class=\"ai-tip-actions\"><button type=\"button\" class=\"btn ghost sm\" data-dismiss-tip=\"" + h(id) + "\">Got it</button>" + (extra || "") + "</div></div>"
+    }
+    function bindAiTips() {
+        u("[data-dismiss-tip]").forEach(function(btn) {
+            btn.onclick = function() {
+                dismissTip(btn.getAttribute("data-dismiss-tip"));
+                var el = btn.closest(".ai-tip");
+                el && el.remove()
+            }
+        });
+        u("[data-open-ai]").forEach(function(btn) {
+            btn.onclick = function() { openAgentSettings() }
+        })
     }
 
     function rpSignal(name, kind) {
@@ -2054,6 +2254,8 @@ function lhAuthRedirect() {
     }, l("#menu-btn") && (l("#menu-btn").onclick = function() {
         openAgentSettings()
     });
+    window.addEventListener("resize", syncPlanBarPad);
+    window.visualViewport && window.visualViewport.addEventListener("resize", syncPlanBarPad);
     var ue = null;
 
     function he() {
@@ -2468,8 +2670,9 @@ function lhAuthRedirect() {
                 "How to handle the common asks",
                 "- \"add milk and eggs\", \"we are out of paper towels\": GET /list, then POST /items (one) or POST /items/batch (several), skipping what is already there. Treat \"we are out of X\" as an add. After adding, you may say when and where X was last bought, but only from a GET /history or GET /repurchase result you just read in this conversation. Never guess a date or a store; if you have not read it, call GET /history first or leave it out.",
                 "- \"what do I need at Publix\": GET /store-list?store=Publix and show the items in that order.",
-                "- \"plan my Costco run\": GET /store-list?store=Costco, show it in order, then POST /trips with store and the item ids from that list. Offer restocks you can see are due there.",
-                "- \"what are we low on\": GET /repurchase (it includes last purchase dates). Say \"last bought <Mon D> at <store>\" and offer to add what is due.",
+                "- \"plan my Costco run\": GET /store-list?store=Costco, show it in order, then POST /trips with store and the item ids from that list. Offer restocks you can see are due there. To snag something not on the main list, POST /trips/{id}/items with { \"name\": \"batteries\" }.",
+                "- \"what did we just check off\": GET /recents. Each row has time, trip, and store. Use that for store order history matching.",
+                "- \"what are we low on\": GET /repurchase (it includes last purchase dates, due, and on_list). Say \"last bought <Mon D> at <store>\" and offer to add what is due (nudge is true).",
                 "- \"when did we last buy bananas at Costco\": GET /history, match the item and the store, and answer with that date and store.",
                 "- \"mark the milk bought\": GET /list, find the id of the item whose name matches (check the name before you use the id), POST /items/{id}/status with {\"status\":\"bought\"}.",
                 "- \"invite Ellen, ellen@example.com\": POST /invites with email and display_name. Show the lhi_ token once, in full, and tell them to share it with Ellen yourself. You did not email her.",
@@ -2492,6 +2695,7 @@ function lhAuthRedirect() {
                 "- add milk and eggs",
                 "- what do I need at Publix",
                 "- plan my Costco run",
+                "- what did we just check off",
                 "- what are we low on",
                 "- mark the milk bought",
                 "",
@@ -2512,7 +2716,9 @@ function lhAuthRedirect() {
                 "GET /kroger-aisles",
                 "PUT /kroger-aisles   { \"location_id\": \"<Kroger locationId or null>\" }",
                 "GET /history",
+                "GET /recents",
                 "GET /repurchase",
+                "GET /stores/{id}/aisles   source is manual, learned, or default",
                 "POST /repurchase/signal   { \"name\": \"milk\" }",
                 "GET /openapi.json   (no token)",
                 "",
@@ -2529,6 +2735,7 @@ function lhAuthRedirect() {
                 "  in_cart: in a store cart, stays needed. bought: checked off, purchase recorded. unavailable: stays needed.",
                 "POST /items/clear-done   marks checked items bought. It is not a delete and never a way to empty the list.",
                 "POST /trips   { \"store\": \"Publix\", \"item_ids\": [] }",
+                "POST /trips/{id}/items   { \"item_ids\": [] } or { \"name\": \"batteries\" } for a one-off snag",
                 "POST /recipes/import   { \"text\": \"2 cups flour\" } then POST /items/batch",
                 "POST /lists   { \"name\": \"Costco run\", \"kind\": \"needs\" }",
                 "POST /stores   { \"name\": \"Aldi\" }",
@@ -2909,30 +3116,48 @@ function lhAuthRedirect() {
                 return h(m.display_name) + ("owner" === m.role ? " (owner)" : "")
             }).join(", ") : "";
             var households = w.groups || w.households || [];
-            var switcher = households.length > 1 ? '<div class="hh-switch">' + households.map(function(hh) {
+            var liveGroups = households.filter(function(hh) { return !hh.archived_at });
+            var archivedGroups = households.filter(function(hh) { return hh.archived_at });
+            var isOwner = w.member && w.member.role === "owner";
+            var switcher = liveGroups.length > 1 ? '<div class="hh-switch">' + liveGroups.map(function(hh) {
                 return '<button type="button" class="chip-btn' + (hh.active ? " on" : "") + '" data-switch-hh="' + h(hh.id) + '">' + h(hh.name) + (hh.active ? " (here)" : "") + "</button>"
             }).join("") + "</div>" : "";
+            var archivedGroupRows = isOwner && archivedGroups.length ? '<p class="hint">Archived groups</p>' + archivedGroups.map(function(hh) {
+                return '<div class="agent-row"><div class="agent-row-main"><strong>' + h(hh.name) + '</strong></div><button type="button" class="btn ghost sm" data-group-restore="' + h(hh.id) + '">Restore</button></div>'
+            }).join("") : "";
+            var groupActions = isOwner ? '<div class="invite-actions" style="margin-top:8px"><button type="button" class="btn ghost sm" id="group-rename-btn">Rename group</button><button type="button" class="btn ghost sm" id="group-archive-btn">Archive group</button><button type="button" class="btn ghost sm danger" id="group-delete-btn">Delete group</button></div>' : "";
+            var liveLists = (w.lists || []).filter(function(li) { return li.status !== "archived" });
+            var archivedLists = (w.lists || []).filter(function(li) { return li.status === "archived" });
+            var listRows = liveLists.map(function(li) {
+                return '<div class="agent-row"><div class="agent-row-main"><strong>' + h(li.name) + '</strong><p class="meta">' + h("wish" === li.kind ? "Wishlist" : "List") + '</p></div><div class="invite-actions"><button type="button" class="btn ghost sm" data-list-rename="' + h(li.id) + '">Rename</button><button type="button" class="btn ghost sm" data-list-archive="' + h(li.id) + '">Archive</button><button type="button" class="btn ghost sm danger" data-list-delete="' + h(li.id) + '">Delete</button></div></div>'
+            }).join("");
+            var archivedListRows = archivedLists.length ? '<p class="hint">Archived lists</p>' + archivedLists.map(function(li) {
+                return '<div class="agent-row"><div class="agent-row-main"><strong>' + h(li.name) + '</strong></div><button type="button" class="btn ghost sm" data-list-restore="' + h(li.id) + '">Restore</button></div>'
+            }).join("") : "";
             var areaRows = (w.areas || []).map(function(a) {
-                var lists = (w.lists || []).filter(function(li) { return li.area_id === a.id });
+                var lists = liveLists.filter(function(li) { return li.area_id === a.id });
                 var listNames = lists.map(function(li) { return li.name }).join(", ") || "no lists yet";
                 return '<div class="agent-row"><div class="agent-row-main"><strong>' + h(a.name) + '</strong><p class="meta">' + h(listNames) + "</p></div></div>"
             }).join("");
             var aisleStores = (w.stores || []).map(function(s) {
                 return '<option value="' + h(s.id) + '">' + h(s.name) + "</option>"
             }).join("");
-            return '<div class="agent-sec" id="households-sec"><h3>Your groups</h3><p class="hint" style="margin-top:0">' + (households.length > 1 ? "You belong to more than one. Tap to switch." : "You can start another group, or join one with an invite.") + "</p>" + switcher +
+            return '<div class="agent-sec" id="households-sec"><h3>Your groups</h3><p class="hint" style="margin-top:0">' + (liveGroups.length > 1 ? "You belong to more than one. Tap to switch." : "You can start another group, or join one with an invite.") + "</p>" + switcher + archivedGroupRows +
                 '<div class="agent-create"><input id="own-hh-name" type="text" maxlength="80" placeholder="New group name"><button type="button" class="btn primary" id="own-hh-create-btn">Start another</button></div></div>' +
                 '<div class="agent-sec" id="areas-sec"><h3>Areas of life</h3><p class="hint" style="margin-top:0">Group lists by Home, Work, a two-person list, and so on. The List and Wishlist tabs follow the area you pick above the list.</p>' +
                 (areaRows || '<p class="hint">Home is created for you.</p>') +
                 '<div class="agent-create"><input id="area-name" type="text" maxlength="80" placeholder="Area name (Work, Just us…)"><button type="button" class="btn primary" id="area-create-btn">Add area</button></div>' +
                 '<div class="agent-create list-create" style="margin-top:8px"><input id="new-list-name" type="text" maxlength="80" placeholder="New list name"><select id="new-list-kind"><option value="needs">List</option><option value="wish">Wishlist</option></select><select id="new-list-area">' +
                 (w.areas || []).map(function(a) { return '<option value="' + h(a.id) + '">' + h(a.name) + "</option>" }).join("") +
-                '</select><button type="button" class="btn primary" id="list-create-btn">Add list</button></div></div>' +
-                '<div class="agent-sec" id="aisle-sec"><h3>Store aisle order</h3><p class="hint" style="margin-top:0">Walk order at each store (one aisle per line). An AI uses this when it builds a store list. If you leave it blank, List Hub uses its default Produce-to-Frozen order. We never log into a store site.</p>' +
+                '</select><button type="button" class="btn primary" id="list-create-btn">Add list</button></div>' +
+                (listRows || archivedListRows ? '<div class="group-title"><span>Lists</span></div>' + listRows + archivedListRows : "") + "</div>" +
+                '<div class="agent-sec" id="aisle-sec"><h3>Store aisle order</h3><p class="hint" style="margin-top:0">Walk order at each store. List Hub learns this from trip check-off order. Drag to reorder; your order wins over the learned one. An AI uses this when it builds a store list. We never log into a store site.</p>' +
+                aiTipHtml("aisle-history", "Sign in to grocery sites to pull purchase history and aisle numbers, then drag the sections here to match how you walk the store.", '<button type="button" class="btn sm" data-open-ai>Copy AI instructions</button>') +
                 '<select id="aisle-store">' + aisleStores + '</select>' +
-                '<div class="aisle-editor" style="margin-top:8px"><textarea id="aisle-text" placeholder="Produce&#10;Dairy &amp; Eggs&#10;Frozen"></textarea></div>' +
+                '<p class="hint" id="aisle-source"></p>' +
+                '<div class="aisle-editor" id="aisle-list" style="margin-top:8px"></div>' +
                 '<button type="button" class="btn sm" id="aisle-save-btn" style="margin-top:8px">Save aisle order</button></div>' +
-                '<div class="agent-sec" id="household-sec"><h3>' + h(name) + "</h3>" + (who ? '<p class="hint" style="margin-top:0">Members: ' + who + "</p>" : "") +
+                '<div class="agent-sec" id="household-sec"><h3>' + h(name) + "</h3>" + (who ? '<p class="hint" style="margin-top:0">Members: ' + who + "</p>" : "") + groupActions +
                 '<p class="hint" style="margin-top:0">Invite someone to this group. Add their email so only they can join, or leave it blank for a one-time link. Invites expire after 7 days or one use.</p>' +
                 '<div class="agent-create invite-create"><input id="invite-email" type="email" inputmode="email" autocomplete="off" placeholder="Their email (optional)"><input id="invite-name" type="text" maxlength="80" placeholder="Name (optional)"><button type="button" class="btn primary" id="invite-create-btn">Invite</button></div>' +
                 freshInviteHtml(inviteFresh, name, "invite-fresh") + (err ? '<p class="error">' + h(err) + "</p>" : "") +
@@ -3104,27 +3329,144 @@ function lhAuthRedirect() {
                     listBtn.disabled = !1
                 }
             });
-            function fillAisleText() {
-                var sel = l("#aisle-store"),
-                    ta = l("#aisle-text");
-                if (!sel || !ta) return;
-                var id = sel.value;
-                var saved = w.aisleOrders && w.aisleOrders[id];
-                ta.value = Array.isArray(saved) ? saved.join("\n") : "Produce\nMeat & Seafood\nDeli\nDairy & Eggs\nBakery & Bread\nBreakfast & Cereal\nPantry\nSnacks\nBeverages\nFrozen"
+            async function refreshMenu() {
+                var boot = await lhBootstrap();
+                boot && boot.member && E(boot);
+                se();
+                openAgentSettings()
             }
-            l("#aisle-store") && (l("#aisle-store").onchange = fillAisleText, fillAisleText());
+            u("#sheet [data-list-rename]").forEach(function(btn) {
+                btn.onclick = async function() {
+                    var id = btn.getAttribute("data-list-rename");
+                    var row = (w.lists || []).find(function(li) { return li.id === id });
+                    var nm = prompt("New name for this list?", row && row.name || "");
+                    if (!nm || !String(nm).trim()) return;
+                    var r = await _().rpc("lh_rename_list", { p_id: id, p_name: String(nm).trim() });
+                    if (r.error) return void f(inviteRpcError(r.error), 6e3);
+                    f("Renamed list.");
+                    await refreshMenu()
+                }
+            });
+            u("#sheet [data-list-archive]").forEach(function(btn) {
+                btn.onclick = async function() {
+                    var id = btn.getAttribute("data-list-archive");
+                    var row = (w.lists || []).find(function(li) { return li.id === id });
+                    if (!confirm("Archive “" + (row && row.name || "this list") + "”? It stays in the group but hides from the tabs. You can restore it later.")) return;
+                    var r = await _().rpc("lh_archive_list", { p_id: id, p_archived: true });
+                    if (r.error) return void f(inviteRpcError(r.error), 6e3);
+                    f("List archived.");
+                    await refreshMenu()
+                }
+            });
+            u("#sheet [data-list-restore]").forEach(function(btn) {
+                btn.onclick = async function() {
+                    var id = btn.getAttribute("data-list-restore");
+                    var r = await _().rpc("lh_archive_list", { p_id: id, p_archived: false });
+                    if (r.error) return void f(inviteRpcError(r.error), 6e3);
+                    f("List restored.");
+                    await refreshMenu()
+                }
+            });
+            u("#sheet [data-list-delete]").forEach(function(btn) {
+                btn.onclick = async function() {
+                    var id = btn.getAttribute("data-list-delete");
+                    var row = (w.lists || []).find(function(li) { return li.id === id });
+                    if (!confirm("Delete “" + (row && row.name || "this list") + "” and its items? This cannot be undone.")) return;
+                    var r = await _().rpc("lh_delete_list", { p_id: id });
+                    if (r.error) return void f(inviteRpcError(r.error), 6e3);
+                    f("List deleted.");
+                    await refreshMenu()
+                }
+            });
+            var gRename = l("#group-rename-btn");
+            gRename && (gRename.onclick = async function() {
+                var nm = prompt("New name for this group?", w.groupName || w.householdName || "");
+                if (!nm || !String(nm).trim()) return;
+                var r = await _().rpc("lh_rename_group", { p_name: String(nm).trim(), p_group_id: hhId() });
+                if (r.error) return void f(inviteRpcError(r.error), 6e3);
+                f("Renamed group.");
+                await refreshMenu()
+            });
+            var gArch = l("#group-archive-btn");
+            gArch && (gArch.onclick = async function() {
+                if (!confirm("Archive this group? It hides from your switcher. You can restore it later. Lists stay.")) return;
+                var r = await _().rpc("lh_archive_group", { p_archived: true, p_group_id: hhId() });
+                if (r.error) return void f(inviteRpcError(r.error), 6e3);
+                f("Group archived.");
+                await refreshMenu()
+            });
+            u("#sheet [data-group-restore]").forEach(function(btn) {
+                btn.onclick = async function() {
+                    var id = btn.getAttribute("data-group-restore");
+                    var r = await _().rpc("lh_archive_group", { p_archived: false, p_group_id: id });
+                    if (r.error) return void f(inviteRpcError(r.error), 6e3);
+                    f("Group restored.");
+                    await refreshMenu()
+                }
+            });
+            var gDel = l("#group-delete-btn");
+            gDel && (gDel.onclick = async function() {
+                var nm = w.groupName || w.householdName || "this group";
+                if (!confirm("Delete “" + nm + "” and all of its lists, items, and trips? This cannot be undone.")) return;
+                var r = await _().rpc("lh_delete_group", { p_group_id: hhId() });
+                if (r.error) return void f(inviteRpcError(r.error), 6e3);
+                f("Group deleted.");
+                var boot = await lhBootstrap();
+                if (boot && boot.member) {
+                    E(boot);
+                    se();
+                    openAgentSettings()
+                } else {
+                    location.reload()
+                }
+            });
+            var aisleDraft = [];
+            function fillAisleList() {
+                var sel = l("#aisle-store"),
+                    box = l("#aisle-list"),
+                    src = l("#aisle-source");
+                if (!sel || !box) return;
+                var id = sel.value;
+                var meta = w.aisleMeta && w.aisleMeta[id];
+                var saved = (meta && meta.aisles) || (w.aisleOrders && w.aisleOrders[id]);
+                var defaults = ["Produce","Meat & Seafood","Deli","Dairy & Eggs","Bakery & Bread","Breakfast & Cereal","Pantry","Snacks","Beverages","Frozen","Cleaning","Paper & Plastic","Laundry","Kitchen","Home & Garden","Health & Medicine","Hygiene","Beauty","Pets","Electronics","Other"];
+                aisleDraft = Array.isArray(saved) && saved.length ? saved.map(String) : defaults.slice();
+                var source = (meta && meta.source) || (saved && saved.length ? "group" : "default");
+                src && (src.textContent = "manual" === source ? "Your order (overrides learned walk order)." : "learned" === source ? "Learned from trip check-off." : "Default Produce-to-Other order.");
+                box.innerHTML = aisleDraft.map(function(name, i) {
+                    return '<div class="aisle-row" draggable="true" data-idx="' + i + '"><span class="aisle-handle" aria-hidden="true">☰</span><span class="aisle-name">' + h(name) + "</span></div>"
+                }).join("");
+                var dragFrom = null;
+                u("#aisle-list .aisle-row").forEach(function(row) {
+                    row.ondragstart = function() { dragFrom = +row.dataset.idx; row.classList.add("dragging") };
+                    row.ondragend = function() { row.classList.remove("dragging"); dragFrom = null };
+                    row.ondragover = function(ev) { ev.preventDefault() };
+                    row.ondrop = function(ev) {
+                        ev.preventDefault();
+                        var to = +row.dataset.idx;
+                        if (dragFrom == null || dragFrom === to) return;
+                        var moved = aisleDraft.splice(dragFrom, 1)[0];
+                        aisleDraft.splice(to, 0, moved);
+                        fillAisleList()
+                    }
+                })
+            }
+            l("#aisle-store") && (l("#aisle-store").onchange = fillAisleList, fillAisleList());
+            bindAiTips();
             var aisleBtn = l("#aisle-save-btn");
             aisleBtn && (aisleBtn.onclick = async function() {
-                var sel = l("#aisle-store"),
-                    ta = l("#aisle-text");
+                var sel = l("#aisle-store");
                 if (!sel || !sel.value) return void f("Add a store first.");
-                var aisles = (ta.value || "").split(/\n+/).map(function(s) { return s.trim() }).filter(Boolean);
+                var aisles = aisleDraft.map(function(s) { return String(s).trim() }).filter(Boolean);
                 aisleBtn.disabled = !0;
                 try {
                     var r = await _().rpc("lh_set_store_aisle_order", { p_store_id: sel.value, p_aisles: aisles });
                     if (r.error) return void f(inviteRpcError(r.error), 6e3);
                     w.aisleOrders = w.aisleOrders || {};
                     w.aisleOrders[sel.value] = aisles;
+                    w.aisleMeta = w.aisleMeta || {};
+                    w.aisleMeta[sel.value] = { aisles: aisles, source: "manual", manual: true };
+                    fillAisleList();
                     f("Saved aisle order for that store.")
                 } catch (err) {
                     f(inviteRpcError(err), 6e3)
@@ -3176,7 +3518,7 @@ function lhAuthRedirect() {
                 var scopeNote = (tok.capability === "read" ? "read-only" : "read and write") + (tok.list_name ? " · " + tok.list_name : " · whole group");
                 return '<div class="agent-row" data-token-row="' + h(tok.id) + '"><div class="agent-row-main"><button type="button" class="agent-label" data-label-edit="' + h(tok.id) + '" data-label="' + h(label) + '" title="Tap to rename the label shown on items this agent adds">' + h(titleCaseLabel(label)) + ' <span class="agent-label-pen" aria-hidden="true">✎</span></button><p class="meta">' + h(scopeNote) + " · shows on items it adds" + nameNote + " · created " + h(agentWhen(tok.created_at)) + (tok.created_by ? " by " + h(tok.created_by) : "") + " · last used " + h(agentWhen(tok.last_used_at)) + "</p></div><button type=\"button\" class=\"btn ghost sm danger\" data-revoke=\"" + h(tok.id) + "\">Revoke</button></div>"
             }).join("") : '<p class="hint">No active tokens yet.</p>';
-            var listOpts = '<option value="">Whole group</option>' + (w.lists || []).map(function(li) {
+            var listOpts = '<option value="">Whole group</option>' + (w.lists || []).filter(function(li) { return li.status !== "archived" }).map(function(li) {
                 return '<option value="' + h(li.id) + '">' + h(li.name) + "</option>"
             }).join("");
             U('<div class="modal-top"><strong>Menu</strong><button class="btn ghost sm" data-close>Close</button></div>' +

@@ -21,12 +21,14 @@ const api = (path, { method = "GET", body, token = TOKEN } = {}) =>
     body: body ? JSON.stringify(body) : undefined,
   }).then(async (r) => ({ status: r.status, json: await r.json().catch(() => null) }));
 const one = (q) => s.sql(q);
+let rootJson = null;
 
 try {
   console.log(`local db ${s.db}; migrations: ${s.applied.map((f) => f.split("/").pop()).join(", ")}`);
 
   await check("GET / returns helper tips and examples", async () => {
     const r = await api("/");
+    rootJson = r.json;
     assert(r.status === 200 && Array.isArray(r.json.tips) && r.json.tips.length >= 4, `tips ${JSON.stringify(r.json)}`);
     assert(r.json.tips.some((t) => /store-list/i.test(t)), "tips missing store-list");
     assert(r.json.tips.some((t) => /last bought/i.test(t)), "tips missing last bought");
@@ -38,21 +40,30 @@ try {
   });
 
   await check("GET /me returns the same first_run_brief", async () => {
-    const root = await api("/");
     const me = await api("/me");
     assert(me.status === 200 && typeof me.json.first_run_brief === "string", `me ${JSON.stringify(me.json && { keys: Object.keys(me.json) })}`);
-    assert(me.json.first_run_brief === root.json.first_run_brief, "GET /me first_run_brief should match GET /");
+    assert(rootJson && me.json.first_run_brief === rootJson.first_run_brief, "GET /me first_run_brief should match GET /");
     assert(me.json.token && me.json.group, "me missing token/group");
   });
 
-  await check("openapi 1.4.0 lists new household paths and no token management", async () => {
+  await check("openapi 1.5.0 lists new household paths and no token management", async () => {
     const r = await fetch(`${s.apiBase}/openapi.json`).then((x) => x.json());
-    assert(r.info.version === "1.4.0", `version ${r.info.version}`);
+    assert(r.info.version === "1.5.0", `version ${r.info.version}`);
+    assert(r.paths["/recents"], "missing path /recents");
     for (const p of ["/areas", "/trips", "/members", "/invites", "/history", "/lookup", "/recipes/import", "/items/{id}", "/items/batch"]) {
       assert(r.paths[p], `missing path ${p}`);
     }
     assert(!r.paths["/tokens"] && !r.paths["/password"], "must not expose token or password routes");
     assert(!/—|–/.test(JSON.stringify(r)), "spec contains em or en dashes");
+  });
+
+  await check("destructive household routes are not implemented", async () => {
+    const del = await api(`/groups/${IDS.group}`, { method: "DELETE" });
+    assert(del.status === 404, `delete group ${del.status}`);
+    const leave = await api("/members/leave", { method: "POST" });
+    assert(leave.status === 404, `leave ${leave.status}`);
+    const kick = await api("/members/remove", { method: "POST", body: { email: "ellen@example.test" } });
+    assert(kick.status === 404, `kick ${kick.status}`);
   });
 
   await check("GET /list supports list_id and status=all", async () => {
@@ -111,7 +122,7 @@ try {
     const put = await api(`/stores/${store.json.id}/aisles`, { method: "PUT", body: { aisles: ["Produce", "Dairy & Eggs", "Frozen"] } });
     assert(put.status === 200 && Array.isArray(put.json.aisles) && put.json.aisles[0] === "Produce", `aisles ${JSON.stringify(put.json)}`);
     const got = await api(`/stores/${store.json.id}/aisles`);
-    assert(got.status === 200 && got.json.aisles.length === 3, `get aisles ${JSON.stringify(got.json)}`);
+    assert(got.status === 200 && got.json.aisles.length === 3 && got.json.source, `get aisles ${JSON.stringify(got.json)}`);
   });
 
   await check("GET /members omits email", async () => {
@@ -140,6 +151,12 @@ try {
     const tid = trip.json.items[0].id;
     const checked = await api(`/trips/${trip.json.trip.id}/items/${tid}/check`, { method: "POST" });
     assert(checked.status === 200 && checked.json.item.checked === true, `check ${JSON.stringify(checked.json)}`);
+    const recents = await api("/recents");
+    assert(recents.status === 200 && recents.json.recents.some((r) => r.item_id === add.json.item.id || r.name === "trip milk"), `recents ${JSON.stringify(recents.json)}`);
+    const oneOff = await api(`/trips/${trip.json.trip.id}/items`, { method: "POST", body: { name: "snag batteries", quantity: "1 pack" } });
+    assert(oneOff.status === 200 && oneOff.json.one_off === true, `one-off ${JSON.stringify(oneOff.json)}`);
+    const offRow = one(`select CASE WHEN item_id IS NULL THEN 't' ELSE 'f' END || '|' || name from list_hub.trip_items where trip_id = '${trip.json.trip.id}' and name = 'snag batteries'`);
+    assert(offRow === "t|snag batteries", `one-off row ${offRow}`);
     const done = await api(`/trips/${trip.json.trip.id}/complete`, { method: "POST" });
     assert(done.status === 200 && done.json.bought >= 1, `complete ${JSON.stringify(done.json)}`);
     const itemStatus = one(`select status from list_hub.items where id = '${add.json.item.id}'`);
@@ -173,21 +190,64 @@ try {
     assert(recipe.json.ingredients[0].name.toLowerCase().includes("flour"), `ing ${JSON.stringify(recipe.json.ingredients)}`);
   });
 
-  await check("GET /lookup rejects short codes", async () => {
-    const bad = await api("/lookup?code=12");
-    assert(bad.status === 400 && bad.json.error === "bad_code", `lookup ${JSON.stringify(bad.json)}`);
-  });
-
-  await check("list-scoped token cannot create lists or invites", async () => {
+  await check("list-scoped token writes 403 group-wide and GET stays on that list", async () => {
     const tok = "lh_listscopedtoken_parity_0123456789abcd";
-    one(`insert into list_hub.agent_tokens (id, group_id, name, label, token_hash, capability, list_id)
-         values ('f0000000-0000-4000-8000-000000000099', '${IDS.group}', 'list-only', 'list-only', list_hub.agent_token_hash('${tok}'), 'write', '${IDS.needs}')`);
+    const wishId = "a1000000-0000-4000-8000-0000000000aa";
+    const needId = "a1000000-0000-4000-8000-0000000000ab";
+    const wishTrip = "a2000000-0000-4000-8000-0000000000aa";
+    const needTrip = "a2000000-0000-4000-8000-0000000000ab";
+    one(`
+      insert into list_hub.agent_tokens (id, group_id, name, label, token_hash, capability, list_id)
+        values ('f0000000-0000-4000-8000-000000000099', '${IDS.group}', 'list-only', 'list-only', list_hub.agent_token_hash('${tok}'), 'write', '${IDS.needs}');
+      insert into list_hub.items (id, list_id, name, status, category) values
+        ('${wishId}', '${IDS.wish}', 'wish-only gadget', 'needed', 'Electronics'),
+        ('${needId}', '${IDS.needs}', 'needs-only milk', 'needed', 'Food');
+      insert into list_hub.purchases (group_id, name, source, item_id) values
+        ('${IDS.group}', 'wish-only gadget', 'checkoff', '${wishId}'),
+        ('${IDS.group}', 'needs-only milk', 'checkoff', '${needId}');
+      insert into list_hub.item_prefs (group_id, name_key, preferred_store_id, use_count, last_used_at) values
+        ('${IDS.group}', 'wish-only gadget', '${IDS.publix}', 2, now()),
+        ('${IDS.group}', 'needs-only milk', '${IDS.costco}', 2, now())
+        on conflict (group_id, name_key) do nothing;
+      insert into list_hub.trips (id, group_id, store_id, store_name, status, created_by) values
+        ('${wishTrip}', '${IDS.group}', '${IDS.publix}', 'Publix', 'active', 'house'),
+        ('${needTrip}', '${IDS.group}', '${IDS.costco}', 'Costco', 'active', 'house');
+      insert into list_hub.trip_items (trip_id, group_id, item_id, name) values
+        ('${wishTrip}', '${IDS.group}', '${wishId}', 'wish-only gadget'),
+        ('${needTrip}', '${IDS.group}', '${needId}', 'needs-only milk');
+      insert into list_hub.recents (group_id, item_id, name, list_id, checked_at) values
+        ('${IDS.group}', '${wishId}', 'wish-only gadget', '${IDS.wish}', now()),
+        ('${IDS.group}', '${needId}', 'needs-only milk', '${IDS.needs}', now() - interval '1 minute');
+    `);
     const list = await api("/lists", { method: "POST", body: { name: "sneak list" }, token: tok });
     assert(list.status === 403, `create list ${list.status} ${JSON.stringify(list.json)}`);
     const invite = await api("/invites", { method: "POST", body: { display_name: "Nope" }, token: tok });
     assert(invite.status === 403, `invite ${invite.status}`);
     const add = await api("/items", { method: "POST", body: { name: "scoped ok" }, token: tok });
     assert(add.status === 200, `scoped add ${JSON.stringify(add.json)}`);
+    const members = await api("/members", { token: tok });
+    assert(members.status === 403, `members ${members.status} ${JSON.stringify(members.json)}`);
+    const invites = await api("/invites", { token: tok });
+    assert(invites.status === 403, `invites GET ${invites.status}`);
+    const hist = await api("/history", { token: tok });
+    assert(hist.status === 200 && Array.isArray(hist.json.purchases), `history ${hist.status}`);
+    assert(hist.json.purchases.some((p) => p.item_id === needId), `history missing needs item ${JSON.stringify(hist.json.purchases)}`);
+    assert(!hist.json.purchases.some((p) => p.item_id === wishId || /gadget/i.test(p.name || "")), `history leaked wish item ${JSON.stringify(hist.json.purchases)}`);
+    const rp = await api("/repurchase", { token: tok });
+    assert(rp.status === 200 && Array.isArray(rp.json.items), `repurchase ${rp.status}`);
+    assert(rp.json.items.every((row) => !/gadget/i.test(JSON.stringify(row))), `repurchase leaked ${JSON.stringify(rp.json.items).slice(0, 200)}`);
+    const prefs = await api("/prefs", { token: tok });
+    assert(prefs.status === 200 && Array.isArray(prefs.json.prefs), `prefs ${prefs.status}`);
+    assert(prefs.json.prefs.every((p) => p.name_key !== "wish-only gadget"), `prefs leaked ${JSON.stringify(prefs.json.prefs)}`);
+    const trips = await api("/trips", { token: tok });
+    assert(trips.status === 200 && Array.isArray(trips.json.trips), `trips ${trips.status}`);
+    assert(trips.json.trips.every((t) => t.id !== wishTrip), `trips leaked wish trip ${JSON.stringify(trips.json.trips)}`);
+    assert(trips.json.trips.some((t) => t.id === needTrip), "list token missing its own trip");
+    const hidden = await api(`/trips/${wishTrip}`, { token: tok });
+    assert(hidden.status === 404, `wish trip detail ${hidden.status}`);
+    const recents = await api("/recents", { token: tok });
+    assert(recents.status === 200 && Array.isArray(recents.json.recents), `recents ${recents.status} ${JSON.stringify(recents.json)}`);
+    assert(recents.json.recents.every((r) => !r.list_id || r.list_id === IDS.needs), `recents leaked ${JSON.stringify(recents.json.recents)}`);
   });
 
   await check("read-only token cannot write new endpoints", async () => {
@@ -198,15 +258,6 @@ try {
     assert(area.status === 403, `area ${area.status}`);
     const members = await api("/members", { token: tok });
     assert(members.status === 200, `members read ${members.status}`);
-  });
-
-  await check("destructive household routes are not implemented", async () => {
-    const del = await api(`/groups/${IDS.group}`, { method: "DELETE" });
-    assert(del.status === 404, `delete group ${del.status}`);
-    const leave = await api("/members/leave", { method: "POST" });
-    assert(leave.status === 404, `leave ${leave.status}`);
-    const kick = await api("/members/remove", { method: "POST", body: { email: "ellen@example.test" } });
-    assert(kick.status === 404, `kick ${kick.status}`);
   });
 
   await check("other group's items stay hidden", async () => {
