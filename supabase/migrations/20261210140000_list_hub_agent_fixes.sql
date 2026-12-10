@@ -1614,7 +1614,13 @@ GRANT ALL ON FUNCTION list_hub.import_collapse_rows(jsonb) TO authenticated, ser
 GRANT ALL ON FUNCTION list_hub.repurchase_tokens(text) TO authenticated, service_role;
 GRANT ALL ON FUNCTION list_hub.repurchase_similar(text, text) TO authenticated, service_role;
 GRANT ALL ON FUNCTION list_hub.repurchase_stats(uuid) TO authenticated, service_role;
-GRANT ALL ON FUNCTION list_hub.item_alias_set(uuid, text, text, text) TO authenticated, service_role;
+-- SECURITY DEFINER helpers that take a caller-supplied group id are
+-- service_role only. Public wrappers (lh_set_item_alias, lh_repurchase_nudge)
+-- pick the member's group and cover app access.
+REVOKE ALL ON FUNCTION list_hub.item_alias_set(uuid, text, text, text) FROM PUBLIC;
+REVOKE ALL ON FUNCTION list_hub.item_alias_set(uuid, text, text, text) FROM anon;
+REVOKE ALL ON FUNCTION list_hub.item_alias_set(uuid, text, text, text) FROM authenticated;
+GRANT EXECUTE ON FUNCTION list_hub.item_alias_set(uuid, text, text, text) TO service_role;
 REVOKE ALL ON FUNCTION list_hub.repurchase_nudge_apply(uuid, text, text) FROM PUBLIC;
 REVOKE ALL ON FUNCTION list_hub.repurchase_nudge_apply(uuid, text, text) FROM anon;
 REVOKE ALL ON FUNCTION list_hub.repurchase_nudge_apply(uuid, text, text) FROM authenticated;
@@ -1675,10 +1681,25 @@ GRANT SELECT, INSERT, DELETE, UPDATE ON TABLE public.lh_trips TO service_role;
 GRANT SELECT, INSERT, DELETE, UPDATE ON TABLE public.lh_trip_items TO authenticated;
 GRANT SELECT, INSERT, DELETE, UPDATE ON TABLE public.lh_trip_items TO service_role;
 
-REVOKE ALL ON FUNCTION list_hub.repurchase_nudge_apply(uuid, text, text) FROM PUBLIC;
-REVOKE ALL ON FUNCTION list_hub.repurchase_nudge_apply(uuid, text, text) FROM anon;
-REVOKE ALL ON FUNCTION list_hub.repurchase_nudge_apply(uuid, text, text) FROM authenticated;
-GRANT EXECUTE ON FUNCTION list_hub.repurchase_nudge_apply(uuid, text, text) TO postgres;
-GRANT EXECUTE ON FUNCTION list_hub.repurchase_nudge_apply(uuid, text, text) TO service_role;
+-- This migration's list_hub SECURITY DEFINER helpers that take a caller-
+-- supplied group id: item_alias_set, repurchase_nudge_apply. Other list_hub
+-- SECURITY DEFINER functions (is_member, etc.) keep member execute.
+DO $$
+DECLARE
+  fn text;
+BEGIN
+  FOREACH fn IN ARRAY ARRAY[
+    'list_hub.item_alias_set(uuid, text, text, text)',
+    'list_hub.repurchase_nudge_apply(uuid, text, text)'
+  ]
+  LOOP
+    EXECUTE format('REVOKE ALL ON FUNCTION %s FROM PUBLIC', fn);
+    EXECUTE format('REVOKE ALL ON FUNCTION %s FROM anon', fn);
+    EXECUTE format('REVOKE ALL ON FUNCTION %s FROM authenticated', fn);
+    EXECUTE format('GRANT EXECUTE ON FUNCTION %s TO postgres', fn);
+    EXECUTE format('GRANT EXECUTE ON FUNCTION %s TO service_role', fn);
+  END LOOP;
+END
+$$;
 
 NOTIFY pgrst, 'reload schema';

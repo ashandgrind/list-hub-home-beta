@@ -48,7 +48,7 @@ Start with `GET /me`. Then:
 | `GET /trips` | Active trips (`?include=cancelled` to show cancelled) |
 | `GET /recents` | Recent check-offs (list and trip) |
 | `GET /repurchase` | Last bought / usually lasts (`purchased_at`). Nudge needs 3 purchases; stale cutoff is max(3× interval, 45 days). `possible_duplicates` is a hint |
-| `POST /aliases` | Treat one name as another (`{ from, to }`). `GET` / `DELETE /aliases/{from}` |
+| `POST /aliases` | Treat one name as another (`{ from, to }`). `GET` (list-scoped: names on that list) / `DELETE /aliases/{from}` |
 | `POST /repurchase/{item}/snooze` | Hide a nudge for one interval (min 7 days). `DELETE` undoes |
 | `POST /repurchase/{item}/never` | Stop nudging that name. `DELETE` undoes |
 | `GET /stores/{id}/aisles` | Walk order (`id`, name, or slug). `DELETE` resets to learned/default |

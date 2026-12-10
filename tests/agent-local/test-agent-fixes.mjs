@@ -331,6 +331,17 @@ try {
     assert(gone.status === 200 && gone.json.deleted === true, `delete alias ${JSON.stringify(gone.json)}`);
     const set2 = await api("/aliases", { method: "POST", token: EXTRA, body: { from: "shredded lettuce", to: "Salad" } });
     assert(set2.status === 200, `re-alias ${JSON.stringify(set2.json)}`);
+    const wishAlias = await api("/aliases", { method: "POST", token: EXTRA, body: { from: "Camping chair", to: "Patio chair" } });
+    assert(wishAlias.status === 200, `wish alias ${JSON.stringify(wishAlias.json)}`);
+    const eggsAlias = await api("/aliases", { method: "POST", token: EXTRA, body: { from: "Eggs", to: "breakfast eggs" } });
+    assert(eggsAlias.status === 200, `eggs alias ${JSON.stringify(eggsAlias.json)}`);
+    const scoped = await api("/aliases", { token: tok });
+    assert(scoped.status === 200, `list GET aliases ${scoped.status} ${JSON.stringify(scoped.json)}`);
+    const scopedNames = JSON.stringify(scoped.json.aliases || []);
+    assert((scoped.json.aliases || []).some((a) => /eggs/i.test(a.from || "")), `needs alias missing ${scopedNames}`);
+    assert(!(scoped.json.aliases || []).some((a) => /camping|patio/i.test(JSON.stringify(a))), `wish leak ${scopedNames}`);
+    const wide = await api("/aliases", { token: EXTRA });
+    assert((wide.json.aliases || []).some((a) => /camping/i.test(a.from || "")), `group-wide missing wish ${JSON.stringify(wide.json)}`);
   });
 
   await check("H: possible_duplicates is informational shared-word, not auto-suppressed", async () => {
@@ -424,6 +435,23 @@ try {
          from pg_proc p join pg_namespace n on n.oid = p.pronamespace
         where n.nspname = 'list_hub' and p.proname = 'repurchase_nudge_apply'`);
     assert(apply === "f|f", `nudge_apply grants ${apply}`);
+    const aliasSet = one(`select CASE WHEN has_function_privilege('anon', p.oid, 'execute') THEN 't' ELSE 'f' END
+         || '|' || CASE WHEN has_function_privilege('authenticated', p.oid, 'execute') THEN 't' ELSE 'f' END
+         from pg_proc p join pg_namespace n on n.oid = p.pronamespace
+        where n.nspname = 'list_hub' and p.proname = 'item_alias_set'`);
+    assert(aliasSet === "f|f", `item_alias_set grants ${aliasSet}`);
+    const otherN = one(`
+      do $body$
+      begin
+        set local role authenticated;
+        perform list_hub.item_alias_set('${IDS.otherGroup}', 'from name', 'to name', 'x');
+        raise exception 'item_alias_set_should_deny';
+      exception
+        when insufficient_privilege then null;
+      end
+      $body$;
+      select count(*) from list_hub.item_aliases where group_id='${IDS.otherGroup}'`);
+    assert(otherN === "0", `other group aliases ${otherN}`);
   });
 
   await check("C11: 429 includes Retry-After", async () => {

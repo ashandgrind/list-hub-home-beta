@@ -85,6 +85,12 @@ async function run(engine, tag, viewport, touch) {
           { item: "Salad", store: "Publix", purchased_at: "2026-09-01T12:00:00Z", order_ref: "ui-salad-1" },
           { item: "Salad", store: "Publix", purchased_at: "2026-10-01T12:00:00Z", order_ref: "ui-salad-2" },
           { item: "Salad", store: "Publix", purchased_at: "2026-11-05T12:00:00Z", order_ref: "ui-salad-3" },
+          { item: "Organic whole milk", store: "Publix", purchased_at: "2026-09-01T12:00:00Z", order_ref: "ui-owm-1" },
+          { item: "Organic whole milk", store: "Publix", purchased_at: "2026-10-01T12:00:00Z", order_ref: "ui-owm-2" },
+          { item: "Organic whole milk", store: "Publix", purchased_at: "2026-11-05T12:00:00Z", order_ref: "ui-owm-3" },
+          { item: "Milk", store: "Publix", purchased_at: "2026-09-08T12:00:00Z", order_ref: "ui-milk-1" },
+          { item: "Milk", store: "Publix", purchased_at: "2026-10-08T12:00:00Z", order_ref: "ui-milk-2" },
+          { item: "Milk", store: "Publix", purchased_at: "2026-11-08T12:00:00Z", order_ref: "ui-milk-3" },
         ],
       }),
     });
@@ -225,6 +231,16 @@ async function run(engine, tag, viewport, touch) {
     record(`${tag}: Running low shows Same as`, /Same as/i.test(lowText), lowText.slice(0, 160));
     record(`${tag}: 2-buy shredded lettuce is not a Running low nudge`, !/shredded lettuce/i.test(lowText), lowText.slice(0, 160));
     record(`${tag}: 3-buy pasta is a Running low nudge`, /pasta/i.test(lowText), lowText.slice(0, 160));
+    const nudgeNames = await page.evaluate(() =>
+      [...document.querySelectorAll("#running-low .item .item-name")].map((el) => (el.textContent || "").trim()));
+    record(
+      `${tag}: Organic whole milk and Milk are separate Running low cards`,
+      nudgeNames.some((n) => /organic whole milk/i.test(n)) && nudgeNames.some((n) => /^milk$/i.test(n)),
+      `names=${JSON.stringify(nudgeNames)}`,
+    );
+    const tapH = await page.evaluate(() =>
+      [...document.querySelectorAll("#running-low .nudge-more .btn, #running-low [data-nudge-add]")].map((b) => Math.round(b.getBoundingClientRect().height)));
+    record(`${tag}: nudge tap targets are at least 40px`, tapH.length > 0 && tapH.every((h) => h >= 40), `heights=${tapH.join(",")}`);
     const neverAbove = await page.evaluate(() => {
       const pasta = [...document.querySelectorAll("#running-low .item")].find((el) => /pasta/i.test(el.textContent || ""));
       const btn = (pasta && pasta.querySelector("[data-nudge-never]")) || document.querySelector("#running-low [data-nudge-never]");
@@ -247,6 +263,24 @@ async function run(engine, tag, viewport, touch) {
     record(`${tag}: Never ask sits above the Trip list bar`, !!neverAbove.ok, `btnBottom=${neverAbove.btnBottom} barTop=${neverAbove.barTop} ${neverAbove.why || ""}`.trim());
     await page.locator("#running-low").scrollIntoViewIfNeeded().catch(() => {});
     await page.screenshot({ path: join(OUT, `${tag}-04-nudge.png`) });
+
+    await page.evaluate(() => {
+      const art = [...document.querySelectorAll("#running-low .item")].find((el) => /organic whole milk/i.test(el.textContent || ""));
+      const b = art && art.querySelector("[data-nudge-same]");
+      if (b) b.click();
+    });
+    await page.waitForSelector("#sheet [data-same-to]", { timeout: 8000 }).catch(() => {});
+    const sameAsText = (await page.locator("#sheet").textContent().catch(() => "")) || "";
+    record(`${tag}: Same as sheet labels Suggested`, /Suggested/i.test(sameAsText), sameAsText.slice(0, 160));
+    const sugMilk = await page.evaluate(() => {
+      const sug = document.querySelector("#same-as-sug");
+      return !!(sug && /(?:^|\n|\s)Milk(?:\s|$)/i.test(sug.textContent || ""));
+    });
+    record(`${tag}: Same as Suggested includes Milk`, sugMilk, sameAsText.slice(0, 200));
+    await page.screenshot({ path: join(OUT, `${tag}-06-same-as.png`) });
+    const closeSame = page.locator("#sheet [data-close]").first();
+    if (await closeSame.count()) await tapOrClick(page, closeSame, touch);
+    await page.waitForTimeout(300);
 
     await page.waitForSelector("#trip-banners [data-trip]", { timeout: 8000 }).catch(() => {});
     await page.evaluate(() => {
@@ -363,6 +397,27 @@ async function run(engine, tag, viewport, touch) {
     record(`${tag}: Menu lists never-ask items to undo`, /Ask again/.test(muted) && /pasta|Restock nudges/i.test(muted), muted.slice(0, 160));
     record(`${tag}: Menu lists item aliases to undo`, /Undo/.test(muted) && /shredded lettuce|Same as/i.test(muted), muted.slice(0, 200));
     await page.screenshot({ path: join(OUT, `${tag}-05-nudge-menu.png`) });
+    await page.waitForFunction(() => {
+      const t = document.getElementById("toast");
+      return !t || t.classList.contains("hidden");
+    }, { timeout: 6000 }).catch(() => {});
+    const undoBtn = page.locator("#nudge-sec [data-alias-undo]").first();
+    if (await undoBtn.count()) await tapOrClick(page, undoBtn, touch);
+    await page.waitForFunction(() => {
+      const t = document.getElementById("toast");
+      return t && !t.classList.contains("hidden") && /undid/i.test(t.textContent || "");
+    }, { timeout: 8000 }).catch(() => {});
+    const toastOver = await page.evaluate(() => {
+      const t = document.getElementById("toast");
+      const sheet = document.getElementById("sheet");
+      if (!t || t.classList.contains("hidden")) return { ok: false, why: "hidden" };
+      const tr = t.getBoundingClientRect();
+      const z = parseFloat(getComputedStyle(t).zIndex) || 0;
+      const sz = sheet && !sheet.classList.contains("hidden") ? parseFloat(getComputedStyle(sheet).zIndex) || 0 : 0;
+      return { ok: z > sz && tr.height > 8 && /undid/i.test(t.textContent || ""), z, sz, text: (t.textContent || "").slice(0, 80) };
+    });
+    record(`${tag}: Undid alias toast is visible over Menu`, !!toastOver.ok, `z=${toastOver.z} sheetZ=${toastOver.sz} text="${toastOver.text || ""}" ${toastOver.why || ""}`.trim());
+    await page.screenshot({ path: join(OUT, `${tag}-07-alias-undo.png`) });
     record(`${tag}: no page errors`, pageErrors.length === 0, pageErrors.join(" | ").slice(0, 200));
     await context.close();
   } finally {

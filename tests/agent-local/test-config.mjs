@@ -97,8 +97,8 @@ if (!agentDocs.includes("/purchases/import") || !agentDocs.includes("Retry-After
 if (!agentDocs.includes("dry_run") || !agentDocs.includes("qty_num") || !/skip/.test(agentDocs) || !agentDocs.includes("/repurchase/{item}/snooze") || !agentDocs.includes("3 purchases")) {
   results.push(["docs/AGENT_API.md import match and nudges", "FAIL", "missing dry_run, qty_num, skip, snooze, or 3-purchase rule"]);
 } else results.push(["docs/AGENT_API.md import match and nudges", "PASS", ""]);
-if (!agentDocs.includes("POST /aliases") || !agentDocs.includes("possible_duplicates") || /similar_newer/.test(agentDocs)) {
-  results.push(["docs/AGENT_API.md aliases", "FAIL", "missing aliases/possible_duplicates or still has similar_newer"]);
+if (!agentDocs.includes("POST /aliases") || !agentDocs.includes("possible_duplicates") || /similar_newer/.test(agentDocs) || !agentDocs.includes("List-scoped `GET /aliases`")) {
+  results.push(["docs/AGENT_API.md aliases", "FAIL", "missing aliases/possible_duplicates/list-scoped GET or still has similar_newer"]);
 } else results.push(["docs/AGENT_API.md aliases", "PASS", ""]);
 if (!handoff.includes("20261210140000_list_hub_agent_fixes.sql")) {
   results.push(["docs/HANDOFF.md agent-fixes migration", "FAIL", "missing 20261210140000_list_hub_agent_fixes.sql"]);

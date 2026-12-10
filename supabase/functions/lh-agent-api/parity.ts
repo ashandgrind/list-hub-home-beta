@@ -1272,7 +1272,15 @@ export async function handleParity(c: ParityCtx): Promise<Response | null> {
   if (method === "GET" && path === "/aliases") {
     const { data, error } = await c.svc.rpc("lh_agent_item_aliases", { p_group_id: token.group_id });
     if (error) return rpcFail(c, error);
-    return c.json(req, 200, { aliases: data || [] });
+    let aliases = data || [];
+    if (token.list_id) {
+      const { data: items } = await c.hub.from("items").select("name").eq("list_id", token.list_id);
+      const keys = new Set((items || []).map((row: { name: string }) => purchaseNameKey(row.name)).filter(Boolean));
+      aliases = aliases.filter((a: { from?: string; from_key?: string; to?: string; to_key?: string }) =>
+        keys.has(purchaseNameKey(a.from_key || a.from || "")) ||
+        keys.has(purchaseNameKey(a.to_key || a.to || "")));
+    }
+    return c.json(req, 200, { aliases });
   }
   if (method === "POST" && path === "/aliases") {
     const blocked = needWrite(c) || needGroupWide(c, "manage item aliases");
@@ -1715,7 +1723,7 @@ export function mergeOpenApiPaths(paths: Record<string, unknown>) {
       get: {
         tags: ["items"],
         summary: "Item name aliases for this group",
-        description: "Maps one name to a canonical name. Repurchase stats, last-bought, recents, and import matching follow aliases. List-scoped tokens may read.",
+        description: "Maps one name to a canonical name. Repurchase stats, last-bought, recents, and import matching follow aliases. List-scoped tokens only see aliases whose from or to name is on that list. POST/DELETE are group-wide (list-scoped 403).",
         responses: { "200": { description: "Aliases", content: { "application/json": { schema: { $ref: "#/components/schemas/AliasesResult" } } } }, "401": { $ref: "#/components/responses/Error" } },
       },
       post: {

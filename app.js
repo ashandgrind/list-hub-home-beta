@@ -1541,7 +1541,7 @@ function lhAuthRedirect() {
             var lowHtml = low.length ? '<section class="group" id="running-low"><div class="group-title"><span>Running low? · ' + low.length + "</span></div>" + low.map(function(x) {
                 var when = x.last_purchased_at ? new Date(x.last_purchased_at).toLocaleDateString(void 0, { month: "short", day: "numeric" }) : "";
                 var key = x.name_key || x.name;
-                return '<article class="item nudge" data-nudge-key="' + h(key) + '"><div class="item-body"><div class="item-name">' + h(x.name) + '</div><div class="item-last">' + h((when ? "Last bought " + when : "") + (x.last_store ? " at " + x.last_store : "")) + '</div></div><div class="nudge-actions"><button class="btn sm" type="button" data-nudge-add="' + h(x.name) + '">Add</button><button class="btn ghost sm" type="button" data-nudge-snooze="' + h(x.name) + '">Not now</button><button class="btn ghost sm" type="button" data-nudge-never="' + h(x.name) + '">Never ask</button><button class="btn ghost sm" type="button" data-nudge-same="' + h(x.name) + '">Same as…</button></div></article>'
+                return '<article class="item nudge" data-nudge-key="' + h(key) + '"><div class="item-body"><div class="nudge-head"><div class="item-name">' + h(x.name) + '</div><button class="btn sm nudge-add" type="button" data-nudge-add="' + h(x.name) + '">Add</button></div><div class="item-last">' + h((when ? "Last bought " + when : "") + (x.last_store ? " at " + x.last_store : "")) + '</div><div class="nudge-more"><button class="btn ghost sm" type="button" data-nudge-snooze="' + h(x.name) + '">Not now</button><button class="btn ghost sm" type="button" data-nudge-never="' + h(x.name) + '">Never ask</button><button class="btn ghost sm" type="button" data-nudge-same="' + h(x.name) + '">Same as…</button></div></div></article>'
             }).join("") + "</section>" : "";
             var d = l("#items");
             if (n.length || low.length || tips) {
@@ -1948,8 +1948,8 @@ function lhAuthRedirect() {
                 if (!x) return;
                 var keys = [x.name_key, x.name].concat(Array.isArray(x.aliases) ? x.aliases : []);
                 keys.forEach(function(raw) {
-                    var k = rcNorm(raw);
-                    k && (!m[k] || m[k].last_purchased_at < x.last_purchased_at) && (m[k] = x)
+                    var k = p(raw);
+                    if (k) m[k] = x
                 });
             });
             rpMap = m, window.__lh.repurchase = m;
@@ -1983,14 +1983,8 @@ function lhAuthRedirect() {
 
     function rpFor(name) {
         if (!rpMap) return null;
-        var n = rcNorm(name);
-        if (!n) return null;
-        if (rpMap[n]) return rpMap[n];
-        var best = null;
-        Object.keys(rpMap).forEach(function(m) {
-            m.length >= 5 && (" " + n).slice(-(m.length + 1)) === " " + m && (!best || m.length > best.length) && (best = m)
-        });
-        return best ? rpMap[best] : null
+        var n = p(name);
+        return n && rpMap[n] ? rpMap[n] : null
     }
 
     function rpAgo(x) {
@@ -2077,9 +2071,9 @@ function lhAuthRedirect() {
         }
         Object.keys(rpMap || {}).forEach(function(k) {
             var x = rpMap[k];
-            if (x && x.name) add(x.name, false);
+            if (x && x.name) add(x.name, !!dups[p(x.name)] || !!dups[p(x.name_key)]);
         });
-        $("needs").forEach(function(e) { add(e.name, false) });
+        $("needs").forEach(function(e) { add(e.name, !!dups[p(e.name)]) });
         names.sort(function(a, b) { return (b.hint ? 1 : 0) - (a.hint ? 1 : 0) || a.name.localeCompare(b.name) });
         return names
     }
@@ -2087,12 +2081,16 @@ function lhAuthRedirect() {
     function openSameAs(fromName) {
         if (!fromName) return;
         var names = sameAsChoices(fromName);
-        U('<div class="modal-top"><strong>Same as “' + h(fromName) + '”</strong><button class="btn ghost sm" data-close>Close</button></div><p class="hint" style="margin-top:0">Treat this as another item you already buy. Your AI can do this too. Ask if you are not sure.</p>' +
-            (names.length
-                ? '<div class="rc-list">' + names.map(function(x, i) {
-                    return '<div class="pick" data-same-to="' + h(x.name) + '"><div class="item-body"><div class="item-name">' + h(x.name) + "</div>" + (x.hint ? '<div class="item-meta">Might be the same</div>' : "") + "</div></div>"
-                }).join("") + "</div>"
-                : '<p class="hint">No other items yet.</p>'));
+        var suggested = names.filter(function(x) { return x.hint });
+        var rest = names.filter(function(x) { return !x.hint });
+        function row(x) {
+            return '<div class="pick" data-same-to="' + h(x.name) + '" data-same-q="' + h(p(x.name)) + '"><div class="item-body"><div class="item-name">' + h(x.name) + "</div></div></div>"
+        }
+        var search = names.length > 8 ? '<input id="same-as-q" type="search" enterkeyhint="search" placeholder="Search items" autocomplete="off">' : "";
+        U('<div class="modal-top"><strong>Same as “' + h(fromName) + '”</strong><button class="btn ghost sm" data-close>Close</button></div><p class="hint" style="margin-top:0">Treat this as another item you already buy. Your AI can do this too. Ask if you are not sure.</p>' + search +
+            (suggested.length ? '<div class="group-title"><span>Suggested</span></div><div class="rc-list" id="same-as-sug">' + suggested.map(row).join("") + "</div>" : "") +
+            (rest.length ? '<div class="group-title"><span>All items</span></div><div class="rc-list" id="same-as-all">' + rest.map(row).join("") + "</div>" : "") +
+            (names.length ? "" : '<p class="hint">No other items yet.</p>'));
         u("#sheet [data-same-to]").forEach(function(el) {
             el.onclick = async function() {
                 var toName = el.getAttribute("data-same-to");
@@ -2107,6 +2105,14 @@ function lhAuthRedirect() {
                     g(err && err.message, !0)
                 }
             }
+        });
+        var q = l("#same-as-q");
+        q && (q.oninput = function() {
+            var v = p(q.value);
+            u("#sheet [data-same-to]").forEach(function(el) {
+                var hay = el.getAttribute("data-same-q") || "";
+                el.classList.toggle("hidden", !!(v && hay.indexOf(v) < 0))
+            })
         })
     }
 
@@ -2848,7 +2854,7 @@ function lhAuthRedirect() {
                 "GET /history?limit=50   optional before= cursor, limit up to 200",
                 "GET /recents",
                 "GET /repurchase   nudge is false when snoozed or never-ask. possible_duplicates is a hint; ask the user, then POST /aliases",
-                "GET /aliases",
+                "GET /aliases   list-scoped tokens only see aliases for names on that list",
                 "POST /aliases   { \"from\": \"shredded lettuce\", \"to\": \"Salad\" }  write, group-wide. Ask when unsure",
                 "DELETE /aliases/{from}",
                 "POST /repurchase/{item}/snooze   DELETE undoes",
