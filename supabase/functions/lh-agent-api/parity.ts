@@ -17,7 +17,7 @@ export type ParityCtx = {
   token: AgentToken;
   json: (req: Request, status: number, body: unknown, extra?: Record<string, string>) => Response;
   hub: { from: (table: string) => any };
-  admin: { rpc: (name: string, args?: Record<string, unknown>) => Promise<{ data: any; error: any }> };
+  svc: { rpc: (name: string, args?: Record<string, unknown>) => Promise<{ data: any; error: any }> };
   tokenCanWrite: (token: AgentToken) => boolean;
   loadGroupLists: (token: AgentToken) => Promise<any[]>;
   groceryListId: (token: AgentToken, requested: string | null) => Promise<string | null | "missing">;
@@ -405,7 +405,7 @@ export async function handleParity(c: ParityCtx): Promise<Response | null> {
     const name = c.optionalText(body?.name, "name", 80);
     if ("error" in name) return c.json(req, 400, { error: "bad_name", message: name.error });
     if (!name.value) return c.json(req, 400, { error: "bad_name", message: "name is required." });
-    const { data, error } = await c.admin.rpc("lh_agent_create_area", { p_group_id: token.group_id, p_name: name.value, p_by: token.label });
+    const { data, error } = await c.svc.rpc("lh_agent_create_area", { p_group_id: token.group_id, p_name: name.value, p_by: token.label });
     if (error) return rpcFail(c, error);
     return c.json(req, 200, data);
   }
@@ -417,7 +417,7 @@ export async function handleParity(c: ParityCtx): Promise<Response | null> {
     const body = await req.json().catch(() => ({}));
     const name = c.optionalText(body?.name, "name", 80);
     if ("error" in name || !name.value) return c.json(req, 400, { error: "bad_name", message: ("error" in name ? name.error : "name is required.") });
-    const { data, error } = await c.admin.rpc("lh_agent_rename_area", { p_group_id: token.group_id, p_id: areaPatch[1], p_name: name.value });
+    const { data, error } = await c.svc.rpc("lh_agent_rename_area", { p_group_id: token.group_id, p_id: areaPatch[1], p_name: name.value });
     if (error) return rpcFail(c, error);
     return c.json(req, 200, data);
   }
@@ -431,7 +431,7 @@ export async function handleParity(c: ParityCtx): Promise<Response | null> {
     if (!name.value) return c.json(req, 400, { error: "bad_name", message: "name is required." });
     const kind = typeof body?.kind === "string" ? body.kind.trim() : "needs";
     const areaId = typeof body?.area_id === "string" && UUID_RE.test(body.area_id) ? body.area_id : null;
-    const { data, error } = await c.admin.rpc("lh_agent_create_list", {
+    const { data, error } = await c.svc.rpc("lh_agent_create_list", {
       p_group_id: token.group_id,
       p_name: name.value,
       p_kind: kind,
@@ -450,7 +450,7 @@ export async function handleParity(c: ParityCtx): Promise<Response | null> {
     if ("error" in name) return c.json(req, 400, { error: "bad_name", message: name.error });
     if (!name.value) return c.json(req, 400, { error: "bad_name", message: "name is required." });
     const kind = typeof body?.kind === "string" ? body.kind.trim().slice(0, 32) : "other";
-    const { data, error } = await c.admin.rpc("lh_agent_create_store", {
+    const { data, error } = await c.svc.rpc("lh_agent_create_store", {
       p_group_id: token.group_id,
       p_name: name.value,
       p_kind: kind || "other",
@@ -465,7 +465,7 @@ export async function handleParity(c: ParityCtx): Promise<Response | null> {
     const store = await c.resolveStore(token.group_id, aisleMatch[1]);
     if (!store) return c.json(req, 404, { error: "not_found", message: "No store with that id." });
     if (method === "GET") {
-      const { data, error } = await c.admin.rpc("lh_agent_aisle_order", { p_group_id: token.group_id, p_store_id: store.id });
+      const { data, error } = await c.svc.rpc("lh_agent_aisle_order", { p_group_id: token.group_id, p_store_id: store.id });
       if (!error && data) return c.json(req, 200, data);
       const aisles = await c.loadAisleOrder(token.group_id, store.id);
       return c.json(req, 200, {
@@ -481,7 +481,7 @@ export async function handleParity(c: ParityCtx): Promise<Response | null> {
     const aisles = Array.isArray(body?.aisles) ? body.aisles : null;
     if (!aisles) return c.json(req, 400, { error: "bad_aisles", message: "aisles must be an array of names." });
     if (aisles.length > 40) return c.json(req, 400, { error: "limit", message: "aisles is limited to 40 names." });
-    const { data, error } = await c.admin.rpc("lh_agent_set_aisle_order", {
+    const { data, error } = await c.svc.rpc("lh_agent_set_aisle_order", {
       p_group_id: token.group_id,
       p_store_id: store.id,
       p_aisles: aisles.map((a: unknown) => String(a)),
@@ -760,7 +760,7 @@ export async function handleParity(c: ParityCtx): Promise<Response | null> {
     const body = await req.json().catch(() => ({}));
     const email = body?.email == null || body.email === "" ? null : String(body.email).trim().slice(0, 200);
     const display = body?.display_name == null ? null : String(body.display_name).trim().slice(0, 80);
-    const { data, error } = await c.admin.rpc("lh_agent_create_invite", {
+    const { data, error } = await c.svc.rpc("lh_agent_create_invite", {
       p_group_id: token.group_id,
       p_email: email,
       p_display_name: display,
@@ -777,7 +777,7 @@ export async function handleParity(c: ParityCtx): Promise<Response | null> {
     const fn = inviteAction[2].toLowerCase() === "cancel" ? "lh_agent_cancel_invite" : "lh_agent_resend_invite";
     const args: Record<string, unknown> = { p_group_id: token.group_id, p_invite_id: inviteAction[1] };
     if (fn === "lh_agent_resend_invite") args.p_by = token.label;
-    const { data, error } = await c.admin.rpc(fn, args);
+    const { data, error } = await c.svc.rpc(fn, args);
     if (error) return rpcFail(c, error);
     return c.json(req, 200, data);
   }
@@ -808,7 +808,7 @@ export async function handleParity(c: ParityCtx): Promise<Response | null> {
     if (!store) return c.json(req, 400, { error: "unknown_store", message: `No store named "${storeIn.value}".` });
     const notes = c.optionalText(body?.notes, "notes", 240);
     if ("error" in notes) return c.json(req, 400, { error: "bad_note", message: notes.error });
-    const created = await c.admin.rpc("lh_agent_create_trip", {
+    const created = await c.svc.rpc("lh_agent_create_trip", {
       p_group_id: token.group_id,
       p_store_id: store.id,
       p_store_name: store.name,
@@ -874,7 +874,7 @@ export async function handleParity(c: ParityCtx): Promise<Response | null> {
       const qty = c.optionalText(body?.quantity ?? body?.qty, "quantity", c.limits.qty);
       if ("error" in qty) return c.json(req, 400, { error: "bad_quantity", message: qty.error });
       const existing = await loadTripItems(c, trip.trip.id);
-      const { data, error } = await c.admin.rpc("lh_agent_add_trip_one_off", {
+      const { data, error } = await c.svc.rpc("lh_agent_add_trip_one_off", {
         p_group_id: token.group_id,
         p_trip_id: trip.trip.id,
         p_name: name.value,
@@ -916,7 +916,7 @@ export async function handleParity(c: ParityCtx): Promise<Response | null> {
       .maybeSingle();
     if (error) throw error;
     if (trip.trip.store_id) {
-      const learned = await c.admin.rpc("lh_agent_refresh_learned_aisles", { p_group_id: token.group_id, p_store_id: trip.trip.store_id });
+      const learned = await c.svc.rpc("lh_agent_refresh_learned_aisles", { p_group_id: token.group_id, p_store_id: trip.trip.store_id });
       if (learned.error) console.error("lh-agent-api refresh aisles", learned.error.message || learned.error);
     }
     return c.json(req, 200, { ok: true, bought: checked.length, left_on_list: items.length - checked.length, by: token.label, trip: data });
@@ -934,7 +934,7 @@ export async function handleParity(c: ParityCtx): Promise<Response | null> {
 
   if (method === "GET" && path === "/recents") {
     const limit = Math.min(80, Math.max(1, Number(url.searchParams.get("limit") || 40) || 40));
-    const { data, error } = await c.admin.rpc("lh_agent_recents", {
+    const { data, error } = await c.svc.rpc("lh_agent_recents", {
       p_group_id: token.group_id,
       p_list_id: token.list_id || null,
       p_limit: limit,
@@ -960,7 +960,7 @@ export async function handleParity(c: ParityCtx): Promise<Response | null> {
   }
 
   if (method === "GET" && path === "/repurchase") {
-    const { data, error } = await c.admin.rpc("lh_agent_repurchase", {
+    const { data, error } = await c.svc.rpc("lh_agent_repurchase", {
       p_group_id: token.group_id,
       p_list_id: token.list_id || null,
     });
@@ -979,7 +979,7 @@ export async function handleParity(c: ParityCtx): Promise<Response | null> {
     const name = c.optionalText(body?.name, "name", c.limits.name);
     if ("error" in name || !name.value) return c.json(req, 400, { error: "bad_name", message: ("error" in name ? name.error : "name is required.") });
     const kind = typeof body?.kind === "string" ? body.kind.trim().slice(0, 32) : "add";
-    const { data, error } = await c.admin.rpc("lh_agent_repurchase_signal", { p_group_id: token.group_id, p_name: name.value, p_kind: kind || "add" });
+    const { data, error } = await c.svc.rpc("lh_agent_repurchase_signal", { p_group_id: token.group_id, p_name: name.value, p_kind: kind || "add" });
     if (error) return rpcFail(c, error);
     return c.json(req, 200, { ...data, by: token.label });
   }
@@ -1006,7 +1006,7 @@ export async function handleParity(c: ParityCtx): Promise<Response | null> {
       if (!store) return c.json(req, 400, { error: "unknown_store", message: `No store named "${body.store}".` });
       storeId = store.id;
     }
-    const { data, error } = await c.admin.rpc("lh_agent_upsert_pref", {
+    const { data, error } = await c.svc.rpc("lh_agent_upsert_pref", {
       p_group_id: token.group_id,
       p_name: name.value,
       p_store_id: storeId,
@@ -1095,7 +1095,7 @@ async function addTripItems(c: ParityCtx, tripId: string, itemIds: string[]) {
     if (have.has(id)) continue;
     const got = await loadOwnedItem(c, id);
     if (got.code !== 200) return { error: { code: got.code, body: got.body } };
-    const { error } = await c.admin.rpc("lh_agent_add_trip_item", {
+    const { error } = await c.svc.rpc("lh_agent_add_trip_item", {
       p_group_id: c.token.group_id,
       p_trip_id: tripId,
       p_item_id: got.item.id,

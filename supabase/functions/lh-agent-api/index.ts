@@ -10,12 +10,12 @@ const RATE_LIMIT = 60;
 const RATE_WINDOW_MS = 60_000;
 const hits = new Map<string, number[]>();
 
-const admin = createClient(Deno.env.get("SUPABASE_URL")!, Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")!, {
+const svc = createClient(Deno.env.get("SUPABASE_URL")!, Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")!, {
   auth: { persistSession: false },
 });
 // PostgREST exposes `public` only on this project, so read list_hub tables through
 // the public lh_* views (lh_items, lh_lists, lh_stores, lh_agent_tokens).
-const hub = { from: (table: string) => admin.from(`lh_${table}`) };
+const hub = { from: (table: string) => svc.from(`lh_${table}`) };
 
 function corsHeaders(req: Request) {
   const origin = req.headers.get("origin") || "*";
@@ -1224,7 +1224,7 @@ async function removeItem(token: AgentToken, itemId: string) {
   // Same hard delete as the app remove button, done in lh_agent_remove_item so the
   // items_log_removal trigger records this token in list_hub.item_removals.
   // Wishlist items can be removed too. No purchase is recorded.
-  const { data, error } = await admin.rpc("lh_agent_remove_item", { p_item_id: itemId, p_token_id: token.id });
+  const { data, error } = await svc.rpc("lh_agent_remove_item", { p_item_id: itemId, p_token_id: token.id });
   if (error) throw error;
   if (!data || !data.ok) {
     if (data && data.error === "forbidden") {
@@ -1535,7 +1535,7 @@ Deno.serve(async (req) => {
       token: authed.token,
       json,
       hub,
-      admin,
+      svc,
       tokenCanWrite,
       loadGroupLists,
       groceryListId,
