@@ -163,6 +163,7 @@ export function extraDiscoveryEndpoints() {
     "POST /repurchase/{item}/never",
     "DELETE /repurchase/{item}/snooze",
     "DELETE /repurchase/{item}/never",
+    "GET /possible-duplicates",
     "GET /aliases",
     "POST /aliases",
     "DELETE /aliases/{from}",
@@ -1264,12 +1265,11 @@ export async function handleParity(c: ParityCtx): Promise<Response | null> {
       const snoozed = !!(row.snooze_until && Date.parse(String(row.snooze_until)) > Date.now());
       const neverAsk = !!row.never_ask;
       const stale = !!row.stale;
-      const dups = Array.isArray(row.possible_duplicates) ? row.possible_duplicates.map(String) : [];
       const aliases = Array.isArray(row.aliases) ? row.aliases.map(String) : [];
+      const { possible_duplicates: _dups, ...rest } = row;
       return {
-        ...row,
+        ...rest,
         stale,
-        possible_duplicates: dups,
         aliases,
         nudge: !!(row.due && !row.on_list && !neverAsk && !snoozed && !stale),
         never_ask: neverAsk,
@@ -1277,6 +1277,21 @@ export async function handleParity(c: ParityCtx): Promise<Response | null> {
       };
     });
     return c.json(req, 200, { items });
+  }
+
+  if (method === "GET" && path === "/possible-duplicates") {
+    const name = String(c.url.searchParams.get("name") || "").trim();
+    if (!name) {
+      return c.json(req, 400, { error: "bad_name", message: "name is required." });
+    }
+    const { data, error } = await c.svc.rpc("lh_agent_possible_duplicates", {
+      p_group_id: token.group_id,
+      p_name: name,
+      p_list_id: token.list_id || null,
+    });
+    if (error) return rpcFail(c, error);
+    const names = Array.isArray(data?.names) ? data.names.map(String) : [];
+    return c.json(req, 200, { name, names });
   }
 
   if (method === "GET" && path === "/aliases") {
@@ -1709,8 +1724,17 @@ export function mergeOpenApiPaths(paths: Record<string, unknown>) {
       get: {
         tags: ["items"],
         summary: "Repurchase suggestions",
-        description: "Includes due, on_list, nudge, never_ask, stale, aliases, and possible_duplicates. Nudge needs at least 3 purchases and is false when snoozed, never-ask, or stale (days since last buy > max(3x interval, 45)). possible_duplicates is informational and is filled only for due / running-low names (pg_trgm similarity on precomputed normalized names plus a generic-token stoplist); do not auto-merge. Ask the user, then POST /aliases. Last bought and usually-lasts use purchased_at. List-scoped tokens only see names on that list.",
+        description: "Includes due, on_list, nudge, never_ask, stale, and aliases. Does not include possible_duplicates. Nudge needs at least 3 purchases and is false when snoozed, never-ask, or stale (days since last buy > max(3x interval, 45)). For merge hints, GET /possible-duplicates?name=X (one name vs the group's names; pg_trgm similarity plus a generic-token stoplist); do not auto-merge. Ask the user, then POST /aliases. Last bought and usually-lasts use purchased_at. List-scoped tokens only see names on that list.",
         responses: { "200": { description: "Stats", content: { "application/json": { schema: { $ref: "#/components/schemas/RepurchaseResult" } } } }, "401": { $ref: "#/components/responses/Error" } },
+      },
+    },
+    "/possible-duplicates": {
+      get: {
+        tags: ["items"],
+        summary: "Possible duplicate names for one item",
+        description: "On-demand lookup. Query name= is required. Compares that one name against the group's purchase and item names (pg_trgm similarity on precomputed normalized names plus a generic-token stoplist). Informational only; never auto-merge. Ask the user, then POST /aliases. List-scoped tokens only see names on that list. There is no group-wide pair scan.",
+        parameters: [{ name: "name", in: "query", required: true, schema: { type: "string" }, description: "Item name to compare" }],
+        responses: { "200": { description: "Suggested names", content: { "application/json": { schema: { $ref: "#/components/schemas/PossibleDuplicatesResult" } } } }, "400": { $ref: "#/components/responses/Error" }, "401": { $ref: "#/components/responses/Error" } },
       },
     },
     "/repurchase/signal": {
@@ -1790,7 +1814,7 @@ export function mergeOpenApiPaths(paths: Record<string, unknown>) {
       post: {
         tags: ["items"],
         summary: "Import backdated purchase history",
-        description: "Write, group-wide tokens only (list-scoped 403). Up to 200 rows of { item, store, purchased_at, qty?, price?, order_ref?, item_id? }. qty may be '1.90 lb' or '2 ct' (stored as qty_num + qty_unit). price may be 0. A bare date YYYY-MM-DD is noon in America/Chicago. Auto-match is exact normalized key or an alias only; otherwise pass item_id. When a row maps to an item, the purchase copies that item's category/subsection. Unmatched rows still write history and include suggestions (do not auto-match; IDF-weighted, head-noun match, top 3; looser than possible_duplicates; e.g. PLUM ORG PCH-4-PK can suggest Pouches). Idempotent on (group, order_ref, receipt_key) only when order_ref is set, where receipt_key is the normalized receipt name (not item_id, not purchased_at). Re-sending that triple skips. Rows without order_ref are not idempotent; the response includes warnings. Duplicate lines of the same receipt name in one order are summed. Different receipt names that map to the same item_id in one order are stored as one purchase with summed qty/price only when qty units match; otherwise they stay separate rows. dry_run reports the same imported/merged/skipped counts without writing. Per-row errors go in rejected; valid rows still write unless dry_run. skip is capped at 50. Does not create item_prefs or set preferred_store_id.",
+        description: "Write, group-wide tokens only (list-scoped 403). Up to 200 rows of { item, store, purchased_at, qty?, price?, order_ref?, item_id? }. qty may be '1.90 lb' or '2 ct' (stored as qty_num + qty_unit). price may be 0. A bare date YYYY-MM-DD is noon in America/Chicago. Auto-match is exact normalized key or an alias only; otherwise pass item_id. When a row maps to an item, the purchase copies that item's category/subsection. Unmatched rows still write history and include suggestions (do not auto-match; head-noun match, IDF as a tiebreaker, top 3; e.g. PLUM ORG PCH-4-PK can suggest Pouches). IDF/token stats are computed once per import request. Idempotent on (group, order_ref, receipt_key) only when order_ref is set, where receipt_key is the normalized receipt name (not item_id, not purchased_at). Re-sending that triple skips. Rows without order_ref are not idempotent; the response includes warnings. Duplicate lines of the same receipt name in one order are summed. Different receipt names that map to the same item_id in one order are stored as one purchase with summed qty/price only when qty units match; otherwise they stay separate rows. dry_run reports the same imported/merged/skipped counts without writing. Per-row errors go in rejected; valid rows still write unless dry_run. skip is capped at 50. Does not create item_prefs or set preferred_store_id.",
         requestBody: jsonBody("ImportBody"),
         responses: { "200": { description: "Import result", content: { "application/json": { schema: { $ref: "#/components/schemas/ImportResult" } } } }, ...errs },
       },

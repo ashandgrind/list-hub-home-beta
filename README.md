@@ -47,7 +47,8 @@ Start with `GET /me`. Then:
 | `GET /store-list?store=Publix` | Walk order for a store |
 | `GET /trips` | Active trips (`?include=cancelled` to show cancelled) |
 | `GET /recents` | Recent check-offs (list and trip) |
-| `GET /repurchase` | Last bought / usually lasts (`purchased_at`). Nudge needs 3 purchases; stale cutoff is max(3× interval, 45 days). `possible_duplicates` is a hint |
+| `GET /repurchase` | Last bought / usually lasts (`purchased_at`). Nudge needs 3 purchases; stale cutoff is max(3× interval, 45 days) |
+| `GET /possible-duplicates?name=` | Merge hints for one name. Ask, then `POST /aliases` |
 | `POST /aliases` | Treat one name as another (`{ from, to }`). `GET` (list-scoped: names on that list) / `DELETE /aliases/{from}` (write is group-wide) |
 | `POST /repurchase/{item}/snooze` | Hide a nudge for one interval (min 7 days). Group-wide write. `DELETE` undoes |
 | `POST /repurchase/{item}/never` | Stop nudging that name. Group-wide write. `DELETE` undoes |

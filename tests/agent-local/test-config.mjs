@@ -77,8 +77,8 @@ else if (!/GET \/recents/.test(snip)) results.push(["app.js copy AI instructions
 else if (!/one-off snag/.test(snip) || !/POST \/trips\/\{id\}\/items/.test(snip)) results.push(["app.js copy AI instructions one-off", "FAIL", "missing one-off trip items"]);
 else if (!/POST \/purchases\/import/.test(snip) || !/GET \/trips/.test(snip) || !/GET \/stores\/\{id\}\/aisles/.test(snip)) {
   results.push(["app.js copy AI instructions import trips aisles", "FAIL", "missing import/trips/aisles"]);
-} else if (!/POST \/aliases/.test(snip) || !/possible_duplicates/.test(snip)) {
-  results.push(["app.js copy AI instructions aliases", "FAIL", "missing aliases or possible_duplicates"]);
+} else if (!/POST \/aliases/.test(snip) || !/GET \/possible-duplicates/.test(snip)) {
+  results.push(["app.js copy AI instructions aliases", "FAIL", "missing aliases or GET /possible-duplicates"]);
 } else results.push(["app.js copy AI instructions recents, one-off, 7 rules", "PASS", ""]);
 
 const readme = readFileSync(join(repo, "README.md"), "utf8");
@@ -97,8 +97,8 @@ if (!agentDocs.includes("/purchases/import") || !agentDocs.includes("Retry-After
 if (!agentDocs.includes("dry_run") || !agentDocs.includes("qty_num") || !/skip/.test(agentDocs) || !agentDocs.includes("/repurchase/{item}/snooze") || !agentDocs.includes("3 purchases")) {
   results.push(["docs/AGENT_API.md import match and nudges", "FAIL", "missing dry_run, qty_num, skip, snooze, or 3-purchase rule"]);
 } else results.push(["docs/AGENT_API.md import match and nudges", "PASS", ""]);
-if (!agentDocs.includes("POST /aliases") || !agentDocs.includes("possible_duplicates") || /similar_newer/.test(agentDocs) || !agentDocs.includes("List-scoped `GET /aliases`")) {
-  results.push(["docs/AGENT_API.md aliases", "FAIL", "missing aliases/possible_duplicates/list-scoped GET or still has similar_newer"]);
+if (!agentDocs.includes("POST /aliases") || !agentDocs.includes("GET /possible-duplicates") || /similar_newer/.test(agentDocs) || !agentDocs.includes("List-scoped `GET /aliases`")) {
+  results.push(["docs/AGENT_API.md aliases", "FAIL", "missing aliases/GET /possible-duplicates/list-scoped GET or still has similar_newer"]);
 } else results.push(["docs/AGENT_API.md aliases", "PASS", ""]);
 if (!handoff.includes("20261210140000_list_hub_agent_fixes.sql")) {
   results.push(["docs/HANDOFF.md agent-fixes migration", "FAIL", "missing 20261210140000_list_hub_agent_fixes.sql"]);
@@ -109,6 +109,10 @@ if (!handoff.includes("20261210150000_list_hub_agent_safety.sql")) {
 if (handoff.includes("20261210160000_list_hub_agent_safety_perf.sql") || agentDocs.includes("20261210160000_list_hub_agent_safety_perf.sql")) {
   results.push(["docs no overlay 160000", "FAIL", "150000 and 160000 must stay one file"]);
 } else results.push(["docs no overlay 160000", "PASS", ""]);
+const safetySql = readFileSync(join(repo, "supabase/migrations/20261210150000_list_hub_agent_safety.sql"), "utf8");
+if (/GRANT EXECUTE ON ALL FUNCTIONS IN SCHEMA extensions/i.test(safetySql)) {
+  results.push(["150000 no blanket extensions execute", "FAIL", "must not GRANT EXECUTE on all extensions functions"]);
+} else results.push(["150000 no blanket extensions execute", "PASS", ""]);
 if (!agentDocs.includes("1.9.0") || !agentDocs.includes("needs_confirm") || !agentDocs.includes("OpenAPI 2.0") || !agentDocs.includes("confirm=true")) {
   results.push(["docs/AGENT_API.md 1.9.0 safety", "FAIL", "missing 1.9.0, needs_confirm, household_id removal, or confirm=true"]);
 } else results.push(["docs/AGENT_API.md 1.9.0 safety", "PASS", ""]);

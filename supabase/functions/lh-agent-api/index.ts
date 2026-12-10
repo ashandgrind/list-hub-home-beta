@@ -6,7 +6,7 @@
 import { createClient } from "npm:@supabase/supabase-js@2.49.1";
 import { extraDiscoveryEndpoints, handleParity, mergeOpenApiPaths, parseItemExtras, uniqueEndpoints } from "./parity.ts";
 
-const RATE_LIMIT = 60;
+const RATE_LIMIT = Math.max(1, Number(Deno.env.get("LISTHUB_RATE_LIMIT") || 60) || 60);
 const RATE_WINDOW_MS = 60_000;
 const hits = new Map<string, number[]>();
 
@@ -1222,10 +1222,16 @@ function openApiSpec(req: Request) {
             snoozed: { type: "boolean" },
             stale: { type: "boolean", description: "Days since last buy is more than max(3x interval, 45)" },
             aliases: { type: "array", items: { type: "string" }, description: "Other names merged into this row via POST /aliases" },
-            possible_duplicates: {
+          },
+        },
+        PossibleDuplicatesResult: {
+          type: "object",
+          properties: {
+            name: { type: "string" },
+            names: {
               type: "array",
               items: { type: "string" },
-              description: "Informational suggestions only. Whole-name similarity plus a generic-token stoplist (kids, paper, organic, whole, ...). A strict superset with a distinguishing head noun or brand is not suggested (Kids Motrin vs Kids Tylenol, butter vs Peanut butter). Never auto-merge; ask the user, then POST /aliases.",
+              description: "Informational suggestions only. Whole-name similarity plus a generic-token stoplist. Never auto-merge; ask the user, then POST /aliases.",
             },
           },
         },
@@ -1748,7 +1754,7 @@ function helperTips() {
     "Read before you write. Before adding, call GET /list?format=json&status=open. Skip what is already on it.",
     "Never say you added, marked, removed, or invited until that write came back ok.",
     "For a store run, use GET /store-list?store=... so items are in aisle order, then POST /trips with store and those item ids.",
-    "Use GET /recents for recently checked items (time, trip, store). Use GET /repurchase for restocks (it includes last purchase dates). Say last bought <Mon D> at <store>. possible_duplicates is a hint only: ask the user, then POST /aliases {from, to}. POST /repurchase/{item}/snooze or /never to dismiss a nudge on their behalf when they say so.",
+    "Use GET /recents for recently checked items (time, trip, store). Use GET /repurchase for restocks (it includes last purchase dates). Say last bought <Mon D> at <store>. Before suggesting a merge, GET /possible-duplicates?name=X (one name vs the group's names). Ask the user, then POST /aliases {from, to}. POST /repurchase/{item}/snooze or /never to dismiss a nudge on their behalf when they say so.",
     "Confirm before removing or clearing more than one item, and before store deletes or other destructive actions. Store delete needs ?confirm=true after you show the preview. You cannot delete a list. Never use clear-done to empty a list.",
     "Rate limit is 60 requests per minute per IP and per token. A 429 includes a Retry-After header (seconds).",
     "POST /purchases/import writes backdated purchase history without checking items off the list. Receipt qty like 1.90 lb or 2 ct is stored as a number plus unit. Same group + order_ref + receipt_key (normalized receipt name) skips on re-send; purchased_at and matched item_id are not in that key. Different receipt names that map to one item_id in one order become one summed purchase only when qty units match. dry_run reports the same imported/merged counts without writing. Rows without order_ref are not idempotent (see warnings). skip drops membership/fuel/prescription lines. Unmatched rows still count as history. Import does not create prefs.",
@@ -1932,6 +1938,7 @@ Deno.serve(async (req) => {
           "GET /history",
           "GET /recents",
           "GET /repurchase",
+          "GET /possible-duplicates",
           "POST /repurchase/{item}/snooze",
           "POST /repurchase/{item}/never",
           "GET /aliases",

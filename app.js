@@ -2058,10 +2058,10 @@ function lhAuthRedirect() {
         return out.slice(0, 12)
     }
 
-    function sameAsChoices(fromName) {
-        var fromKey = p(fromName), fromRow = rpFor(fromName);
+    function sameAsChoices(fromName, hinted) {
+        var fromKey = p(fromName);
         var dups = {};
-        ((fromRow && fromRow.possible_duplicates) || []).forEach(function(n) { dups[p(n)] = 1 });
+        (hinted || []).forEach(function(n) { dups[p(n)] = 1 });
         var seen = {}, names = [];
         function add(name, hint) {
             var k = p(name);
@@ -2069,6 +2069,7 @@ function lhAuthRedirect() {
             seen[k] = 1;
             names.push({ name: name, hint: !!hint || !!dups[k] });
         }
+        (hinted || []).forEach(function(n) { add(n, true) });
         Object.keys(rpMap || {}).forEach(function(k) {
             var x = rpMap[k];
             if (x && x.name) add(x.name, !!dups[p(x.name)] || !!dups[p(x.name_key)]);
@@ -2078,9 +2079,16 @@ function lhAuthRedirect() {
         return names
     }
 
-    function openSameAs(fromName) {
+    async function openSameAs(fromName) {
         if (!fromName) return;
-        var names = sameAsChoices(fromName);
+        var hinted = [];
+        try {
+            var r = await _().rpc("lh_possible_duplicates", { p_name: fromName });
+            var raw = r && r.data;
+            if (Array.isArray(raw)) hinted = raw;
+            else if (raw && Array.isArray(raw.names)) hinted = raw.names;
+        } catch (e) {}
+        var names = sameAsChoices(fromName, hinted);
         var suggested = names.filter(function(x) { return x.hint });
         var rest = names.filter(function(x) { return !x.hint });
         function row(x) {
@@ -2808,7 +2816,7 @@ function lhAuthRedirect() {
                 "- \"plan my Costco run\": GET /store-list?store=Costco, show it in order, then POST /trips with store and the item ids from that list. Offer restocks you can see are due there. To snag something not on the main list, POST /trips/{id}/items with { \"name\": \"batteries\" }.",
                 "- \"what did we just check off\": GET /recents. Each row has time, trip, and store. Use that for store order history matching.",
                 "- \"import last week's Publix order\": POST /purchases/import with rows of item, store, purchased_at. qty may be \"1.90 lb\" or \"2 ct\". Same group + order_ref + normalized receipt name (receipt_key) skips on re-send; purchased_at and the matched item_id are not part of that key. Different receipt names that map to one item become one summed purchase only when qty units match. dry_run reports the same imported/merged counts without writing. skip drops membership/fuel/prescription lines. Unmatched receipt names still write history. Rows without order_ref are not idempotent; the response warnings say so. That does not check items off the list.",
-                "- \"what are we low on\": GET /repurchase (it includes last purchase dates, due, and on_list). Say \"last bought <Mon D> at <store>\" and offer to add what is due (nudge is true). possible_duplicates is a hint only; do not merge on your own. Ask the user if two names are the same, then POST /aliases { \"from\", \"to\" }. To dismiss one, POST /repurchase/{item}/snooze (one usual interval, min 7 days) or /never when they say so. Those writes need a group-wide token. DELETE those paths to undo.",
+                "- \"what are we low on\": GET /repurchase (it includes last purchase dates, due, and on_list). Say \"last bought <Mon D> at <store>\" and offer to add what is due (nudge is true). Before suggesting a merge, GET /possible-duplicates?name=X. Do not merge on your own. Ask the user if two names are the same, then POST /aliases { \"from\", \"to\" }. To dismiss one, POST /repurchase/{item}/snooze (one usual interval, min 7 days) or /never when they say so. Those writes need a group-wide token. DELETE those paths to undo.",
                 "- \"when did we last buy bananas at Costco\": GET /history, match the item and the store, and answer with that date and store.",
                 "- \"mark the milk bought\": GET /list, find the id of the item whose name matches (check the name before you use the id), POST /items/{id}/status with {\"status\":\"bought\"}.",
                 "- \"invite Ellen, ellen@example.com\": POST /invites with email and display_name. Show the lhi_ token once, in full, and tell them to share it with Ellen yourself. You did not email her.",
@@ -2855,7 +2863,8 @@ function lhAuthRedirect() {
                 "PUT /kroger-aisles   { \"location_id\": \"<Kroger locationId or null>\" }",
                 "GET /history?limit=50   optional before= cursor, limit up to 200",
                 "GET /recents",
-                "GET /repurchase   nudge is false when snoozed or never-ask. possible_duplicates is a hint; ask the user, then POST /aliases",
+                "GET /repurchase   nudge is false when snoozed or never-ask",
+                "GET /possible-duplicates?name=X   before suggesting a merge; ask the user, then POST /aliases",
                 "GET /aliases   list-scoped tokens only see aliases for names on that list",
                 "POST /aliases   { \"from\": \"shredded lettuce\", \"to\": \"Salad\" }  write, group-wide. Ask when unsure",
                 "DELETE /aliases/{from}   write, group-wide",

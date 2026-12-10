@@ -148,7 +148,7 @@ async function run(tag, viewport, touch, newLabel) {
       ["rule: confirm before removing or clearing more than one item", /Confirm before removing or clearing more than one item/.test(text)],
       ["rule: store deletes need confirmation", /store deletes/i.test(text) && /confirm=true/.test(text)],
       ["documents DELETE /stores/{id} and DELETE /trips/{id}", /DELETE \/stores\/\{id\}/.test(text) && /DELETE \/trips\/\{id\}/.test(text)],
-      ["documents aliases and snooze", /POST \/aliases/.test(text) && /\/repurchase\/\{item\}\/snooze/.test(text) && /\/purchases\/import/.test(text)],
+      ["documents aliases and snooze", /POST \/aliases/.test(text) && /GET \/possible-duplicates/.test(text) && /\/repurchase\/\{item\}\/snooze/.test(text) && /\/purchases\/import/.test(text)],
       ["documents GET /items/{id}, PUT /prefs, areas, finds, invite cancel", /GET \/items\/\{id\}/.test(text) && /PUT \/prefs/.test(text) && /GET \/areas/.test(text) && /find-request/.test(text) && /invites\/\{id\}\/cancel/.test(text)],
       ["rule 5 does not claim agents can delete lists", !/Store deletes, list deletes/.test(text) && /cannot delete or rename lists/.test(text)],
       ["documents duplicate_store", /duplicate_store/.test(text)],

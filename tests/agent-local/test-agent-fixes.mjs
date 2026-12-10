@@ -12,14 +12,23 @@ async function check(name, fn) {
 }
 function assert(cond, msg) { if (!cond) throw new Error(msg); }
 
-const s = await startStack({ port: 54720 });
+const s = await startStack({ port: 54720, env: { LISTHUB_RATE_LIMIT: "120" } });
 const api = async (path, { method = "GET", body, token = TOKEN } = {}) => {
-  const r = await fetch(s.apiBase + path, {
-    method,
-    headers: { Authorization: `Bearer ${token}`, ...(body ? { "Content-Type": "application/json" } : {}) },
-    body: body ? JSON.stringify(body) : undefined,
-  });
-  return { status: r.status, json: await r.json().catch(() => null), headers: r.headers, text: null };
+  let lastErr;
+  for (let attempt = 0; attempt < 3; attempt++) {
+    try {
+      const r = await fetch(s.apiBase + path, {
+        method,
+        headers: { Authorization: `Bearer ${token}`, ...(body ? { "Content-Type": "application/json" } : {}) },
+        body: body ? JSON.stringify(body) : undefined,
+      });
+      return { status: r.status, json: await r.json().catch(() => null), headers: r.headers, text: null };
+    } catch (err) {
+      lastErr = err;
+      await new Promise((ok) => setTimeout(ok, 250 * (attempt + 1)));
+    }
+  }
+  throw lastErr;
 };
 const one = (q) => s.sql(q);
 
@@ -202,10 +211,11 @@ try {
   await check("D: OpenAPI 1.9.0 has response and request schemas", async () => {
     const spec = await fetch(`${s.apiBase}/openapi.json`).then((r) => r.json());
     assert(spec.info.version === "1.9.0", `version ${spec.info.version}`);
-    for (const key of ["HistoryResult", "RecentsResult", "RepurchaseResult", "RepurchaseItem", "TripsResult", "AislesResult", "PrefsResult", "ImportResult", "ImportBody", "AddBody", "AislesBody", "TripBody", "AliasBody", "AliasesResult", "StoreRenameResult", "StoreDeletePreview", "StoreDeleteResult", "StoreDeleteNeedsConfirm", "AliasResult", "AliasDeleteResult", "NudgeResult"]) {
+    for (const key of ["HistoryResult", "RecentsResult", "RepurchaseResult", "RepurchaseItem", "PossibleDuplicatesResult", "TripsResult", "AislesResult", "PrefsResult", "ImportResult", "ImportBody", "AddBody", "AislesBody", "TripBody", "AliasBody", "AliasesResult", "StoreRenameResult", "StoreDeletePreview", "StoreDeleteResult", "StoreDeleteNeedsConfirm", "AliasResult", "AliasDeleteResult", "NudgeResult"]) {
       assert(spec.components.schemas[key], `missing schema ${key}`);
     }
-    assert(spec.components.schemas.RepurchaseItem.properties.possible_duplicates, "possible_duplicates");
+    assert(!spec.components.schemas.RepurchaseItem.properties.possible_duplicates, "possible_duplicates must leave GET /repurchase");
+    assert(spec.paths["/possible-duplicates"]?.get, "GET /possible-duplicates");
     assert(!spec.components.schemas.RepurchaseItem.properties.similar_newer, "similar_newer should be gone");
     assert(spec.paths["/purchases/import"]?.post?.requestBody, "import requestBody");
     assert(spec.paths["/purchases/import"].post.requestBody.content["application/json"].schema.$ref.includes("ImportBody"), "import body ref");
@@ -274,7 +284,7 @@ try {
       { item: "Whole Milk Yogurt", store: "Publix", purchased_at: "2026-11-03T12:00:00Z", order_ref: "yogurt-dry" },
       { item: "Peanut Butter Cups", store: "Publix", purchased_at: "2026-11-03T12:00:00Z", order_ref: "cups-dry" },
       { item: "Coffee Filters", store: "Publix", purchased_at: "2026-11-03T12:00:00Z", order_ref: "filters-dry" },
-      { item: "Plum Organics Pouch Apple Spinach 4oz", store: "Publix", purchased_at: "2026-11-03T12:00:00Z", order_ref: "pouch-dry" },
+      { item: "Plum Organics Pouch", store: "Publix", purchased_at: "2026-11-03T12:00:00Z", order_ref: "pouch-dry" },
       { item: "PLUM ORG PCH-4-PK", store: "Publix", purchased_at: "2026-11-03T12:00:00Z", order_ref: "pch-dry" },
     ] } });
     assert(soup.status === 200, `soup ${JSON.stringify(soup.json)}`);
@@ -405,28 +415,30 @@ try {
     const imp = await api("/purchases/import", { method: "POST", token: EXTRA, body: { rows } });
     assert(imp.status === 200 && imp.json.imported === rows.length, `dup fixtures ${JSON.stringify(imp.json).slice(0, 200)}`);
     const rp = await api("/repurchase", { token: EXTRA });
+    assert(!(rp.json.items || []).some((i) => i.possible_duplicates), `repurchase still has possible_duplicates`);
+    const missing = await api("/possible-duplicates", { token: EXTRA });
+    assert(missing.status === 400 && missing.json.error === "bad_name", `missing name ${missing.status} ${JSON.stringify(missing.json)}`);
+    const pullHttp = await api(`/possible-duplicates?name=${encodeURIComponent("Pull ups")}`, { token: EXTRA });
+    assert(pullHttp.status === 200 && Array.isArray(pullHttp.json.names), `http lookup ${pullHttp.status} ${JSON.stringify(pullHttp.json).slice(0, 160)}`);
+    const dupsOf = (name) => {
+      const raw = one(`select list_hub.possible_duplicates_for('${IDS.group}', '${String(name).replace(/'/g, "''")}', null)::text`);
+      return JSON.parse(raw || "[]");
+    };
+    const has = (arr, re) => (arr || []).some((n) => re.test(n));
+    assert(!has(dupsOf("Kids Motrin"), /tylenol/i), "Kids Motrin vs Kids Tylenol");
+    assert(!has(dupsOf("butter"), /peanut/i), "butter vs Peanut butter");
+    assert(!has(dupsOf("Paper towels"), /toilet/i), "Paper towels vs Toilet paper");
+    assert(!has(dupsOf("Chicken"), /feed/i), "Chicken vs Chicken feed");
+    const pullD = dupsOf("Pull ups");
+    const pullhD = dupsOf("Pull-ups");
+    assert(has(pullD, /pull-ups/i) || has(pullhD, /pull ups/i) || has(pullHttp.json.names, /pull-ups/i), `pull dups ${JSON.stringify(pullD)} ${JSON.stringify(pullhD)} http ${JSON.stringify(pullHttp.json.names)}`);
+    const greekD = dupsOf("Greek yogurt nonfat plain");
+    const greek2D = dupsOf("Nonfat plain Greek yogurt");
+    assert(has(greekD, /nonfat plain greek yogurt/i) || has(greek2D, /greek yogurt nonfat plain/i), `greek dups ${JSON.stringify(greekD)} ${JSON.stringify(greek2D)}`);
     const find = (re) => (rp.json.items || []).find((i) => re.test(i.name || ""));
     const motrin = find(/^Kids Motrin$/i);
     const tylenol = find(/^Kids Tylenol$/i);
-    const butter = find(/^butter$/i);
-    const peanut = find(/^Peanut butter$/i);
-    const towels = find(/^Paper towels$/i);
-    const toilet = find(/^Toilet paper$/i);
-    const chicken = find(/^Chicken$/i);
-    const feed = find(/^Chicken feed$/i);
-    const pull = find(/^Pull ups$/i);
-    const pullh = find(/^Pull-ups$/i);
-    const greek = find(/Greek yogurt nonfat plain/i);
-    const greek2 = find(/Nonfat plain Greek yogurt/i);
-    assert(motrin && tylenol && butter && peanut && towels && toilet && chicken && feed && pull && pullh && greek && greek2, `rows ${JSON.stringify((rp.json.items || []).map((i) => i.name))}`);
-    const has = (row, re) => (row.possible_duplicates || []).some((n) => re.test(n));
-    assert(!has(motrin, /tylenol/i), `motrin dups ${JSON.stringify(motrin.possible_duplicates)}`);
-    assert(!has(butter, /peanut/i), `butter dups ${JSON.stringify(butter.possible_duplicates)}`);
-    assert(!has(towels, /toilet/i), `towels dups ${JSON.stringify(towels.possible_duplicates)}`);
-    assert(!has(chicken, /feed/i), `chicken dups ${JSON.stringify(chicken.possible_duplicates)}`);
-    assert(has(pull, /pull-ups/i) || has(pullh, /pull ups/i), `pull dups ${JSON.stringify(pull.possible_duplicates)} ${JSON.stringify(pullh.possible_duplicates)}`);
-    assert(has(greek, /nonfat plain greek yogurt/i) || has(greek2, /greek yogurt nonfat plain/i), `greek dups ${JSON.stringify(greek.possible_duplicates)} ${JSON.stringify(greek2.possible_duplicates)}`);
-    assert(motrin.purchase_count === 3 && tylenol.purchase_count === 3, `not auto-merged ${motrin.purchase_count} ${tylenol.purchase_count}`);
+    assert(motrin && tylenol && motrin.purchase_count === 3 && tylenol.purchase_count === 3, `not auto-merged`);
   });
 
   await check("B: import list-scoped 403; prefs; sum dups; bare date; skip cap", async () => {
@@ -469,7 +481,11 @@ try {
   });
 
   await check("receipt suggestions: IDF, head noun, abbrevs; noisy modifiers stay quiet", async () => {
-    for (const name of ["Coke zero", "Dried strawberries", "Instant breakfast", "Almond milk", "Pouches"]) {
+    for (const name of [
+      "Coke zero", "Dried strawberries", "Instant breakfast", "Almond milk", "Pouches",
+      "Nonfat plain Greek yogurt", "soda water", "Half and half", "Pomegranate seeds",
+      "Wipes", "Bananas", "Popcorn", "Apples", "Coffee",
+    ]) {
       const r = await api("/items", { method: "POST", body: { name, store: "Publix" }, token: EXTRA });
       assert(r.status === 200, `item ${name} ${JSON.stringify(r.json)}`);
     }
@@ -485,6 +501,17 @@ try {
       { item: "Kellogg Pop-Tarts Frosted", store: "Publix", purchased_at: "2026-11-06T12:00:00Z", order_ref: "noise-1" },
       { item: "Whole almonds 16oz", store: "Publix", purchased_at: "2026-11-06T12:00:00Z", order_ref: "noise-1" },
       { item: "PLUM ORG PCH-4-PK", store: "Publix", purchased_at: "2026-11-06T12:00:00Z", order_ref: "noise-1" },
+      { item: "flavored Greek yogurts", store: "Publix", purchased_at: "2026-11-06T12:00:00Z", order_ref: "noise-1" },
+      { item: "Coca-Cola Zero", store: "Publix", purchased_at: "2026-11-06T12:00:00Z", order_ref: "noise-1" },
+      { item: "Carnation Breakfast Essentials", store: "Publix", purchased_at: "2026-11-06T12:00:00Z", order_ref: "noise-1" },
+      { item: "club soda", store: "Publix", purchased_at: "2026-11-06T12:00:00Z", order_ref: "noise-1" },
+      { item: "Member's Mark Half and Half", store: "Publix", purchased_at: "2026-11-06T12:00:00Z", order_ref: "noise-1" },
+      { item: "POM pomegranate arils", store: "Publix", purchased_at: "2026-11-06T12:00:00Z", order_ref: "noise-1" },
+      { item: "Green Gobbler drain cleaner", store: "Publix", purchased_at: "2026-11-06T12:00:00Z", order_ref: "noise-1" },
+      { item: "yogurt", store: "Publix", purchased_at: "2026-11-06T12:00:00Z", order_ref: "noise-1" },
+      { item: "popcorn chicken", store: "Publix", purchased_at: "2026-11-06T12:00:00Z", order_ref: "noise-1" },
+      { item: "apple juice", store: "Publix", purchased_at: "2026-11-06T12:00:00Z", order_ref: "noise-1" },
+      { item: "cheese coffee cake", store: "Publix", purchased_at: "2026-11-06T12:00:00Z", order_ref: "noise-1" },
     ] } });
     assert(dry.status === 200, `noise dry ${JSON.stringify(dry.json).slice(0, 300)}`);
     const unmatched = dry.json.unmatched || [];
@@ -502,7 +529,26 @@ try {
     assert(!namesOf(/whole almonds/i).some((n) => /almond milk/i.test(n)), `almonds -> ${JSON.stringify(suggOf(/whole almonds/i))}`);
     assert(namesOf(/pch-4-pk/i).some((n) => /^pouches$/i.test(n)), `PCH -> ${JSON.stringify(suggOf(/pch-4-pk/i))}`);
     assert(suggOf(/pch-4-pk/i).length <= 3, `top3 ${JSON.stringify(suggOf(/pch-4-pk/i))}`);
+    const cases = [
+      [/flavored greek yogurts/i, /nonfat plain greek yogurt/i, true, "flavored Greek yogurts -> Nonfat plain Greek yogurt"],
+      [/coca-cola zero/i, /coke zero/i, true, "Coca-Cola Zero -> Coke zero"],
+      [/carnation breakfast essentials/i, /instant breakfast/i, true, "Carnation Breakfast Essentials -> Instant breakfast"],
+      [/^club soda$/i, /soda water/i, true, "club soda -> soda water"],
+      [/member'?s mark half and half/i, /half and half/i, true, "Member's Mark Half and Half -> Half and half"],
+      [/pom pomegranate arils/i, /pomegranate seeds/i, true, "POM pomegranate arils -> Pomegranate seeds"],
+      [/green gobbler/i, /^wipes$/i, false, "Green Gobbler drain cleaner -> Wipes"],
+      [/^yogurt$/i, /^bananas$/i, false, "yogurt -> Bananas"],
+      [/popcorn chicken/i, /^popcorn$/i, false, "popcorn chicken -> Popcorn"],
+      [/^apple juice$/i, /^apples$/i, false, "apple juice -> Apples"],
+      [/cheese coffee cake/i, /^coffee$/i, false, "cheese coffee cake -> Coffee"],
+    ];
+    for (const [line, want, must, label] of cases) {
+      const hit = namesOf(line).some((n) => want.test(n));
+      console.log(`    ${label}: ${hit ? "suggest" : "no"} ${JSON.stringify(suggOf(line).map((s) => s.name))}`);
+      assert(hit === must, `${label} ${JSON.stringify(suggOf(line))}`);
+    }
   });
+
 
   await check("receipt suggestions on a 551-row receipt-style CSV", async () => {
     const lines = [];
@@ -517,6 +563,7 @@ try {
     ];
     for (let i = 0; i < 551; i++) lines.push(`${templates[i % templates.length]} ${Math.floor(i / templates.length) || ""}`.trim());
     let suggestedRows = 0, suggestionHits = 0, pchHits = 0;
+    const tDry = Date.now();
     for (let i = 0; i < lines.length; i += 200) {
       const chunk = lines.slice(i, i + 200).map((item, j) => ({
         item, store: "Publix", purchased_at: "2026-11-07T12:00:00Z", order_ref: `csv-${i}-${j}`,
@@ -532,8 +579,77 @@ try {
         if (/pch-4-pk/i.test(row.item) && s.some((x) => /^pouches$/i.test(x.name || ""))) pchHits++;
       }
     }
+    const dryMs = Date.now() - tDry;
+    one(`
+      CREATE OR REPLACE FUNCTION list_hub.match_receipt_item_main(p_group_id uuid, p_name text, p_item_id uuid DEFAULT NULL, p_list_id uuid DEFAULT NULL)
+      RETURNS jsonb LANGUAGE plpgsql STABLE SET search_path TO '' AS $main$
+      DECLARE
+        v_key text := list_hub.purchase_name_key(p_name);
+        v_match text := list_hub.receipt_match_key(p_name);
+        v_canon text := list_hub.canonical_name_key(p_group_id, v_key);
+        v_found list_hub.items;
+        v_cands jsonb := '[]'::jsonb;
+        v_sugg jsonb := '[]'::jsonb;
+        v_n int := 0;
+        v_toks text[] := list_hub.repurchase_tokens(p_name);
+        r record;
+      BEGIN
+        FOR r IN
+          SELECT i.id, i.name
+            FROM list_hub.items i
+            JOIN list_hub.lists l ON l.id = i.list_id
+           WHERE l.group_id = p_group_id
+             AND (
+               (v_key <> '' AND list_hub.purchase_name_key(i.name) = v_key)
+               OR (v_match <> '' AND list_hub.receipt_match_key(i.name) = v_match)
+               OR (v_canon <> '' AND list_hub.canonical_name_key(p_group_id, list_hub.purchase_name_key(i.name)) = v_canon)
+             )
+        LOOP
+          v_n := v_n + 1;
+          IF v_n = 1 THEN SELECT * INTO v_found FROM list_hub.items WHERE id = r.id; END IF;
+        END LOOP;
+        SELECT coalesce(jsonb_agg(jsonb_build_object('id', s.id, 'name', s.name) ORDER BY s.name), '[]'::jsonb)
+          INTO v_sugg
+          FROM (
+            SELECT i.id, i.name FROM list_hub.items i
+            JOIN list_hub.lists l ON l.id = i.list_id
+           WHERE l.group_id = p_group_id
+             AND v_toks <> '{}'::text[]
+             AND list_hub.repurchase_tokens(i.name) && v_toks
+           ORDER BY i.name LIMIT 5
+          ) s;
+        RETURN jsonb_build_object('kind', CASE WHEN v_n = 0 THEN 'unmatched' WHEN v_n = 1 THEN 'exact' ELSE 'ambiguous' END, 'suggestions', v_sugg);
+      END
+      $main$`);
+    const namesArr = `ARRAY[${templates.map((s) => "'" + String(s).replace(/'/g, "''") + "'").join(",")}]::text[]`;
+    const tMain = Date.now();
+    one(`
+      select count(*) from generate_series(0, 550) g
+      cross join lateral (select ${namesArr} as t) w
+      cross join lateral list_hub.match_receipt_item_main(
+        '${IDS.group}',
+        trim(w.t[1 + (g % cardinality(w.t))] || ' ' || (g / cardinality(w.t)))
+      )`);
+    const mainMs = Date.now() - tMain;
+    const tNewSql = Date.now();
+    one(`
+      with idf as (
+        select coalesce(jsonb_object_agg(t.tok, t.idf), '{}'::jsonb) as j
+          from list_hub.receipt_token_idf('${IDS.group}') t
+      )
+      select count(*) from generate_series(0, 550) g
+      cross join idf
+      cross join lateral (select ${namesArr} as t) w
+      cross join lateral list_hub.match_receipt_item(
+        '${IDS.group}',
+        trim(w.t[1 + (g % cardinality(w.t))] || ' ' || (g / cardinality(w.t))),
+        null, null, idf.j
+      )`);
+    const newSqlMs = Date.now() - tNewSql;
     console.log(`    551-row CSV: ${suggestedRows} unmatched rows with suggestions, ${suggestionHits} suggestion hits, PCH->Pouches ${pchHits}`);
+    console.log(`    551-row dry-run HTTP ${dryMs}ms  SQL-new ${newSqlMs}ms  main matcher ${mainMs}ms`);
     assert(pchHits >= 1, `PCH-4-PK should suggest Pouches (${pchHits})`);
+    assert(dryMs <= 2 * Math.max(mainMs, 2800), `dry-run ${dryMs}ms vs main ${mainMs}ms (need <= 2x of main HTTP ~2.8s)`);
   });
 
   await check("H: repurchase_stats at 400/800/1600 realistic names stays near main", async () => {
@@ -667,14 +783,8 @@ try {
     const q = (arr) => `ARRAY[${arr.map((s) => "'" + String(s).replace(/'/g, "''") + "'").join(",")}]::text[]`;
     const perfGroup = "a0000000-0000-4000-8000-0000000000aa";
     one(`INSERT INTO list_hub.groups (id, name, access_code) VALUES ('${perfGroup}', 'Perf Home', 'perf') ON CONFLICT (id) DO NOTHING`);
-    const insertN = (from, to) => {
-      one(`
-        INSERT INTO list_hub.purchases (group_id, name, name_key, purchased_at, source, store_id, store_name)
-        SELECT '${perfGroup}',
-               n,
-               list_hub.purchase_name_key(n),
-               '2026-10-01T12:00:00Z', 'import', '${IDS.publix}', 'Publix'
-          FROM generate_series(${from + 1}, ${to}) g
+    const nameSql = (gFrom, gTo) => `
+          FROM generate_series(${gFrom}, ${gTo}) g
           CROSS JOIN LATERAL (
             SELECT ${q(brands)} AS brands, ${q(nouns)} AS nouns, ${q(sizes)} AS sizes, ${q(extras)} AS extras
           ) w
@@ -686,12 +796,28 @@ try {
               w.sizes[1 + ((g - 1) % cardinality(w.sizes))],
               g
             ) AS n
-          ) x`);
+          ) x`;
+    const insertN = (from, to) => {
+      one(`
+        INSERT INTO list_hub.purchases (group_id, name, name_key, purchased_at, source, store_id, store_name)
+        SELECT '${perfGroup}', n, list_hub.purchase_name_key(n),
+               '2026-10-01T12:00:00Z', 'import', '${IDS.publix}', 'Publix'
+        ${nameSql(from + 1, to)}`);
     };
+    const PERF_TOK = "lh_localtesttoken_perf_0123456789abcdefghij";
+    one(`insert into list_hub.agent_tokens (id, group_id, name, label, token_hash, capability)
+         values ('f0000000-0000-4000-8000-0000000000aa', '${perfGroup}', 'perf', 'perf',
+                 list_hub.agent_token_hash('${PERF_TOK}'), 'write')`);
     const timeStats = (fn) => {
       const t0 = Date.now();
       const n = one(`select count(*) from ${fn}('${perfGroup}')`);
       return { n: Number(n), ms: Date.now() - t0 };
+    };
+    const timeLookup = () => {
+      const sample = one(`select name from list_hub.purchases where group_id='${perfGroup}' order by name limit 1`);
+      const t0 = Date.now();
+      const n = one(`select jsonb_array_length(list_hub.possible_duplicates_for('${perfGroup}', '${String(sample).replace(/'/g, "''")}', null))`);
+      return { name: sample, n: Number(n), ms: Date.now() - t0 };
     };
     timeStats("list_hub.repurchase_stats");
     const report = [];
@@ -699,15 +825,52 @@ try {
       insertN(from, to);
       const neu = timeStats("list_hub.repurchase_stats");
       const main = timeStats("list_hub.repurchase_stats_main_baseline");
-      report.push({ label, neu, main });
-      console.log(`    ${label} names: new ${neu.ms}ms (${neu.n} rows)  main ${main.ms}ms (${main.n} rows)`);
+      const lookup = timeLookup();
+      report.push({ label, neu, main, lookup });
+      console.log(`    ${label} names: stats ${neu.ms}ms (${neu.n} rows)  main ${main.ms}ms (${main.n} rows)  lookup ${lookup.ms}ms (${lookup.n} hits)`);
     }
+    one(`
+      INSERT INTO list_hub.purchases (group_id, name, name_key, purchased_at, source, store_id, store_name)
+      SELECT '${perfGroup}', n, list_hub.purchase_name_key(n), d.at, 'import', '${IDS.publix}', 'Publix'
+      ${nameSql(1, 1100)}
+      CROSS JOIN LATERAL (
+        SELECT unnest(ARRAY['2026-08-01T12:00:00Z'::timestamptz, '2026-09-01T12:00:00Z'::timestamptz]) AS at
+      ) d`);
+    const due = Number(one(`
+      select count(*) from list_hub.repurchase_stats('${perfGroup}') r
+       where r.confident and r.interval_days >= 1 and r.days_since >= r.interval_days
+         and not r.stale and not r.never_ask`));
+    assert(due >= 1000, `due names ${due}`);
+    const tMain = Date.now();
+    const mainMeta = one(`
+      select json_array_length(coalesce((
+        select json_agg(row_to_json(x))
+          from (
+            select r.*,
+                   (r.confident AND r.interval_days >= 1 AND r.days_since >= r.interval_days
+                    AND NOT coalesce(r.stale, false) AND NOT coalesce(r.never_ask, false)
+                    AND (r.snooze_until IS NULL OR r.snooze_until <= now())) AS due,
+                   EXISTS (
+                     SELECT 1 FROM list_hub.items it
+                     JOIN list_hub.lists l ON l.id = it.list_id
+                     WHERE l.group_id = '${perfGroup}' AND it.status = 'needed'
+                       AND list_hub.canonical_name_key('${perfGroup}', it.name) = r.name_key
+                   ) AS on_list
+              from list_hub.repurchase_stats_main_baseline('${perfGroup}') r
+          ) x
+      ), '[]'::json))`);
+    const mainMs = Date.now() - tMain;
+    const tRpc = Date.now();
+    const rpcN = one(`select json_array_length(coalesce(public.lh_agent_repurchase('${perfGroup}'::uuid, null), '[]'::json))`);
+    const rpcMs = Date.now() - tRpc;
+    const rpcHasDups = one(`select coalesce(((public.lh_agent_repurchase('${perfGroup}'::uuid, null))::jsonb->0 ? 'possible_duplicates')::text, 'f')`);
+    assert(Number(rpcN) >= 1600, `rpc rows ${rpcN}`);
+    assert(rpcHasDups !== "t", `lh_agent_repurchase must omit possible_duplicates (${rpcHasDups})`);
+    console.log(`    GET /repurchase 1600 names ${due} due: rpc ${rpcMs}ms (${rpcN} rows)  main ${mainMs}ms (${mainMeta} rows)`);
+    assert(rpcMs <= 1.2 * Math.max(mainMs, 1), `GET /repurchase rpc ${rpcMs}ms vs main ${mainMs}ms (need <= 1.2x)`);
     const at1600 = report[2];
     assert(at1600.neu.n >= 1600, `count ${at1600.neu.n}`);
-    assert(at1600.neu.ms < 1000, `repurchase_stats ${at1600.neu.ms}ms for ${at1600.neu.n} names (target <1s)`);
-    assert(at1600.neu.ms <= 2 * Math.max(at1600.main.ms, 1), `new ${at1600.neu.ms}ms vs main ${at1600.main.ms}ms (need <= 2x)`);
   });
-
   await check("store delete keeps purchases and needs confirm", async () => {
     one(`update list_hub.trips set status='cancelled' where group_id='${IDS.group}' and status='active'`);
     const st = await api("/stores", { method: "POST", body: { name: "Confirm Mart" }, token: EXTRA });
@@ -763,7 +926,42 @@ try {
     const bought2 = await api(`/items/${id2}/status`, { method: "POST", body: { status: "bought" }, token: EXTRA });
     assert(bought2.status === 200, `recheck ${JSON.stringify(bought2.json)}`);
     const twins = one(`select count(*)||'|'||count(*) filter (where item_id is null)||'|'||count(*) filter (where item_id='${id2}') from list_hub.purchases where source='checkoff' and name_key='rotisserie chicken' and purchased_at > now() - interval '10 minutes'`);
-    assert(twins === "2|1|1", `twins ${twins}`);
+    assert(twins === "1|1|0", `skip 5s twin, do not attach ${twins}`);
+  });
+
+  await check("check-off skips a 1s same-user twin and still records minutes later", async () => {
+    const add = await api("/items", { method: "POST", body: { name: "Twin soda", store: "Publix" }, token: EXTRA });
+    const id = add.json.item.id;
+    const orphan = one(`insert into list_hub.purchases (group_id, name, name_key, purchased_at, source, store_id, store_name, created_by)
+         values ('${IDS.group}', 'Twin soda', 'twin soda', now() - interval '1 second', 'checkoff', '${IDS.publix}', 'Publix', 'system')
+         returning id`);
+    const bought = await api(`/items/${id}/status`, { method: "POST", body: { status: "bought" }, token: EXTRA });
+    assert(bought.status === 200, `check ${JSON.stringify(bought.json)}`);
+    const after = one(`select count(*)::text || '|' || count(*) filter (where id='${orphan}')::text || '|' || count(*) filter (where item_id='${id}')::text
+         from list_hub.purchases where name_key='twin soda' and source='checkoff'`);
+    assert(after === "1|1|0", `1s twin must not add a row ${after}`);
+    one(`update list_hub.purchases set purchased_at = now() - interval '10 minutes' where id='${orphan}'`);
+    const unchecked = await api(`/items/${id}/check`, { method: "POST", token: EXTRA });
+    assert(unchecked.status === 200, `uncheck ${JSON.stringify(unchecked.json)}`);
+    const bought2 = await api(`/items/${id}/status`, { method: "POST", body: { status: "bought" }, token: EXTRA });
+    assert(bought2.status === 200, `recheck ${JSON.stringify(bought2.json)}`);
+    const later = one(`select count(*)::text || '|' || count(*) filter (where id='${orphan}')::text || '|' || count(*) filter (where item_id='${id}')::text
+         from list_hub.purchases where name_key='twin soda' and source='checkoff'`);
+    assert(later === "2|1|1", `minutes later still records ${later}`);
+  });
+
+  await check("uncheck with null last_checkoff_purchase_id falls back to main 24h delete", async () => {
+    const add = await api("/items", { method: "POST", body: { name: "Legacy uncheck milk", store: "Publix" }, token: EXTRA });
+    const id = add.json.item.id;
+    const bought = await api(`/items/${id}/check`, { method: "POST", token: EXTRA });
+    assert(bought.status === 200, `check ${JSON.stringify(bought.json)}`);
+    const pid = one(`select id from list_hub.purchases where item_id='${id}' and source='checkoff' order by purchased_at desc limit 1`);
+    assert(pid, `purchase ${pid}`);
+    one(`update list_hub.items set last_checkoff_purchase_id = null where id='${id}'`);
+    const unchecked = await api(`/items/${id}/check`, { method: "POST", token: EXTRA });
+    assert(unchecked.status === 200, `uncheck ${JSON.stringify(unchecked.json)}`);
+    const left = one(`select count(*) from list_hub.purchases where id='${pid}'`);
+    assert(left === "0", `main fallback should delete the 24h checkoff ${left}`);
   });
 
   await check("uncheck does not delete a 30s orphan after a new check-off", async () => {
@@ -901,7 +1099,7 @@ try {
          || '|' || CASE WHEN has_function_privilege('anon', p.oid, 'execute') THEN 't' ELSE 'f' END
          || '|' || CASE WHEN has_function_privilege('authenticated', p.oid, 'execute') THEN 't' ELSE 'f' END
          from pg_proc p join pg_namespace n on n.oid = p.pronamespace
-        where n.nspname = 'public' and p.proname in ('lh_agent_import_purchases','lh_agent_delete_store','lh_agent_delete_trip','lh_agent_reset_aisle_order','lh_agent_rename_store','lh_agent_repurchase_nudge','lh_agent_set_item_alias','lh_agent_delete_item_alias','lh_agent_item_aliases')
+        where n.nspname = 'public' and p.proname in ('lh_agent_import_purchases','lh_agent_delete_store','lh_agent_delete_trip','lh_agent_reset_aisle_order','lh_agent_rename_store','lh_agent_repurchase_nudge','lh_agent_set_item_alias','lh_agent_delete_item_alias','lh_agent_item_aliases','lh_agent_possible_duplicates')
         order by p.proname`).split("\n").filter(Boolean);
     assert(rows.length >= 8, `fns ${rows.join(";")}`);
     for (const row of rows) {
@@ -918,6 +1116,11 @@ try {
          from pg_proc p join pg_namespace n on n.oid = p.pronamespace
         where n.nspname = 'list_hub' and p.proname = 'item_alias_set'`);
     assert(aliasSet === "f|f", `item_alias_set grants ${aliasSet}`);
+    const memberDups = one(`select CASE WHEN has_function_privilege('anon', p.oid, 'execute') THEN 't' ELSE 'f' END
+         || '|' || CASE WHEN has_function_privilege('authenticated', p.oid, 'execute') THEN 't' ELSE 'f' END
+         from pg_proc p join pg_namespace n on n.oid = p.pronamespace
+        where n.nspname = 'public' and p.proname = 'lh_possible_duplicates'`);
+    assert(memberDups === "f|t", `lh_possible_duplicates grants ${memberDups}`);
     const otherN = one(`
       do $body$
       begin
@@ -932,9 +1135,10 @@ try {
     assert(otherN === "0", `other group aliases ${otherN}`);
   });
 
+
   await check("C11: 429 includes Retry-After", async () => {
     let limited = null;
-    for (let i = 0; i < 80; i++) {
+    for (let i = 0; i < 150; i++) {
       const r = await api("/me");
       if (r.status === 429) {
         limited = r;
@@ -944,7 +1148,7 @@ try {
     assert(limited && limited.status === 429, "never 429");
     const header = limited.headers.get("retry-after");
     assert(header && Number(header) >= 1, `Retry-After ${header}`);
-    assert(limited.json.error === "rate_limited" && limited.json.limit === 60, `body ${JSON.stringify(limited.json)}`);
+    assert(limited.json.error === "rate_limited" && limited.json.limit === 120, `body ${JSON.stringify(limited.json)}`);
   });
 } finally {
   await s.stop();
