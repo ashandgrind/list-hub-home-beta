@@ -271,12 +271,18 @@ async function run(engine, tag, viewport, touch) {
     });
     await page.waitForSelector("#sheet [data-same-to]", { timeout: 8000 }).catch(() => {});
     const sameAsText = (await page.locator("#sheet").textContent().catch(() => "")) || "";
-    record(`${tag}: Same as sheet labels Suggested`, /Suggested/i.test(sameAsText), sameAsText.slice(0, 160));
     const sugMilk = await page.evaluate(() => {
       const sug = document.querySelector("#same-as-sug");
-      return !!(sug && /(?:^|\n|\s)Milk(?:\s|$)/i.test(sug.textContent || ""));
+      if (!sug) return false;
+      return [...sug.querySelectorAll("[data-same-to]")].some((el) => /^Milk$/i.test((el.getAttribute("data-same-to") || "").trim()));
     });
-    record(`${tag}: Same as Suggested includes Milk`, sugMilk, sameAsText.slice(0, 200));
+    record(`${tag}: Same as does not suggest Milk for Organic whole milk`, !sugMilk, sameAsText.slice(0, 200));
+    const allMilk = await page.evaluate(() => {
+      const all = document.querySelector("#same-as-all");
+      if (!all) return false;
+      return [...all.querySelectorAll("[data-same-to]")].some((el) => /^Milk$/i.test((el.getAttribute("data-same-to") || "").trim()));
+    });
+    record(`${tag}: Same as All items still lists Milk`, allMilk, sameAsText.slice(0, 200));
     await page.screenshot({ path: join(OUT, `${tag}-06-same-as.png`) });
     const closeSame = page.locator("#sheet [data-close]").first();
     if (await closeSame.count()) await tapOrClick(page, closeSame, touch);

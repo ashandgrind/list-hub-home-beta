@@ -163,6 +163,7 @@ export function extraDiscoveryEndpoints() {
     "POST /repurchase/{item}/never",
     "DELETE /repurchase/{item}/snooze",
     "DELETE /repurchase/{item}/never",
+    "GET /possible-duplicates",
     "GET /aliases",
     "POST /aliases",
     "DELETE /aliases/{from}",
@@ -600,8 +601,18 @@ export async function handleParity(c: ParityCtx): Promise<Response | null> {
     const store = await c.resolveStore(token.group_id, decodeURIComponent(storeOne[1]));
     if (!store) return c.json(req, 404, { error: "not_found", message: "No store with that id, name, or slug." });
     if (method === "DELETE") {
-      const { data, error } = await c.svc.rpc("lh_agent_delete_store", { p_group_id: token.group_id, p_store_id: store.id });
+      const body = await req.json().catch(() => ({}));
+      const q = (url.searchParams.get("confirm") || "").trim().toLowerCase();
+      const confirm = body?.confirm === true || body?.confirm === "true" || q === "true" || q === "1" || q === "yes";
+      const { data, error } = await c.svc.rpc("lh_agent_delete_store", {
+        p_group_id: token.group_id,
+        p_store_id: store.id,
+        p_confirm: confirm,
+      });
       if (error) return rpcFail(c, error);
+      if (data && data.ok === false && data.error === "needs_confirm") {
+        return c.json(req, 409, data);
+      }
       return c.json(req, 200, data);
     }
     const body = await req.json().catch(() => ({}));
@@ -1254,12 +1265,11 @@ export async function handleParity(c: ParityCtx): Promise<Response | null> {
       const snoozed = !!(row.snooze_until && Date.parse(String(row.snooze_until)) > Date.now());
       const neverAsk = !!row.never_ask;
       const stale = !!row.stale;
-      const dups = Array.isArray(row.possible_duplicates) ? row.possible_duplicates.map(String) : [];
       const aliases = Array.isArray(row.aliases) ? row.aliases.map(String) : [];
+      const { possible_duplicates: _dups, ...rest } = row;
       return {
-        ...row,
+        ...rest,
         stale,
-        possible_duplicates: dups,
         aliases,
         nudge: !!(row.due && !row.on_list && !neverAsk && !snoozed && !stale),
         never_ask: neverAsk,
@@ -1267,6 +1277,21 @@ export async function handleParity(c: ParityCtx): Promise<Response | null> {
       };
     });
     return c.json(req, 200, { items });
+  }
+
+  if (method === "GET" && path === "/possible-duplicates") {
+    const name = String(c.url.searchParams.get("name") || "").trim();
+    if (!name) {
+      return c.json(req, 400, { error: "bad_name", message: "name is required." });
+    }
+    const { data, error } = await c.svc.rpc("lh_agent_possible_duplicates", {
+      p_group_id: token.group_id,
+      p_name: name,
+      p_list_id: token.list_id || null,
+    });
+    if (error) return rpcFail(c, error);
+    const names = Array.isArray(data?.names) ? data.names.map(String) : [];
+    return c.json(req, 200, { name, names });
   }
 
   if (method === "GET" && path === "/aliases") {
@@ -1317,7 +1342,9 @@ export async function handleParity(c: ParityCtx): Promise<Response | null> {
 
   const nudgeMatch = path.match(/^\/repurchase\/([^/]+)\/(snooze|never)$/i);
   if (nudgeMatch && (method === "POST" || method === "DELETE")) {
-    const blocked = needWrite(c);
+    // Group-wide write only, same as POST/DELETE /aliases. A one-list token
+    // must not snooze or never-ask a name that lives on another list.
+    const blocked = needWrite(c) || needGroupWide(c, "snooze or never-ask restock nudges");
     if (blocked) return blocked;
     let itemName = "";
     try { itemName = decodeURIComponent(nudgeMatch[1] || "").trim(); } catch { itemName = (nudgeMatch[1] || "").trim(); }
@@ -1528,8 +1555,29 @@ export function mergeOpenApiPaths(paths: Record<string, unknown>) {
       },
     },
     "/stores/{id}": {
-      patch: { tags: ["stores"], summary: "Rename a store", description: "Write, group-wide tokens. List-scoped tokens get 403. {id} may be id, name, or slug.", parameters: [idParam], requestBody: jsonBody("NameBody"), responses: { ...ok, ...errs } },
-      delete: { tags: ["stores"], summary: "Delete a store", description: "Write, group-wide tokens. List-scoped tokens get 403.", parameters: [idParam], responses: { ...ok, ...errs } },
+      patch: {
+        tags: ["stores"],
+        summary: "Rename a store",
+        description: "Write, group-wide tokens. List-scoped tokens get 403. {id} may be id, name, or slug. The slug is recomputed from the new name. If that slug is already taken in the group, the previous slug is kept. Denormalized store_name on trips, purchases, recents, and items is updated. 400 duplicate_store if another store already has that name.",
+        parameters: [idParam],
+        requestBody: jsonBody("NameBody"),
+        responses: { "200": { description: "Renamed store", content: { "application/json": { schema: { $ref: "#/components/schemas/StoreRenameResult" } } } }, ...errs },
+      },
+      delete: {
+        tags: ["stores"],
+        summary: "Delete a store",
+        description: "Write, group-wide tokens. List-scoped tokens get 403. Without confirm=true (query) or {confirm:true} (body), returns 409 needs_confirm plus a preview of items, prefs, purchases, trips, recents, and aisle order. Purchases are never deleted: store_id is nulled and store_name is kept. Trips, item preferred/checked store, and prefs are nulled. Aisle order for this store is removed.",
+        parameters: [
+          idParam,
+          { name: "confirm", in: "query", required: false, schema: { type: "boolean" }, description: "Must be true to actually delete. Missing or false returns 409 with a preview." },
+        ],
+        requestBody: { required: false, content: { "application/json": { schema: { type: "object", properties: { confirm: { type: "boolean" } } } } } },
+        responses: {
+          "200": { description: "Deleted", content: { "application/json": { schema: { $ref: "#/components/schemas/StoreDeleteResult" } } } },
+          "409": { description: "Confirmation required", content: { "application/json": { schema: { $ref: "#/components/schemas/StoreDeleteNeedsConfirm" } } } },
+          ...errs,
+        },
+      },
     },
     "/stores/{id}/aisles": {
       get: {
@@ -1676,8 +1724,17 @@ export function mergeOpenApiPaths(paths: Record<string, unknown>) {
       get: {
         tags: ["items"],
         summary: "Repurchase suggestions",
-        description: "Includes due, on_list, nudge, never_ask, stale, aliases, and possible_duplicates. Nudge needs at least 3 purchases and is false when snoozed, never-ask, or stale (days since last buy > max(3x interval, 45)). possible_duplicates is informational (shared word); do not auto-merge. Ask the user, then POST /aliases. Last bought and usually-lasts use purchased_at. List-scoped tokens only see names on that list.",
+        description: "Includes due, on_list, nudge, never_ask, stale, and aliases. Does not include possible_duplicates. Nudge needs at least 3 purchases and is false when snoozed, never-ask, or stale (days since last buy > max(3x interval, 45)). For merge hints, GET /possible-duplicates?name=X (one name vs the group's names; pg_trgm similarity plus a generic-token stoplist); do not auto-merge. Ask the user, then POST /aliases. Last bought and usually-lasts use purchased_at. List-scoped tokens only see names on that list.",
         responses: { "200": { description: "Stats", content: { "application/json": { schema: { $ref: "#/components/schemas/RepurchaseResult" } } } }, "401": { $ref: "#/components/responses/Error" } },
+      },
+    },
+    "/possible-duplicates": {
+      get: {
+        tags: ["items"],
+        summary: "Possible duplicate names for one item",
+        description: "On-demand lookup. Query name= is required. Compares that one name against the group's purchase and item names (pg_trgm similarity on precomputed normalized names plus a generic-token stoplist). Informational only; never auto-merge. Ask the user, then POST /aliases. List-scoped tokens only see names on that list. There is no group-wide pair scan.",
+        parameters: [{ name: "name", in: "query", required: true, schema: { type: "string" }, description: "Item name to compare" }],
+        responses: { "200": { description: "Suggested names", content: { "application/json": { schema: { $ref: "#/components/schemas/PossibleDuplicatesResult" } } } }, "400": { $ref: "#/components/responses/Error" }, "401": { $ref: "#/components/responses/Error" } },
       },
     },
     "/repurchase/signal": {
@@ -1693,30 +1750,32 @@ export function mergeOpenApiPaths(paths: Record<string, unknown>) {
       post: {
         tags: ["items"],
         summary: "Snooze a restock nudge",
-        description: "Write tokens. Hides the nudge for one usual interval, minimum 7 days.",
+        description: "Write, group-wide tokens only (list-scoped 403, same as aliases). Hides the nudge for one usual interval, minimum 7 days. A one-list token cannot snooze a name that may live on another list.",
         parameters: [{ name: "item", in: "path", required: true, schema: { type: "string" } }],
-        responses: { ...ok, ...errs },
+        responses: { "200": { description: "Snoozed", content: { "application/json": { schema: { $ref: "#/components/schemas/NudgeResult" } } } }, ...errs },
       },
       delete: {
         tags: ["items"],
         summary: "Undo a snooze",
+        description: "Write, group-wide tokens only (list-scoped 403).",
         parameters: [{ name: "item", in: "path", required: true, schema: { type: "string" } }],
-        responses: { ...ok, ...errs },
+        responses: { "200": { description: "Unsnoozed", content: { "application/json": { schema: { $ref: "#/components/schemas/NudgeResult" } } } }, ...errs },
       },
     },
     "/repurchase/{item}/never": {
       post: {
         tags: ["items"],
         summary: "Never ask about this restock",
-        description: "Write tokens. Stops nudging that name in this group until DELETE.",
+        description: "Write, group-wide tokens only (list-scoped 403, same as aliases). Stops nudging that name in this group until DELETE.",
         parameters: [{ name: "item", in: "path", required: true, schema: { type: "string" } }],
-        responses: { ...ok, ...errs },
+        responses: { "200": { description: "Never-ask set", content: { "application/json": { schema: { $ref: "#/components/schemas/NudgeResult" } } } }, ...errs },
       },
       delete: {
         tags: ["items"],
         summary: "Undo never-ask",
+        description: "Write, group-wide tokens only (list-scoped 403).",
         parameters: [{ name: "item", in: "path", required: true, schema: { type: "string" } }],
-        responses: { ...ok, ...errs },
+        responses: { "200": { description: "Never-ask cleared", content: { "application/json": { schema: { $ref: "#/components/schemas/NudgeResult" } } } }, ...errs },
       },
     },
     "/aliases": {
@@ -1731,7 +1790,7 @@ export function mergeOpenApiPaths(paths: Record<string, unknown>) {
         summary: "Treat one item name as another",
         description: "Write, group-wide tokens only. Body { from, to }. Ask the user when unsure. List-scoped tokens get 403.",
         requestBody: jsonBody("AliasBody"),
-        responses: { ...ok, ...errs },
+        responses: { "200": { description: "Alias set", content: { "application/json": { schema: { $ref: "#/components/schemas/AliasResult" } } } }, ...errs },
       },
     },
     "/aliases/{from}": {
@@ -1740,7 +1799,7 @@ export function mergeOpenApiPaths(paths: Record<string, unknown>) {
         summary: "Remove an item alias",
         description: "Write, group-wide tokens only. {from} is the alias name.",
         parameters: [{ name: "from", in: "path", required: true, schema: { type: "string" } }],
-        responses: { ...ok, ...errs },
+        responses: { "200": { description: "Alias removed", content: { "application/json": { schema: { $ref: "#/components/schemas/AliasDeleteResult" } } } }, ...errs },
       },
     },
     "/prefs": {
@@ -1755,7 +1814,7 @@ export function mergeOpenApiPaths(paths: Record<string, unknown>) {
       post: {
         tags: ["items"],
         summary: "Import backdated purchase history",
-        description: "Write, group-wide tokens only (list-scoped 403). Up to 200 rows of { item, store, purchased_at, qty?, price?, order_ref?, item_id? }. qty may be '1.90 lb'. price may be 0. A bare date YYYY-MM-DD is noon in America/Chicago. Auto-match is exact normalized key or an alias only; otherwise pass item_id. Unmatched rows still write history and include suggestions (do not auto-match). Duplicate lines of the same item in one order are summed. Per-row errors go in rejected; valid rows still write unless dry_run. skip is capped at 50. Does not change preferred_store_id on existing prefs or create prefs for unmatched names.",
+        description: "Write, group-wide tokens only (list-scoped 403). Up to 200 rows of { item, store, purchased_at, qty?, price?, order_ref?, item_id? }. qty may be '1.90 lb' or '2 ct' (stored as qty_num + qty_unit). price may be 0. A bare date YYYY-MM-DD is noon in America/Chicago. Auto-match is exact normalized key or an alias only; otherwise pass item_id. When a row maps to an item, the purchase copies that item's category/subsection. Unmatched rows still write history and include suggestions (token overlap, same as main; never auto-match). TODO: better matching (head-noun, brand/synonym, IDF) in a later PR. Idempotent on (group, order_ref, receipt_key) only when order_ref is set, where receipt_key is the normalized receipt name (not item_id, not purchased_at). Re-sending that triple skips. Rows without order_ref are not idempotent; the response includes warnings. Duplicate lines of the same receipt name in one order are summed. Different receipt names that map to the same item_id in one order are stored as one purchase with summed qty/price only when qty units match; otherwise they stay separate rows. dry_run reports the same imported/merged/skipped counts without writing. Per-row errors go in rejected; valid rows still write unless dry_run. skip is capped at 50. Does not create item_prefs or set preferred_store_id.",
         requestBody: jsonBody("ImportBody"),
         responses: { "200": { description: "Import result", content: { "application/json": { schema: { $ref: "#/components/schemas/ImportResult" } } } }, ...errs },
       },

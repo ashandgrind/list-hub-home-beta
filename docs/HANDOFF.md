@@ -16,6 +16,7 @@ PR #17 and PR #18 are merged. Production runs on the dedicated Supabase project 
    - `supabase/migrations/20261210120000_list_hub_agent_parity.sql`
    - `supabase/migrations/20261210130000_list_hub_recents_trips_aisles.sql`
    - `supabase/migrations/20261210140000_list_hub_agent_fixes.sql`
+   - `supabase/migrations/20261210150000_list_hub_agent_safety.sql` (not yet applied on the live project)
 
    These build the whole schema on an empty project (tables, RLS, `lh_*` RPCs and views, invite-only, groups, Kroger location setting). Historical incrementals live in `supabase/migrations-archive/` and must not be applied to a new project.
 4. Deploy edge functions (JWT verification as in `supabase/config.toml`):

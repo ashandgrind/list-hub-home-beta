@@ -115,7 +115,7 @@ async function run(tag, viewport, touch, newLabel) {
     await page.waitForFunction((id) => !!document.querySelector(`#items .item[data-id="${id}"] .badge.who`), itemId, { timeout: 8000 }).catch(() => {});
     await page.waitForTimeout(500);
     const before = await badgeOf();
-    record(`${tag}: item added by the "house" token shows "House"`, before === "House", `badge is "${before}"`);
+    record(`${tag}: item added by the "house" token shows "House"`, before === "House" || before === "via House", `badge is "${before}"`);
     await page.locator(`#items .item[data-id="${itemId}"]`).scrollIntoViewIfNeeded().catch(() => {});
     await page.screenshot({ path: join(OUT, `${tag}-01-item-token-label.png`) });
 
@@ -146,6 +146,12 @@ async function run(tag, viewport, touch, newLabel) {
       ["uses the household name from data", text.includes(HOUSEHOLD_NAME)],
       ["rule: read before you write", /Read before you write/.test(text) && /GET \/list\?format=json&status=open/.test(text)],
       ["rule: confirm before removing or clearing more than one item", /Confirm before removing or clearing more than one item/.test(text)],
+      ["rule: store deletes need confirmation", /store deletes/i.test(text) && /confirm=true/.test(text)],
+      ["documents DELETE /stores/{id} and DELETE /trips/{id}", /DELETE \/stores\/\{id\}/.test(text) && /DELETE \/trips\/\{id\}/.test(text)],
+      ["documents aliases and snooze", /POST \/aliases/.test(text) && /GET \/possible-duplicates/.test(text) && /\/repurchase\/\{item\}\/snooze/.test(text) && /\/purchases\/import/.test(text)],
+      ["documents GET /items/{id}, PUT /prefs, areas, finds, invite cancel", /GET \/items\/\{id\}/.test(text) && /PUT \/prefs/.test(text) && /GET \/areas/.test(text) && /find-request/.test(text) && /invites\/\{id\}\/cancel/.test(text)],
+      ["rule 5 does not claim agents can delete lists", !/Store deletes, list deletes/.test(text) && /cannot delete or rename lists/.test(text)],
+      ["documents duplicate_store", /duplicate_store/.test(text)],
       ["no voice or transcription", text.length > 0 && !/\bvoice\b|speech-to-text|transcri/i.test(text)],
       ["no em dash", text.length > 0 && !text.includes("\u2014")],
       ["no en dash", text.length > 0 && !text.includes("\u2013")],
@@ -178,12 +184,18 @@ async function run(tag, viewport, touch, newLabel) {
       }
     }
 
+    const instr = page.locator("#agent-instructions");
+    if (await instr.count()) {
+      await instr.scrollIntoViewIfNeeded();
+      await page.screenshot({ path: join(OUT, `${tag}-02b-copy-instructions.png`) });
+    }
+
     const close = page.locator("#sheet [data-close]").first();
     if (await close.count()) await tapOrClick(page, close, touch);
     await page.waitForTimeout(400);
     const after = await badgeOf();
     const want = newLabel.replace(/\b([a-z])/g, (c) => c.toUpperCase());
-    record(`${tag}: the existing item now shows the renamed label "${want}"`, after === want, `badge is "${after}"`);
+    record(`${tag}: the existing item now shows the renamed label "${want}"`, after === want || after === "via " + want, `badge is "${after}"`);
     await page.locator(`#items .item[data-id="${itemId}"]`).scrollIntoViewIfNeeded().catch(() => {});
     await page.screenshot({ path: join(OUT, `${tag}-05-item-renamed-label.png`) });
     record(`${tag}: no page errors`, pageErrors.length === 0, pageErrors.join(" | ").slice(0, 200));

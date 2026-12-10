@@ -6,7 +6,7 @@
 import { createClient } from "npm:@supabase/supabase-js@2.49.1";
 import { extraDiscoveryEndpoints, handleParity, mergeOpenApiPaths, parseItemExtras, uniqueEndpoints } from "./parity.ts";
 
-const RATE_LIMIT = 60;
+const RATE_LIMIT = Math.max(1, Number(Deno.env.get("LISTHUB_RATE_LIMIT") || 60) || 60);
 const RATE_WINDOW_MS = 60_000;
 const hits = new Map<string, number[]>();
 
@@ -668,9 +668,9 @@ async function updateItemStatus(token: AgentToken, itemId: string, body: { statu
     .maybeSingle();
   if (error) throw error;
   if (!item) return { code: 404, body: { error: "not_found", message: "No item with that id." } };
-  let { data: list } = await hub.from("lists").select("id, group_id, household_id").eq("id", item.list_id).maybeSingle();
+  let { data: list } = await hub.from("lists").select("id, group_id, household_id, name").eq("id", item.list_id).maybeSingle();
   if (!list) {
-    ({ data: list } = await hub.from("lists").select("id, household_id").eq("id", item.list_id).maybeSingle());
+    ({ data: list } = await hub.from("lists").select("id, household_id, name").eq("id", item.list_id).maybeSingle());
   }
   if (!list || groupIdOf(list) !== groupId) {
     return { code: 404, body: { error: "not_found", message: "No item with that id on this group." } };
@@ -710,7 +710,7 @@ async function updateItemStatus(token: AgentToken, itemId: string, body: { statu
   } else {
     patch.agent_state = status;
   }
-  const { data: updated, error: ue } = await hub.from("items").update(patch).eq("id", itemId).select("id, name, status, preferred_store_id, agent_state, agent_note, qty, notes, category, subsection").maybeSingle();
+  const { data: updated, error: ue } = await hub.from("items").update(patch).eq("id", itemId).select("id, list_id, name, status, preferred_store_id, agent_state, agent_note, qty, notes, category, subsection").maybeSingle();
   if (ue) throw ue;
   if (status === "bought") {
     // items_record_purchase writes created_by = 'system' for service-role updates.
@@ -724,6 +724,12 @@ async function updateItemStatus(token: AgentToken, itemId: string, body: { statu
       .gte("purchased_at", new Date(Date.now() - 24 * 3600 * 1000).toISOString())
       .then(() => {}, (err: unknown) => console.error("lh-agent-api purchase stamp", String(err)));
   }
+  const row = { ...(updated || item), store_name: store ? store.name : null };
+  const exported = {
+    ...exportItem(row),
+    list_id: row.list_id || item.list_id || null,
+    list_name: (list as { name?: string } | null)?.name || null,
+  };
   return {
     code: 200,
     body: {
@@ -734,7 +740,7 @@ async function updateItemStatus(token: AgentToken, itemId: string, body: { statu
       agent_state: status === "bought" ? (updated?.agent_state ?? item.agent_state ?? null) : status,
       store: store ? store.name : null,
       by: token.label,
-      item: updated,
+      item: exported,
     },
   };
 }
@@ -745,9 +751,9 @@ function openApiSpec(req: Request) {
     openapi: "3.1.0",
     info: {
       title: "List Hub Agent API",
-      version: "1.8.0",
+      version: "1.9.0",
       description:
-        "Household list API for AI agents. First action is GET /me. Tell the user first_run_brief, then wait until they pick. Read GET /list before adding. Plan store trips with GET /store-list then POST /trips. Authenticate with an lh_ agent token. GET / returns tips and first_run_brief. Does not mint agent tokens or change passwords. Deprecated household_id / household keys are aliases of group_id / group.",
+        "Household list API for AI agents. First action is GET /me. Tell the user first_run_brief, then wait until they pick. Read GET /list before adding. Plan store trips with GET /store-list then POST /trips. Authenticate with an lh_ agent token. GET / returns tips and first_run_brief. Does not mint agent tokens or change passwords. household_id / household keys are deprecated aliases of group_id / group and will be removed in OpenAPI 2.0.",
     },
     servers: [{ url: base, description: "List Hub agent API" }],
     security: [{ AgentToken: [] }],
@@ -1096,6 +1102,7 @@ function openApiSpec(req: Request) {
             agent_state: { type: ["string", "null"] },
             store: { type: ["string", "null"] },
             by: { type: "string", description: "Label of the token that made the change" },
+            item: { $ref: "#/components/schemas/Item", description: "Current field names (quantity, note, section), same as GET /list. Legacy qty / notes / category are request aliases only and are not returned here." },
           },
         },
         Error: {
@@ -1114,11 +1121,11 @@ function openApiSpec(req: Request) {
                 scope: { type: "string", enum: ["group", "list", "household"] },
                 list_id: { type: ["string", "null"], format: "uuid" },
                 group_id: { type: "string", format: "uuid" },
-                household_id: { type: "string", format: "uuid", description: "Deprecated alias of group_id" },
+                household_id: { type: "string", format: "uuid", deprecated: true, description: "Deprecated alias of group_id. Still returned for compatibility. Removal: OpenAPI 2.0; new clients must use group_id." },
               },
             },
             group: { type: "object", properties: { id: { type: "string" }, name: { type: ["string", "null"] } } },
-            household: { type: "object", properties: { id: { type: "string" }, name: { type: ["string", "null"] } }, description: "Deprecated alias of group" },
+            household: { type: "object", properties: { id: { type: "string" }, name: { type: ["string", "null"] } }, deprecated: true, description: "Deprecated alias of group. Still returned for compatibility. Removal: OpenAPI 2.0; new clients must use group." },
             kroger_aisles: { $ref: "#/components/schemas/KrogerAisles" },
             lists: { type: "array", items: { type: "object" } },
             stores: { type: "array", items: { type: "object" } },
@@ -1215,10 +1222,16 @@ function openApiSpec(req: Request) {
             snoozed: { type: "boolean" },
             stale: { type: "boolean", description: "Days since last buy is more than max(3x interval, 45)" },
             aliases: { type: "array", items: { type: "string" }, description: "Other names merged into this row via POST /aliases" },
-            possible_duplicates: {
+          },
+        },
+        PossibleDuplicatesResult: {
+          type: "object",
+          properties: {
+            name: { type: "string" },
+            names: {
               type: "array",
               items: { type: "string" },
-              description: "Informational. Names that share a word. Do not auto-merge; ask the user or POST /aliases.",
+              description: "Informational suggestions only. Whole-name similarity plus a generic-token stoplist. Never auto-merge; ask the user, then POST /aliases.",
             },
           },
         },
@@ -1283,11 +1296,13 @@ function openApiSpec(req: Request) {
             dry_run: { type: "boolean" },
             imported: { type: "integer" },
             skipped: { type: "integer" },
+            merged: { type: "integer", description: "Rows folded into an existing same-order item_id purchase (summed qty/price). Units must match to fold. dry_run uses the same count." },
             matched: { type: "array", items: { type: "object" } },
             unmatched: { type: "array", items: { type: "object" } },
             ambiguous: { type: "array", items: { type: "object" } },
             skipped_rows: { type: "array", items: { type: "object" } },
             rejected: { type: "array", items: { type: "object" } },
+            warnings: { type: "array", items: { type: "string" }, description: "Includes a notice when any row lacked order_ref (those rows are not idempotent)." },
             purchases: { type: "array", items: { type: "object" } },
             by: { type: ["string", "null"] },
           },
@@ -1317,10 +1332,10 @@ function openApiSpec(req: Request) {
             item: { type: "string", description: "Receipt text is fine, e.g. GV SHRD LETTUCE" },
             store: { type: "string", description: "Store name, slug, or id" },
             purchased_at: { type: "string", format: "date-time" },
-            qty: { type: "string", description: "Free text including units, e.g. 1.90 lb" },
+            qty: { type: "string", description: "Free text including units, e.g. 1.90 lb or 2 ct. Stored as qty_num plus qty_unit." },
             quantity: { type: "string", description: "Alias of qty" },
             price: { type: "number", description: "May be 0" },
-            order_ref: { type: "string", maxLength: 200, description: "Idempotency key with receipt name. Store-plus-datetime is fine." },
+            order_ref: { type: "string", maxLength: 200, description: "With receipt_key (the normalized receipt name) this is the idempotency key: (group, order_ref, receipt_key). Not item_id or purchased_at. Re-sending that triple skips. Store-plus-datetime is fine." },
             item_id: { type: "string", format: "uuid", description: "Force match to this group item" },
           },
         },
@@ -1347,6 +1362,83 @@ function openApiSpec(req: Request) {
           type: "object",
           required: ["name"],
           properties: { name: { type: "string" }, store: { type: "string" } },
+        },
+        StoreRenameResult: {
+          type: "object",
+          properties: {
+            ok: { type: "boolean" },
+            id: { type: "string", format: "uuid" },
+            name: { type: "string" },
+            slug: { type: "string", description: "Recomputed from the new name. If that slug is taken, the previous slug is kept." },
+            kind: { type: "string" },
+          },
+        },
+        StoreDeletePreview: {
+          type: "object",
+          properties: {
+            store: { type: "object", properties: { id: { type: "string" }, name: { type: "string" }, slug: { type: "string" }, kind: { type: "string" } } },
+            items: { type: "integer", description: "Items whose preferred or checked store is this store (ids will be nulled)" },
+            prefs: { type: "integer" },
+            purchases: { type: "integer", description: "Purchase rows kept; store_id nulled; store_name kept" },
+            trips: { type: "integer" },
+            recents: { type: "integer" },
+            aisle_order: { type: "object", properties: { exists: { type: "boolean" }, manual: { type: "boolean" }, aisles: { type: "integer" } } },
+            purchases_kept: { type: "boolean" },
+          },
+        },
+        StoreDeleteResult: {
+          type: "object",
+          properties: {
+            ok: { type: "boolean" },
+            id: { type: "string", format: "uuid" },
+            name: { type: "string" },
+            slug: { type: "string" },
+            deleted: { type: "boolean" },
+            purchases_deleted: { type: "integer", description: "Always 0. Purchases are never deleted by a store delete." },
+            preview: { $ref: "#/components/schemas/StoreDeletePreview" },
+          },
+        },
+        StoreDeleteNeedsConfirm: {
+          type: "object",
+          properties: {
+            ok: { type: "boolean", enum: [false] },
+            error: { type: "string", enum: ["needs_confirm"] },
+            message: { type: "string" },
+            preview: { $ref: "#/components/schemas/StoreDeletePreview" },
+          },
+        },
+        AliasResult: {
+          type: "object",
+          properties: {
+            ok: { type: "boolean" },
+            from: { type: "string" },
+            from_key: { type: "string" },
+            to: { type: "string" },
+            to_key: { type: "string" },
+            by: { type: "string" },
+          },
+        },
+        AliasDeleteResult: {
+          type: "object",
+          properties: {
+            ok: { type: "boolean" },
+            deleted: { type: "boolean" },
+            from_key: { type: "string" },
+            by: { type: "string" },
+          },
+        },
+        NudgeResult: {
+          type: "object",
+          properties: {
+            ok: { type: "boolean" },
+            action: { type: "string", enum: ["snooze", "never", "unsnooze", "resume"] },
+            name: { type: "string" },
+            name_key: { type: "string" },
+            snooze_until: { type: ["string", "null"], format: "date-time" },
+            never_ask: { type: "boolean" },
+            days: { type: "integer" },
+            by: { type: "string" },
+          },
         },
       },
       responses: {
@@ -1662,10 +1754,10 @@ function helperTips() {
     "Read before you write. Before adding, call GET /list?format=json&status=open. Skip what is already on it.",
     "Never say you added, marked, removed, or invited until that write came back ok.",
     "For a store run, use GET /store-list?store=... so items are in aisle order, then POST /trips with store and those item ids.",
-    "Use GET /recents for recently checked items (time, trip, store). Use GET /repurchase for restocks (it includes last purchase dates). Say last bought <Mon D> at <store>. possible_duplicates is a hint only: ask the user, then POST /aliases {from, to}. POST /repurchase/{item}/snooze or /never to dismiss a nudge on their behalf when they say so.",
-    "Confirm before removing or clearing more than one item. Never use clear-done to empty a list.",
+    "Use GET /recents for recently checked items (time, trip, store). Use GET /repurchase for restocks (it includes last purchase dates). Say last bought <Mon D> at <store>. Before suggesting a merge, GET /possible-duplicates?name=X (one name vs the group's names). Ask the user, then POST /aliases {from, to}. POST /repurchase/{item}/snooze or /never to dismiss a nudge on their behalf when they say so.",
+    "Confirm before removing or clearing more than one item, and before store deletes or other destructive actions. Store delete needs ?confirm=true after you show the preview. You cannot delete a list. Never use clear-done to empty a list.",
     "Rate limit is 60 requests per minute per IP and per token. A 429 includes a Retry-After header (seconds).",
-    "POST /purchases/import writes backdated purchase history without checking items off the list. Receipt qty like 1.90 lb is stored as a number plus unit. dry_run returns matches without writing. skip drops membership/fuel/prescription lines. Unmatched rows still count as history.",
+    "POST /purchases/import writes backdated purchase history without checking items off the list. Receipt qty like 1.90 lb or 2 ct is stored as a number plus unit. Same group + order_ref + receipt_key (normalized receipt name) skips on re-send; purchased_at and matched item_id are not in that key. Different receipt names that map to one item_id in one order become one summed purchase only when qty units match. dry_run reports the same imported/merged counts without writing. Rows without order_ref are not idempotent (see warnings). skip drops membership/fuel/prescription lines. Unmatched rows still count as history. Import does not create prefs.",
   ];
 }
 
@@ -1846,6 +1938,7 @@ Deno.serve(async (req) => {
           "GET /history",
           "GET /recents",
           "GET /repurchase",
+          "GET /possible-duplicates",
           "POST /repurchase/{item}/snooze",
           "POST /repurchase/{item}/never",
           "GET /aliases",

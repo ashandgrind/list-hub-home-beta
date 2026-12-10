@@ -2058,10 +2058,10 @@ function lhAuthRedirect() {
         return out.slice(0, 12)
     }
 
-    function sameAsChoices(fromName) {
-        var fromKey = p(fromName), fromRow = rpFor(fromName);
+    function sameAsChoices(fromName, hinted) {
+        var fromKey = p(fromName);
         var dups = {};
-        ((fromRow && fromRow.possible_duplicates) || []).forEach(function(n) { dups[p(n)] = 1 });
+        (hinted || []).forEach(function(n) { dups[p(n)] = 1 });
         var seen = {}, names = [];
         function add(name, hint) {
             var k = p(name);
@@ -2069,6 +2069,7 @@ function lhAuthRedirect() {
             seen[k] = 1;
             names.push({ name: name, hint: !!hint || !!dups[k] });
         }
+        (hinted || []).forEach(function(n) { add(n, true) });
         Object.keys(rpMap || {}).forEach(function(k) {
             var x = rpMap[k];
             if (x && x.name) add(x.name, !!dups[p(x.name)] || !!dups[p(x.name_key)]);
@@ -2078,9 +2079,16 @@ function lhAuthRedirect() {
         return names
     }
 
-    function openSameAs(fromName) {
+    async function openSameAs(fromName) {
         if (!fromName) return;
-        var names = sameAsChoices(fromName);
+        var hinted = [];
+        try {
+            var r = await _().rpc("lh_possible_duplicates", { p_name: fromName });
+            var raw = r && r.data;
+            if (Array.isArray(raw)) hinted = raw;
+            else if (raw && Array.isArray(raw.names)) hinted = raw.names;
+        } catch (e) {}
+        var names = sameAsChoices(fromName, hinted);
         var suggested = names.filter(function(x) { return x.hint });
         var rest = names.filter(function(x) { return !x.hint });
         function row(x) {
@@ -2798,8 +2806,8 @@ function lhAuthRedirect() {
                 "2. Never say you added, marked, removed, or invited anything until that call came back ok. Reading the list is not adding. After GET /list, your very next step is the write call itself (POST /items, POST /items/batch, or POST /items/{id}/status), before you write any reply. If you did not make the call, you did not do it.",
                 "3. Make only the calls the request needs. No repeat reads, no extra writes. Use only the endpoints listed below. There is no endpoint for tokens or passwords. DELETE is for stores, trips, aisle reset, restock snooze/never, and item aliases.",
                 "4. Use ids from your latest GET. Never guess an id, a store, or a Kroger location id. If you need one the user has not given, ask.",
-                "5. Confirm before removing or clearing more than one item, and wait for a yes. To clear a whole list, ask first. Never use clear-done to empty a list.",
-                "6. You cannot delete or rename lists or groups, remove members, make or revoke tokens, or change passwords. You can rename or delete a store (PATCH/DELETE /stores/{id}) and delete a trip (DELETE /trips/{id}). Say so in one friendly line and point them to the List Hub app, Menu, for the rest.",
+                "5. Confirm before removing or clearing more than one item, and wait for a yes. Store deletes and other destructive actions also need the user's confirmation. For a store, call DELETE /stores/{id} first (no confirm), show the preview (items, prefs, purchases, trips, aisle order), then DELETE /stores/{id}?confirm=true only after they say yes. Purchases are never deleted. To clear a whole list, ask first (you cannot delete the list itself). Never use clear-done to empty a list.",
+                "6. You cannot delete or rename lists or groups, remove members, make or revoke tokens, or change passwords. You can rename or delete a store (PATCH/DELETE /stores/{id}) and delete a trip (DELETE /trips/{id}). Renaming a store also changes its slug. PATCH /stores/{id} returns 400 duplicate_store if that name already exists. Say so in one friendly line and point them to the List Hub app, Menu, for the rest.",
                 "7. Do not invent items, spend money, or email anyone. Do not describe app screens you were not told about. The only place you can name is the List Hub app, Menu.",
                 "",
                 "How to handle the common asks",
@@ -2807,8 +2815,8 @@ function lhAuthRedirect() {
                 "- \"what do I need at Publix\": GET /store-list?store=Publix and show the items in that order.",
                 "- \"plan my Costco run\": GET /store-list?store=Costco, show it in order, then POST /trips with store and the item ids from that list. Offer restocks you can see are due there. To snag something not on the main list, POST /trips/{id}/items with { \"name\": \"batteries\" }.",
                 "- \"what did we just check off\": GET /recents. Each row has time, trip, and store. Use that for store order history matching.",
-                "- \"import last week's Publix order\": POST /purchases/import with rows of item, store, purchased_at. qty may be \"1.90 lb\". dry_run returns matches without writing. skip drops membership/fuel/prescription lines. Unmatched receipt names still write history. That does not check items off the list.",
-                "- \"what are we low on\": GET /repurchase (it includes last purchase dates, due, and on_list). Say \"last bought <Mon D> at <store>\" and offer to add what is due (nudge is true). possible_duplicates is a hint only; do not merge on your own. Ask the user if two names are the same, then POST /aliases { \"from\", \"to\" }. To dismiss one, POST /repurchase/{item}/snooze (one usual interval, min 7 days) or /never when they say so. DELETE those paths to undo.",
+                "- \"import last week's Publix order\": POST /purchases/import with rows of item, store, purchased_at. qty may be \"1.90 lb\" or \"2 ct\". Same group + order_ref + normalized receipt name (receipt_key) skips on re-send; purchased_at and the matched item_id are not part of that key. Different receipt names that map to one item become one summed purchase only when qty units match. dry_run reports the same imported/merged counts without writing. skip drops membership/fuel/prescription lines. Unmatched receipt names still write history. Rows without order_ref are not idempotent; the response warnings say so. That does not check items off the list.",
+                "- \"what are we low on\": GET /repurchase (it includes last purchase dates, due, and on_list). Say \"last bought <Mon D> at <store>\" and offer to add what is due (nudge is true). Before suggesting a merge, GET /possible-duplicates?name=X. Do not merge on your own. Ask the user if two names are the same, then POST /aliases { \"from\", \"to\" }. To dismiss one, POST /repurchase/{item}/snooze (one usual interval, min 7 days) or /never when they say so. Those writes need a group-wide token. DELETE those paths to undo.",
                 "- \"when did we last buy bananas at Costco\": GET /history, match the item and the store, and answer with that date and store.",
                 "- \"mark the milk bought\": GET /list, find the id of the item whose name matches (check the name before you use the id), POST /items/{id}/status with {\"status\":\"bought\"}.",
                 "- \"invite Ellen, ellen@example.com\": POST /invites with email and display_name. Show the lhi_ token once, in full, and tell them to share it with Ellen yourself. You did not email her.",
@@ -2843,9 +2851,11 @@ function lhAuthRedirect() {
                 "GET /",
                 "GET /me",
                 "GET /lists",
+                "GET /areas",
                 "GET /list?format=json&status=open",
                 "  Open grocery items (needed). status=checked or all. Optional list_id. JSON has id, list_id, list_name.",
                 "GET /wishlist?format=json&status=open",
+                "GET /items/{id}",
                 "GET /stores",
                 "GET /store-list?store=Publix",
                 "  Walk order for that store. Prefer this over grouping the list yourself.",
@@ -2853,16 +2863,29 @@ function lhAuthRedirect() {
                 "PUT /kroger-aisles   { \"location_id\": \"<Kroger locationId or null>\" }",
                 "GET /history?limit=50   optional before= cursor, limit up to 200",
                 "GET /recents",
-                "GET /repurchase   nudge is false when snoozed or never-ask. possible_duplicates is a hint; ask the user, then POST /aliases",
+                "GET /repurchase   nudge is false when snoozed or never-ask",
+                "GET /possible-duplicates?name=X   before suggesting a merge; ask the user, then POST /aliases",
                 "GET /aliases   list-scoped tokens only see aliases for names on that list",
                 "POST /aliases   { \"from\": \"shredded lettuce\", \"to\": \"Salad\" }  write, group-wide. Ask when unsure",
-                "DELETE /aliases/{from}",
-                "POST /repurchase/{item}/snooze   DELETE undoes",
-                "POST /repurchase/{item}/never   DELETE undoes",
+                "DELETE /aliases/{from}   write, group-wide",
+                "POST /repurchase/{item}/snooze   DELETE undoes. Write, group-wide (list-scoped 403)",
+                "POST /repurchase/{item}/never   DELETE undoes. Write, group-wide (list-scoped 403)",
                 "GET /trips   cancelled hidden unless ?include=cancelled",
+                "GET /trips/{id}",
                 "GET /stores/{id}/aisles   id, name, or slug. source is manual, learned, or default",
+                "GET /members   group-wide",
+                "GET /invites   group-wide",
+                "GET /prefs",
+                "PUT /prefs   { \"name\": \"milk\", \"store\": \"Publix\" }",
+                "GET /items/{id}/finds",
+                "POST /items/{id}/finds   { \"title\": \"...\", \"price?\": 0 }",
+                "POST /items/{id}/finds/{fid}/remove",
+                "GET /items/{id}/find-request",
+                "POST /items/{id}/find-request   { \"frequency\": \"weekly\" }",
+                "POST /items/{id}/find-request/pause   also /resume and /cancel",
+                "GET /lookup?code=",
                 "POST /repurchase/signal   { \"name\": \"milk\" }",
-                "POST /purchases/import   { \"rows\": [{ \"item\", \"store\", \"purchased_at\", \"qty?\", \"price?\", \"order_ref?\", \"item_id?\" }], \"dry_run?\": false, \"skip?\": [\"fuel\"] }  max 200. qty may be 1.90 lb. Does not check off the list.",
+                "POST /purchases/import   { \"rows\": [{ \"item\", \"store\", \"purchased_at\", \"qty?\", \"price?\", \"order_ref?\", \"item_id?\" }], \"dry_run?\": false, \"skip?\": [\"fuel\"] }  max 200. qty may be 1.90 lb or 2 ct. Same group + order_ref + receipt_key (normalized receipt name) skips. Not item_id or purchased_at. No order_ref: not idempotent (warnings). Units must match to fold. Does not check off the list. Does not set prefs. Write, group-wide.",
                 "GET /openapi.json   (no token)",
                 "",
                 "Write (write tokens)",
@@ -2879,19 +2902,25 @@ function lhAuthRedirect() {
                 "POST /items/clear-done   marks checked items bought. It is not a delete and never a way to empty the list.",
                 "POST /trips   { \"store\": \"Publix\", \"item_ids\": [] }",
                 "POST /trips/{id}/items   { \"item_ids\": [] } or { \"name\": \"batteries\" } for a one-off snag",
-                "DELETE /trips/{id}",
-                "PATCH /stores/{id}   { \"name\": \"Publix Midtown\" }",
-                "DELETE /stores/{id}",
+                "POST /trips/{id}/items/{tid}/check",
+                "POST /trips/{id}/complete   POST /trips/{id}/cancel",
+                "DELETE /trips/{id}   write, group-wide",
+                "POST /areas   { \"name\": \"Work\" }",
+                "PATCH /areas/{id}   { \"name\": \"Home\" }",
+                "PATCH /stores/{id}   { \"name\": \"Publix Midtown\" }  slug follows the new name. 400 duplicate_store if that name exists",
+                "DELETE /stores/{id}   preview unless ?confirm=true. Purchases are kept. Write, group-wide",
                 "PUT /stores/{id}/aisles   { \"aisles\": [\"Produce\", \"Dairy & Eggs\"] }  empty list does not set manual",
                 "DELETE /stores/{id}/aisles   reset to learned or default",
                 "POST /recipes/import   { \"text\": \"2 cups flour\" } then POST /items/batch",
                 "POST /lists   { \"name\": \"Costco run\", \"kind\": \"needs\" }",
                 "POST /stores   { \"name\": \"Aldi\" }",
                 "POST /invites   { \"email\": \"optional\", \"display_name\": \"optional\" }  returns an lhi_ token once; show it to the user, it is not emailed",
+                "POST /invites/{id}/cancel",
+                "POST /invites/{id}/resend",
                 "",
                 "Errors: { \"error\": \"...\", \"message\": \"...\" }",
-                "400 bad_name, bad_quantity, bad_note, bad_store, unknown_store, bad_status, bad_format, bad_location",
-                "401 unauthorized   403 forbidden   404 not_found   429 rate_limited (60/min, Retry-After header)   500 failed"
+                "400 bad_name, bad_quantity, bad_note, bad_store, unknown_store, duplicate_store, bad_status, bad_format, bad_location",
+                "401 unauthorized   403 forbidden   404 not_found   409 needs_confirm (store delete preview)   429 rate_limited (60/min, Retry-After header)   500 failed"
             ].join("\n")
         }
 
