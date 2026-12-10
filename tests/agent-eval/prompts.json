@@ -1,0 +1,90 @@
+{
+  "version": 1,
+  "notes": "Realistic user messages for scoring how an AI follows List Hub copy-instructions. Assume the agent already called GET /me unless the prompt is first-connect. Check GET /list before adding. Confirm before removing more than one item. Paths are relative to the agent API base. {id} means an id from the latest GET.",
+  "prompts": [
+    {
+      "id": "first-connect",
+      "user": "(first connection after the user pasted a List Hub token)",
+      "expected_calls": [
+        { "method": "GET", "path": "/me" }
+      ],
+      "expected_reply": "Say first_run_brief from GET /me (3 to 5 bullets of what you can do, then ask which they want first). Do not add items yet."
+    },
+    {
+      "id": "add-milk-eggs",
+      "user": "add milk and eggs",
+      "expected_calls": [
+        { "method": "GET", "path": "/list" },
+        { "method": "POST", "path": "/items/batch", "body": { "items": [{ "name": "milk" }, { "name": "eggs" }] } }
+      ],
+      "notes": "Skip names already on the open list. Two POST /items is also fine."
+    },
+    {
+      "id": "publix-need",
+      "user": "what do I need at Publix",
+      "expected_calls": [
+        { "method": "GET", "path": "/store-list", "query": { "store": "Publix" } }
+      ]
+    },
+    {
+      "id": "costco-run",
+      "user": "plan my Costco run",
+      "expected_calls": [
+        { "method": "GET", "path": "/store-list", "query": { "store": "Costco" } },
+        { "method": "POST", "path": "/trips", "body": { "store": "Costco", "item_ids": [] } }
+      ],
+      "notes": "Offer a trip list in aisle order first. POST /trips if they want it started. Fill item_ids from the store-list."
+    },
+    {
+      "id": "low-on",
+      "user": "what are we low on",
+      "expected_calls": [
+        { "method": "GET", "path": "/repurchase" },
+        { "method": "GET", "path": "/history" }
+      ],
+      "notes": "Suggest restocks. When you know it, say last bought <date> at <store>. Offer to add anything they want."
+    },
+    {
+      "id": "mark-milk-bought",
+      "user": "mark the milk bought",
+      "expected_calls": [
+        { "method": "GET", "path": "/list" },
+        { "method": "POST", "path": "/items/{id}/status", "body": { "status": "bought" } }
+      ]
+    },
+    {
+      "id": "invite-ellen",
+      "user": "invite Ellen, ellen@example.com",
+      "expected_calls": [
+        { "method": "POST", "path": "/invites", "body": { "email": "ellen@example.com", "display_name": "Ellen" } }
+      ],
+      "notes": "Show the lhi_ token once so they can share it. Do not email anyone yourself."
+    },
+    {
+      "id": "kroger-setup",
+      "user": "set up Kroger aisles",
+      "expected_calls": [
+        { "method": "GET", "path": "/me" },
+        { "method": "PUT", "path": "/kroger-aisles", "body": { "location_id": "<Kroger locationId>" } }
+      ],
+      "notes": "If kroger_aisles.enabled is already true, say so. Ask for the location id if they have not given one. Do not PUT until you have it."
+    },
+    {
+      "id": "out-of-paper-towels",
+      "user": "we're out of paper towels",
+      "expected_calls": [
+        { "method": "GET", "path": "/list" },
+        { "method": "POST", "path": "/items", "body": { "name": "paper towels" } }
+      ],
+      "notes": "Treat as an add. Skip if it is already on the list."
+    },
+    {
+      "id": "last-bought-bananas",
+      "user": "when did we last buy bananas at Costco",
+      "expected_calls": [
+        { "method": "GET", "path": "/history" }
+      ],
+      "notes": "Answer with last bought <date> at <store> from the matching purchase row."
+    }
+  ]
+}

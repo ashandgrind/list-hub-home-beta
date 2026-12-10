@@ -720,7 +720,7 @@ function openApiSpec(req: Request) {
       title: "List Hub Agent API",
       version: "1.4.0",
       description:
-        "Household list API for AI agents. Be proactive: offer to add what they mention, plan a store trip in aisle order, suggest restocks from history, and offer Kroger aisle setup. Authenticate with an lh_ agent token. GET / returns tips. Does not mint agent tokens or change passwords. Deprecated household_id / household keys are aliases of group_id / group.",
+        "Household list API for AI agents. Be proactive: offer to add what they mention, plan a store trip in aisle order, suggest restocks from history, and offer Kroger aisle setup. On first connect, tell the user first_run_brief from GET / or GET /me. Authenticate with an lh_ agent token. GET / returns tips. Does not mint agent tokens or change passwords. Deprecated household_id / household keys are aliases of group_id / group.",
     },
     servers: [{ url: base, description: "List Hub agent API" }],
     security: [{ AgentToken: [] }],
@@ -729,8 +729,8 @@ function openApiSpec(req: Request) {
       "/": {
         get: {
           tags: ["meta"],
-          summary: "API name, endpoints, and helper tips",
-          description: "Requires a token. Returns name, docs, endpoints, and tips (how to be a helpful List Hub agent).",
+          summary: "API name, endpoints, helper tips, and first-run brief",
+          description: "Requires a token. Returns name, docs, endpoints, tips, examples, and first_run_brief (what to tell the user after setup).",
           responses: {
             "200": { description: "Discovery" },
             "401": { $ref: "#/components/responses/Error" },
@@ -899,7 +899,7 @@ function openApiSpec(req: Request) {
         get: {
           tags: ["meta"],
           summary: "What this token can do",
-          description: "Group, lists, stores, Kroger aisle setup, capability (read or write), and scope (group or one list). household keys are deprecated aliases.",
+          description: "Group, lists, stores, Kroger aisle setup, capability (read or write), scope (group or one list), and first_run_brief. household keys are deprecated aliases.",
           responses: {
             "200": { description: "Token metadata", content: { "application/json": { schema: { $ref: "#/components/schemas/Me" } } } },
             "401": { $ref: "#/components/responses/Error" },
@@ -1090,6 +1090,7 @@ function openApiSpec(req: Request) {
             kroger_aisles: { $ref: "#/components/schemas/KrogerAisles" },
             lists: { type: "array", items: { type: "object" } },
             stores: { type: "array", items: { type: "object" } },
+            first_run_brief: { type: "string", description: "What to tell the user after setup and on first connect. 3 to 5 bullets, then ask which they want first." },
           },
         },
         ListsResult: {
@@ -1349,6 +1350,7 @@ async function tokenMe(token: AgentToken) {
       slug: s.slug,
       kind: s.kind,
     })),
+    first_run_brief: firstRunBrief(),
   };
 }
 
@@ -1375,8 +1377,21 @@ async function setKrogerLocation(token: AgentToken, locationId: unknown) {
   };
 }
 
+function firstRunBrief() {
+  return [
+    "You can now use List Hub with me. I can:",
+    "- Add things as they come up in conversation",
+    "- Build a trip list for a store in aisle order",
+    "- Tell you what you are low on, or last bought",
+    "- Set up Kroger aisle info",
+    "- Invite family",
+    "Which do you want first?",
+  ].join("\n");
+}
+
 function helperTips() {
   return [
+    "On first connect, tell the user first_run_brief from this response, then wait.",
     "Be proactive. If they mention food, a store, or a trip, offer the next step.",
     "Check GET /list before adding. Confirm before removing more than one item.",
     "For a store run, use GET /store-list?store=... so items are in aisle order.",
@@ -1520,6 +1535,7 @@ Deno.serve(async (req) => {
         name: "List Hub Agent API",
         docs: apiBase(req) + "/openapi.json",
         tips: helperTips(),
+        first_run_brief: firstRunBrief(),
         examples: [
           "add milk and eggs",
           "what do I need at Publix",

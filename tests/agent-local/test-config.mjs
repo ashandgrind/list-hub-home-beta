@@ -55,6 +55,29 @@ else results.push(["docs/AGENT_API.md no voice", "PASS", ""]);
 if (/the grocery List/.test(agentDocs)) results.push(["docs/AGENT_API.md list_id default", "FAIL", "still says default list_id is the grocery List"]);
 else results.push(["docs/AGENT_API.md list_id default", "PASS", ""]);
 
+const evalPath = join(repo, "tests/agent-eval/prompts.json");
+try {
+  const evalSrc = readFileSync(evalPath, "utf8");
+  const evalDoc = JSON.parse(evalSrc);
+  const prompts = evalDoc.prompts;
+  if (!Array.isArray(prompts) || prompts.length < 8 || prompts.length > 15) {
+    results.push(["tests/agent-eval/prompts.json count", "FAIL", `got ${prompts && prompts.length}`]);
+  } else results.push(["tests/agent-eval/prompts.json count", "PASS", ""]);
+  const bad = (prompts || []).find((p) => !p || !p.id || !p.user || !Array.isArray(p.expected_calls) || !p.expected_calls.length
+    || p.expected_calls.some((c) => !c || !/^(GET|POST|PUT|PATCH|DELETE)$/.test(c.method) || !String(c.path || "").startsWith("/")));
+  if (bad) results.push(["tests/agent-eval/prompts.json shape", "FAIL", `bad prompt ${bad && bad.id}`]);
+  else results.push(["tests/agent-eval/prompts.json shape", "PASS", ""]);
+  if (/\u2014|\u2013/.test(evalSrc)) results.push(["tests/agent-eval/prompts.json no dashes", "FAIL", "em or en dashes"]);
+  else results.push(["tests/agent-eval/prompts.json no dashes", "PASS", ""]);
+  const ids = new Set((prompts || []).map((p) => p.id));
+  if (ids.size !== (prompts || []).length) results.push(["tests/agent-eval/prompts.json unique ids", "FAIL", "duplicate id"]);
+  else results.push(["tests/agent-eval/prompts.json unique ids", "PASS", ""]);
+  if (!banned.find((re) => re.test(evalSrc))) results.push(["tests/agent-eval/prompts.json no banned refs", "PASS", ""]);
+  else results.push(["tests/agent-eval/prompts.json no banned refs", "FAIL", "matched a banned ref"]);
+} catch (err) {
+  results.push(["tests/agent-eval/prompts.json", "FAIL", String(err && err.message || err).slice(0, 200)]);
+}
+
 let failed = 0;
 for (const [name, status, why] of results) {
   if (status === "FAIL") failed++;

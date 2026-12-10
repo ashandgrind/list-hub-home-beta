@@ -6,6 +6,10 @@ A group can be a household, roommates, or a shop crew. The grocery category name
 
 ## How to be a great List Hub helper
 
+### Tell your user
+
+Right after setup, and the first time you connect (call `GET /me`), tell them in 3 to 5 short bullets what you can now do in List Hub. Then ask which they want first. Use `first_run_brief` from `GET /` or `GET /me`.
+
 Be proactive. When they mention food, a store, or a trip, offer the next step.
 
 - Offer to add what they mention (`POST /items`). Check `GET /list` first so you do not duplicate.
@@ -16,7 +20,9 @@ Be proactive. When they mention food, a store, or a trip, offer the next step.
 
 Things they can say: add milk and eggs; what do I need at Publix; plan my Costco run; what are we low on.
 
-`GET /` returns this guidance in `tips`, plus `examples`. The in-app copy-instructions (Menu, AI agents) say the same thing, then a compact endpoint list. Base URL once, relative paths after that.
+`GET /` returns this guidance in `tips`, plus `examples` and `first_run_brief`. `GET /me` also returns `first_run_brief`. The in-app copy-instructions (Menu, AI agents) say the same thing, then a compact endpoint list. Base URL once, relative paths after that.
+
+Eval fixture for how models follow this: [`tests/agent-eval/prompts.json`](../tests/agent-eval/prompts.json).
 
 Tokens are created in the app: **Menu > AI agents**. The plaintext token is shown **once**. Only a SHA-256 hash is stored. Each token has a **label** (defaults to its name). Items the token adds show that label as who added them, and a group member can tap the label in Menu > AI agents to rename it. Renaming relabels items the token already added, because the app shows the token's current label.
 
@@ -81,11 +87,11 @@ JSON errors are `{ "error": "<code>", "message": "..." }`.
 
 ### `GET /`
 
-Needs a token. Returns `{ name, docs, tips, examples, endpoints }`. `docs` is `{base}/openapi.json`. `tips` is how to be a helpful List Hub agent (proactive adds, store trip lists in aisle order, restocks from history, Kroger aisle setup, store order history they share). `examples` are short things a person can say.
+Needs a token. Returns `{ name, docs, tips, examples, first_run_brief, endpoints }`. `docs` is `{base}/openapi.json`. `tips` is how to be a helpful List Hub agent (proactive adds, store trip lists in aisle order, restocks from history, Kroger aisle setup, store order history they share). `examples` are short things a person can say. `first_run_brief` is what to tell the user after setup and on first connect.
 
 ### `GET /me`
 
-No query string. Returns the token (id, label, capability, scope, list_id, group_id, and deprecated household_id), the group (and deprecated household) name, `kroger_aisles` (`enabled`, `location_id`, `credentials_configured`), the lists this token can see, and the group stores. Use this before `GET /list` so you know whether the token is read-only or locked to one list, and whether aisle info is set up.
+No query string. Returns the token (id, label, capability, scope, list_id, group_id, and deprecated household_id), the group (and deprecated household) name, `kroger_aisles` (`enabled`, `location_id`, `credentials_configured`), the lists this token can see, the group stores, and `first_run_brief`. Use this before `GET /list` so you know whether the token is read-only or locked to one list, and whether aisle info is set up. On first connect, tell the user `first_run_brief`.
 
 ### `GET /stores`
 

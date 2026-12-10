@@ -2446,6 +2446,13 @@ function lhAuthRedirect() {
             var base = agentApiBaseUrl();
             return [
                 "How to be a great List Hub helper for " + agentHouseholdName(),
+                "Tell your user",
+                "Right after setup, and the first time you connect (call GET /me), tell them in 3 to 5 short bullets what you can now do in List Hub. Then ask which they want first. Use first_run_brief from GET /me, or say:",
+                "- Add things as they come up in conversation",
+                "- Build a trip list for a store in aisle order",
+                "- Tell them what they are low on, or last bought",
+                "- Set up Kroger aisle info",
+                "- Invite family",
                 "Be proactive. When they mention food, a store, or a trip, offer the next step. Check the list before adding. Confirm before removing more than one item. Use ids from your latest GET.",
                 "- If they mention something they need, offer to add it.",
                 "- If they are going to a store, offer a trip list in aisle order (GET /store-list?store=...).",
@@ -2464,7 +2471,7 @@ function lhAuthRedirect() {
                 "API",
                 "Base: " + base,
                 "Header (every call except GET /openapi.json): Authorization: Bearer <lh_ token from List Hub, Menu, AI agents>",
-                "Start with GET /me (read or write, whole group or one list). Writes show this token's label.",
+                "Start with GET /me (read or write, whole group or one list, plus first_run_brief). Writes show this token's label.",
                 "",
                 "GET /",
                 "GET /me",

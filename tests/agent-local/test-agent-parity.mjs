@@ -31,7 +31,18 @@ try {
     assert(r.json.tips.some((t) => /store-list/i.test(t)), "tips missing store-list");
     assert(r.json.tips.some((t) => /last bought/i.test(t)), "tips missing last bought");
     assert(Array.isArray(r.json.examples) && r.json.examples.includes("add milk and eggs"), `examples ${JSON.stringify(r.json.examples)}`);
+    assert(typeof r.json.first_run_brief === "string" && /Which do you want first/.test(r.json.first_run_brief), `first_run_brief ${r.json.first_run_brief}`);
+    assert(/Add things as they come up/.test(r.json.first_run_brief) && /Invite family/.test(r.json.first_run_brief), "first_run_brief missing bullets");
     assert(!JSON.stringify(r.json.tips).includes("\u2014") && !JSON.stringify(r.json.tips).includes("\u2013"), "tips have em or en dashes");
+    assert(!/\u2014|\u2013/.test(r.json.first_run_brief), "first_run_brief has em or en dashes");
+  });
+
+  await check("GET /me returns the same first_run_brief", async () => {
+    const root = await api("/");
+    const me = await api("/me");
+    assert(me.status === 200 && typeof me.json.first_run_brief === "string", `me ${JSON.stringify(me.json && { keys: Object.keys(me.json) })}`);
+    assert(me.json.first_run_brief === root.json.first_run_brief, "GET /me first_run_brief should match GET /");
+    assert(me.json.token && me.json.group, "me missing token/group");
   });
 
   await check("openapi 1.4.0 lists new household paths and no token management", async () => {

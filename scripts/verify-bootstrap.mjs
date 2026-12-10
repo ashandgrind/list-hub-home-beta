@@ -293,6 +293,9 @@ async function run(browserType, name) {
   if (!/GET \/me/.test(instructions)) fail("instructions missing GET /me");
   if (!/GET \/lists/.test(instructions)) fail("instructions missing GET /lists");
   if (!/^How to be a great List Hub helper/.test(instructions)) fail("instructions missing helper section");
+  if (!/^How to be a great List Hub helper[^\n]*\nTell your user\n/.test(instructions)) fail("instructions missing Tell your user near the top");
+  if (!/Add things as they come up in conversation/.test(instructions) || !/Invite family/.test(instructions)) fail("instructions missing first-run bullets");
+  if (!/first_run_brief/.test(instructions)) fail("instructions missing first_run_brief");
   if (!/add milk and eggs/.test(instructions) || !/plan my Costco run/.test(instructions)) fail("instructions missing example phrases");
   if ((instructions.match(/https?:\/\/\S+\/lh-agent-api/g) || []).length !== 1) fail("instructions should write the base URL once");
   if (!/oldest needs list/i.test(instructions)) fail("instructions missing oldest needs list default");
