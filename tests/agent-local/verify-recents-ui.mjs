@@ -1,6 +1,6 @@
 // Headless Chromium + WebKit check of Recents, Trip list, and aisle reorder
-// (phone viewport). Against the local stack. Writes screenshots to $OUT
-// (default /opt/cursor/artifacts/screenshots or tests/agent-local/out).
+// (phone viewports 375x667 and 390x844). Against the local stack. Writes
+// screenshots to $OUT (default /opt/cursor/artifacts/screenshots or tests/agent-local/out).
 // Run: node scripts/build.mjs && node tests/agent-local/verify-recents-ui.mjs
 import { createServer } from "node:http";
 import { readFileSync, existsSync, mkdirSync } from "node:fs";
@@ -39,8 +39,10 @@ async function tapOrClick(page, locator, touch) {
   else await page.mouse.click(x, y);
 }
 
+let nextPort = 54510;
+
 async function run(engine, tag, viewport, touch) {
-  const s = await startStack({ port: touch ? 54520 : 54510 });
+  const s = await startStack({ port: nextPort++ });
   const browser = await engine.launch();
   try {
     const add = await fetch(`${s.apiBase}/items`, {
@@ -106,12 +108,38 @@ async function run(engine, tag, viewport, touch) {
       throw err;
     }
 
-    await page.waitForSelector("#recents, #items .item", { timeout: 12000 }).catch(() => {});
+    await page.waitForSelector("#recents .item, #items .item", { timeout: 12000 }).catch(() => {});
     const recents = await page.locator("#recents").count();
     const recentsText = recents ? await page.locator("#recents .group-title span").textContent() : "";
     record(`${tag}: Recents section is on the list`, recents > 0 && /Recents/.test(recentsText || ""), `recents="${recentsText}"`);
     const plan = await page.locator("#plan-btn").textContent();
     record(`${tag}: bottom bar says Trip list`, /Trip list/.test(plan || ""), `plan="${plan}"`);
+
+    await page.evaluate(() => window.scrollTo(0, document.documentElement.scrollHeight));
+    await page.waitForTimeout(250);
+    const overlap = await page.evaluate(() => {
+      const item = document.querySelector("#recents .item:last-of-type") || document.querySelector("#recents");
+      const bar = document.getElementById("plan-bar");
+      const app = document.getElementById("app");
+      if (!item || !bar || bar.classList.contains("hidden")) return { ok: false, why: "missing recents or bar" };
+      const ir = item.getBoundingClientRect();
+      const br = bar.getBoundingClientRect();
+      const gap = br.top - ir.bottom;
+      return {
+        ok: gap >= -1 && ir.height > 8,
+        gap,
+        itemBottom: Math.round(ir.bottom),
+        barTop: Math.round(br.top),
+        pad: app ? getComputedStyle(app).paddingBottom : "",
+        barH: getComputedStyle(document.documentElement).getPropertyValue("--plan-bar-h").trim(),
+        has: app && app.classList.contains("has-plan-bar"),
+      };
+    });
+    record(
+      `${tag}: last Recents row sits above the Trip list bar`,
+      !!overlap.ok,
+      `gap=${overlap.gap} itemBottom=${overlap.itemBottom} barTop=${overlap.barTop} pad=${overlap.pad} --plan-bar-h=${overlap.barH} has=${overlap.has} ${overlap.why || ""}`.trim(),
+    );
     await page.screenshot({ path: join(OUT, `${tag}-01-recents.png`) });
 
     await tapOrClick(page, page.locator("#plan-btn"), touch);
@@ -123,7 +151,22 @@ async function run(engine, tag, viewport, touch) {
     await page.waitForTimeout(300);
 
     await tapOrClick(page, page.locator("#menu-btn"), touch);
-    await page.waitForSelector("#aisle-list, #aisle-sec", { timeout: 8000 }).catch(() => {});
+    await page.waitForSelector("#agent-instructions, #aisle-list, #aisle-sec", { timeout: 8000 }).catch(() => {});
+    const instr = await page.locator("#agent-instructions").inputValue().catch(() => "");
+    const rulesOk = [
+      "1. Read before you write",
+      "2. Never say you added",
+      "3. Make only the calls",
+      "4. Use ids from your latest GET",
+      "5. Confirm before removing",
+      "6. You cannot delete or rename lists or groups",
+      "7. Do not invent items",
+    ].every((r) => instr.includes(r));
+    record(
+      `${tag}: Copy AI instructions name GET /recents, one-off, and 7 rules`,
+      /GET \/recents/.test(instr) && /one-off snag/.test(instr) && /POST \/trips\/\{id\}\/items/.test(instr) && rulesOk,
+      instr ? instr.slice(0, 160) : "no instructions textarea",
+    );
     const aisleRows = await page.locator("#aisle-list .aisle-row").count();
     record(`${tag}: aisle editor is a drag list`, aisleRows >= 3, `rows=${aisleRows}`);
     await page.locator("#aisle-sec").scrollIntoViewIfNeeded().catch(() => {});
@@ -136,9 +179,17 @@ async function run(engine, tag, viewport, touch) {
   }
 }
 
+const jobs = [
+  [chromium, "chromium-375x667", { width: 375, height: 667 }],
+  [chromium, "chromium-390x844", { width: 390, height: 844 }],
+  [webkit, "webkit-375x667", { width: 375, height: 667 }],
+  [webkit, "webkit-390x844", { width: 390, height: 844 }],
+];
+
 try {
-  await run(chromium, "chromium-mobile-390x844", { width: 390, height: 844 }, true);
-  await run(webkit, "webkit-mobile-390x844", { width: 390, height: 844 }, true);
+  for (const [engine, tag, viewport] of jobs) {
+    await run(engine, tag, viewport, true);
+  }
 } finally {
   site.close();
 }

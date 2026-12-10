@@ -526,7 +526,7 @@ function lhAuthRedirect() {
     }
 
     function y(e) {
-        document.documentElement.className = "", l("#splash").classList.toggle("hidden", "splash" !== e), l("#gate").classList.toggle("hidden", "gate" !== e), l("#setup") && l("#setup").classList.toggle("hidden", "setup" !== e), l("#app").classList.toggle("hidden", "app" !== e), w.view = e
+        document.documentElement.className = "", l("#splash").classList.toggle("hidden", "splash" !== e), l("#gate").classList.toggle("hidden", "gate" !== e), l("#setup") && l("#setup").classList.toggle("hidden", "setup" !== e), l("#app").classList.toggle("hidden", "app" !== e), w.view = e, syncPlanBarPad()
     }
 
     // The signed-in member's group, from lh_bootstrap. Never hardcoded.
@@ -1417,6 +1417,25 @@ function lhAuthRedirect() {
         return '<article class="item' + ("needed" !== e.status ? " checked" : "") + (o ? " wish-item" : "") + '" data-id="' + e.id + '"><button class="check-btn" type="button" data-act="toggle" aria-label="Got it">✓</button><div class="item-body"' + (o ? ' data-act="detail" role="button" tabindex="0"' : "") + '>' + LHRename.nameRowHtml(e.name, o, h) + '<div class="item-meta"><span class="badge cat' + ("local" === e.category_source ? " guess" : "") + '" data-act="cat" title="Tap to change category">' + (cat.subEmoji || cat.emoji || "📦") + " " + h(o ? cat.label : cat.chip || cat.section) + "</span>" + (e.qty ? '<span class="badge">' + h(e.qty) + "</span>" : "") + (t ? '<span class="badge">' + h(t.name) + "</span>" : "") + (e.preferred_source ? '<span class="badge">' + h(e.preferred_source) + "</span>" : "") + (e.discreet ? '<span class="badge discreet">Discreet</span>' : "") + (n ? '<span class="badge who">' + h(n) + "</span>" : "") + (i ? '<span class="badge deal">Best $' + h(money(i.price)) + "</span>" : "") + (z ? '<span class="badge search">' + h(z) + "</span>" : "") + (o ? '<span class="badge more">Details</span>' : "") + '</div>' + rpLine(e) + '</div>' + (o ? '<button class="find-btn" type="button" data-act="findopts" aria-label="Find options">🔎</button>' : "") + '<button class="x-btn" type="button" data-act="del" aria-label="Delete">✕</button></article>'
     }
 
+    function syncPlanBarPad() {
+        var bar = l("#plan-bar"),
+            app = l("#app");
+        if (!app) return;
+        var on = !!(bar && !bar.classList.contains("hidden") && "app" === w.view);
+        app.classList.toggle("has-plan-bar", on);
+        if (!on) {
+            document.documentElement.style.removeProperty("--plan-bar-h");
+            return
+        }
+        var apply = function() {
+            if (!bar || bar.classList.contains("hidden")) return;
+            var h = Math.ceil(bar.getBoundingClientRect().height);
+            if (h > 0) document.documentElement.style.setProperty("--plan-bar-h", h + "px")
+        };
+        apply();
+        requestAnimationFrame(apply)
+    }
+
     function se() {
         if (w.member) {
             l("#who-line").textContent = "Signed in as " + w.displayName + ((w.groupName || w.householdName) ? " · " + (w.groupName || w.householdName) : "");
@@ -1599,6 +1618,7 @@ function lhAuthRedirect() {
                 m && (m.onclick = ce)
             } else d.innerHTML = '<div class="empty">' + ("wish" === w.kind ? "Wishlist is empty. Add things you’d like someday." : "Nothing on the List. Add what you need — we’ll sort it.") + "</div>"
         }
+        syncPlanBarPad()
     }
     async function ce() {
         var e = K(w.kind).filter(function(e) {
@@ -2234,6 +2254,8 @@ function lhAuthRedirect() {
     }, l("#menu-btn") && (l("#menu-btn").onclick = function() {
         openAgentSettings()
     });
+    window.addEventListener("resize", syncPlanBarPad);
+    window.visualViewport && window.visualViewport.addEventListener("resize", syncPlanBarPad);
     var ue = null;
 
     function he() {

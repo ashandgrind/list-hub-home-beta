@@ -285,8 +285,17 @@ select {
 .app {
     max-width: 720px;
     margin: 0 auto;
-    padding: 12px 14px 120px;
+    padding: 12px 14px calc(16px + var(--safe-b));
     padding-top: calc(12px + var(--safe-t))
+}
+
+.app.has-plan-bar {
+    padding-bottom: calc(var(--plan-bar-h, 72px) + var(--safe-b))
+}
+
+.app.has-plan-bar #items .item,
+.app.has-plan-bar #recents {
+    scroll-margin-bottom: calc(var(--plan-bar-h, 72px) + var(--safe-b))
 }
 
 .top {

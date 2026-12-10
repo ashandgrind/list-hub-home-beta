@@ -54,6 +54,28 @@ if (/voice|speech-to-text|transcri/i.test(agentDocs)) results.push(["docs/AGENT_
 else results.push(["docs/AGENT_API.md no voice", "PASS", ""]);
 if (/the grocery List/.test(agentDocs)) results.push(["docs/AGENT_API.md list_id default", "FAIL", "still says default list_id is the grocery List"]);
 else results.push(["docs/AGENT_API.md list_id default", "PASS", ""]);
+if (/do not deploy/i.test(handoff)) results.push(["docs/HANDOFF.md no do-not-deploy", "FAIL", "stale do not deploy line"]);
+else results.push(["docs/HANDOFF.md no do-not-deploy", "PASS", ""]);
+
+const appSrc = readFileSync(join(repo, "app.js"), "utf8");
+const snipStart = appSrc.indexOf("function agentInstructionsSnippet()");
+const snipEnd = appSrc.indexOf("function formatOpenListMarkdown", snipStart);
+const snip = snipStart >= 0 && snipEnd > snipStart ? appSrc.slice(snipStart, snipEnd) : "";
+const rules = [
+  "1. Read before you write",
+  "2. Never say you added",
+  "3. Make only the calls",
+  "4. Use ids from your latest GET",
+  "5. Confirm before removing",
+  "6. You cannot delete or rename lists or groups",
+  "7. Do not invent items",
+];
+const missingRule = rules.find((r) => !snip.includes(r));
+if (!snip) results.push(["app.js copy AI instructions", "FAIL", "agentInstructionsSnippet missing"]);
+else if (missingRule) results.push(["app.js copy AI instructions 7 rules", "FAIL", `missing ${missingRule}`]);
+else if (!/GET \/recents/.test(snip)) results.push(["app.js copy AI instructions recents", "FAIL", "missing GET /recents"]);
+else if (!/one-off snag/.test(snip) || !/POST \/trips\/\{id\}\/items/.test(snip)) results.push(["app.js copy AI instructions one-off", "FAIL", "missing one-off trip items"]);
+else results.push(["app.js copy AI instructions recents, one-off, 7 rules", "PASS", ""]);
 
 const evalPath = join(repo, "tests/agent-eval/prompts.json");
 try {
