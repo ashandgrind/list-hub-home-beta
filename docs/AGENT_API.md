@@ -6,21 +6,22 @@ A group can be a household, roommates, or a shop crew. The grocery category name
 
 ## How to be a great List Hub helper
 
-### Tell your user
+### First connect
 
-Right after setup, and the first time you connect (call `GET /me`), tell them in 3 to 5 short bullets what you can now do in List Hub. Then ask which they want first. Use `first_run_brief` from `GET /` or `GET /me`.
+Your first action is always `GET /me`. Tell the user `first_run_brief` from that response, speaking to them (`I can ...`), then ask which they want first. Do not add or change anything until they pick. Do this once per conversation.
 
-Be proactive. When they mention food, a store, or a trip, offer the next step.
+### Rules
 
-- Offer to add what they mention (`POST /items`). Check `GET /list` first so you do not duplicate.
-- Offer a store trip list in aisle order (`GET /store-list?store=...`).
-- Use `GET /history` and `GET /repurchase` to suggest restocks. When you know it, say `last bought <date> at <store>`.
-- If `GET /me` shows `kroger_aisles.enabled` false, offer to set up Kroger aisle info.
-- If they share a store order history (paste, email, or file), offer to turn it into list items. Do not scrape store sites.
+- Read before you write. Before adding, call `GET /list?format=json&status=open`. Skip what is already on it.
+- Never say you added, marked, removed, or invited until that write came back ok. After `GET /list`, the next step is the write itself.
+- Confirm before removing or clearing more than one item. Never use `clear-done` to empty a list.
+- For a store run, `GET /store-list?store=...` then `POST /trips` with `store` and those item ids.
+- Restocks: `GET /repurchase` (it includes last purchase dates). Say `last bought <Mon D> at <store>`.
+- Invites: `POST /invites` returns an `lhi_` token once. Show it. Do not email anyone.
 
 Things they can say: add milk and eggs; what do I need at Publix; plan my Costco run; what are we low on.
 
-`GET /` returns this guidance in `tips`, plus `examples` and `first_run_brief`. `GET /me` also returns `first_run_brief`. The in-app copy-instructions (Menu, AI agents) say the same thing, then a compact endpoint list. Base URL once, relative paths after that.
+`GET /` returns `tips`, `examples`, and `first_run_brief`. `GET /me` also returns `first_run_brief`. The in-app copy-instructions (Menu, AI agents) say the same thing, then a compact endpoint list. Base URL once, relative paths after that.
 
 Eval fixture for how models follow this: [`tests/agent-eval/prompts.json`](../tests/agent-eval/prompts.json).
 
@@ -87,11 +88,11 @@ JSON errors are `{ "error": "<code>", "message": "..." }`.
 
 ### `GET /`
 
-Needs a token. Returns `{ name, docs, tips, examples, first_run_brief, endpoints }`. `docs` is `{base}/openapi.json`. `tips` is how to be a helpful List Hub agent (proactive adds, store trip lists in aisle order, restocks from history, Kroger aisle setup, store order history they share). `examples` are short things a person can say. `first_run_brief` is what to tell the user after setup and on first connect.
+Needs a token. Returns `{ name, docs, tips, examples, first_run_brief, endpoints }`. `docs` is `{base}/openapi.json`. `tips` is how to be a helpful List Hub agent (first connect, read before write, store trip lists, restocks). `examples` are short things a person can say. `first_run_brief` is what to tell the user on first connect.
 
 ### `GET /me`
 
-No query string. Returns the token (id, label, capability, scope, list_id, group_id, and deprecated household_id), the group (and deprecated household) name, `kroger_aisles` (`enabled`, `location_id`, `credentials_configured`), the lists this token can see, the group stores, and `first_run_brief`. Use this before `GET /list` so you know whether the token is read-only or locked to one list, and whether aisle info is set up. On first connect, tell the user `first_run_brief`.
+No query string. Returns the token (id, label, capability, scope, list_id, group_id, and deprecated household_id), the group (and deprecated household) name, `kroger_aisles` (`enabled`, `location_id`, `credentials_configured`), the lists this token can see, the group stores, and `first_run_brief`. First action of a conversation. Tell the user `first_run_brief` and wait until they pick. Then use this to know whether the token is read-only or locked to one list, and whether aisle info is set up.
 
 ### `GET /stores`
 
@@ -253,7 +254,7 @@ Later MCP OAuth should mint rows in `list_hub.agent_tokens` with the same fields
 
 ## App: instructions for your AI
 
-Menu > AI agents shows a copyable "Instructions for your AI" block (built by `agentInstructionsSnippet()` in `app.js`). It opens with how to be a great List Hub helper, then a compact endpoint list. The base URL is written once; paths after that are relative. It uses the group name.
+Menu > AI agents shows a copyable "Instructions for your AI" block (built by `agentInstructionsSnippet()` in `app.js`). It opens with how to be a great List Hub helper, then first-connect, rules, common asks, and a compact endpoint list. The base URL is written once; paths after that are relative. It uses the group name.
 
 ## For agent developers: store aisles
 

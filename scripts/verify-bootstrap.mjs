@@ -293,9 +293,12 @@ async function run(browserType, name) {
   if (!/GET \/me/.test(instructions)) fail("instructions missing GET /me");
   if (!/GET \/lists/.test(instructions)) fail("instructions missing GET /lists");
   if (!/^How to be a great List Hub helper/.test(instructions)) fail("instructions missing helper section");
-  if (!/^How to be a great List Hub helper[^\n]*\nTell your user\n/.test(instructions)) fail("instructions missing Tell your user near the top");
-  if (!/Add things as they come up in conversation/.test(instructions) || !/Invite family/.test(instructions)) fail("instructions missing first-run bullets");
+  if (!/First connect/.test(instructions)) fail("instructions missing First connect near the top");
+  if (!/Add things the moment you mention them/.test(instructions) || !/Invite family so everyone shares one list/.test(instructions)) fail("instructions missing first-run bullets");
   if (!/first_run_brief/.test(instructions)) fail("instructions missing first_run_brief");
+  if (!/Read before you write/.test(instructions)) fail("instructions missing read-before-write");
+  if (!/Never use clear-done to empty a list/.test(instructions)) fail("instructions missing clear-done rule");
+  if (!/lhi_ token/.test(instructions)) fail("instructions missing lhi_ token");
   if (!/add milk and eggs/.test(instructions) || !/plan my Costco run/.test(instructions)) fail("instructions missing example phrases");
   if ((instructions.match(/https?:\/\/\S+\/lh-agent-api/g) || []).length !== 1) fail("instructions should write the base URL once");
   if (!/oldest needs list/i.test(instructions)) fail("instructions missing oldest needs list default");
@@ -306,7 +309,7 @@ async function run(browserType, name) {
   if (!/401/.test(instructions) || !/403/.test(instructions) || !/404/.test(instructions) || !/429/.test(instructions)) {
     fail("instructions missing error codes");
   }
-  if (/voice|speech|transcri/i.test(instructions)) fail("instructions still mention voice/transcription");
+  if (/\bvoice\b|speech-to-text|transcri/i.test(instructions)) fail("instructions still mention voice/transcription");
   if (/\u2014|\u2013/.test(instructions)) fail("instructions contain em or en dashes");
   await page.locator("#agent-instructions").scrollIntoViewIfNeeded();
   await page.screenshot({ path: join(outDir, "copy-instructions-" + name + ".png") });

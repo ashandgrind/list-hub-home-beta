@@ -720,7 +720,7 @@ function openApiSpec(req: Request) {
       title: "List Hub Agent API",
       version: "1.4.0",
       description:
-        "Household list API for AI agents. Be proactive: offer to add what they mention, plan a store trip in aisle order, suggest restocks from history, and offer Kroger aisle setup. On first connect, tell the user first_run_brief from GET / or GET /me. Authenticate with an lh_ agent token. GET / returns tips. Does not mint agent tokens or change passwords. Deprecated household_id / household keys are aliases of group_id / group.",
+        "Household list API for AI agents. First action is GET /me. Tell the user first_run_brief, then wait until they pick. Read GET /list before adding. Plan store trips with GET /store-list then POST /trips. Authenticate with an lh_ agent token. GET / returns tips and first_run_brief. Does not mint agent tokens or change passwords. Deprecated household_id / household keys are aliases of group_id / group.",
     },
     servers: [{ url: base, description: "List Hub agent API" }],
     security: [{ AgentToken: [] }],
@@ -1379,25 +1379,23 @@ async function setKrogerLocation(token: AgentToken, locationId: unknown) {
 
 function firstRunBrief() {
   return [
-    "You can now use List Hub with me. I can:",
-    "- Add things as they come up in conversation",
-    "- Build a trip list for a store in aisle order",
-    "- Tell you what you are low on, or last bought",
-    "- Set up Kroger aisle info",
-    "- Invite family",
+    "You are connected to List Hub. Here is what I can do for you now:",
+    "- Add things the moment you mention them, so nothing gets forgotten",
+    "- Build a trip list for a store in aisle order, so it is one pass through the store",
+    "- Tell you what you are low on, and when you last bought it",
+    "- Invite family so everyone shares one list",
     "Which do you want first?",
   ].join("\n");
 }
 
 function helperTips() {
   return [
-    "On first connect, tell the user first_run_brief from this response, then wait.",
-    "Be proactive. If they mention food, a store, or a trip, offer the next step.",
-    "Check GET /list before adding. Confirm before removing more than one item.",
-    "For a store run, use GET /store-list?store=... so items are in aisle order.",
-    "Use GET /history and GET /repurchase to suggest restocks. Say last bought <date> at <store> when you have it.",
-    "If GET /me shows kroger_aisles.enabled false, offer to set up Kroger aisle info.",
-    "If they share a store order history (paste, email, or file), offer to turn it into list items. Do not scrape store sites.",
+    "First action is always GET /me. Tell the user first_run_brief from this response, speaking as I can, then wait until they pick.",
+    "Read before you write. Before adding, call GET /list?format=json&status=open. Skip what is already on it.",
+    "Never say you added, marked, removed, or invited until that write came back ok.",
+    "For a store run, use GET /store-list?store=... so items are in aisle order, then POST /trips with store and those item ids.",
+    "Use GET /repurchase for restocks (it includes last purchase dates). Say last bought <Mon D> at <store>.",
+    "Confirm before removing or clearing more than one item. Never use clear-done to empty a list.",
   ];
 }
 
