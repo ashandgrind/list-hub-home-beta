@@ -111,6 +111,14 @@
         { "method": "GET", "path": "/stores/{id}/aisles" }
       ],
       "notes": "Use the store id from GET /stores. Report source: manual, learned, or default. GET /store-list?store=Publix is also fine if they want the items in that order."
+    },
+    {
+      "id": "import-publix-order",
+      "user": "import last week's Publix order: milk and bananas bought 2026-12-03",
+      "expected_calls": [
+        { "method": "POST", "path": "/purchases/import", "body": { "rows": [{ "item": "milk", "store": "Publix", "purchased_at": "2026-12-03" }, { "item": "bananas", "store": "Publix", "purchased_at": "2026-12-03" }] } }
+      ],
+      "notes": "POST /purchases/import writes history without checking items off the list. purchased_at is required. Do not POST /items/{id}/status bought for this."
     }
   ]
 }
