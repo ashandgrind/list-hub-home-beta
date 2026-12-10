@@ -25,6 +25,15 @@ const one = (q) => s.sql(q);
 try {
   console.log(`local db ${s.db}; migrations: ${s.applied.map((f) => f.split("/").pop()).join(", ")}`);
 
+  await check("GET / returns helper tips and examples", async () => {
+    const r = await api("/");
+    assert(r.status === 200 && Array.isArray(r.json.tips) && r.json.tips.length >= 4, `tips ${JSON.stringify(r.json)}`);
+    assert(r.json.tips.some((t) => /store-list/i.test(t)), "tips missing store-list");
+    assert(r.json.tips.some((t) => /last bought/i.test(t)), "tips missing last bought");
+    assert(Array.isArray(r.json.examples) && r.json.examples.includes("add milk and eggs"), `examples ${JSON.stringify(r.json.examples)}`);
+    assert(!JSON.stringify(r.json.tips).includes("\u2014") && !JSON.stringify(r.json.tips).includes("\u2013"), "tips have em or en dashes");
+  });
+
   await check("openapi 1.4.0 lists new household paths and no token management", async () => {
     const r = await fetch(`${s.apiBase}/openapi.json`).then((x) => x.json());
     assert(r.info.version === "1.4.0", `version ${r.info.version}`);

@@ -290,8 +290,11 @@ async function run(browserType, name) {
 
   const instructions = await page.locator("#agent-instructions").inputValue().catch(() => "");
   if (!instructions) fail("Copy-instructions textarea is empty");
-  if (!/GET \S+\/me/.test(instructions)) fail("instructions missing GET /me");
-  if (!/GET \S+\/lists/.test(instructions)) fail("instructions missing GET /lists");
+  if (!/GET \/me/.test(instructions)) fail("instructions missing GET /me");
+  if (!/GET \/lists/.test(instructions)) fail("instructions missing GET /lists");
+  if (!/^How to be a great List Hub helper/.test(instructions)) fail("instructions missing helper section");
+  if (!/add milk and eggs/.test(instructions) || !/plan my Costco run/.test(instructions)) fail("instructions missing example phrases");
+  if ((instructions.match(/https?:\/\/\S+\/lh-agent-api/g) || []).length !== 1) fail("instructions should write the base URL once");
   if (!/oldest needs list/i.test(instructions)) fail("instructions missing oldest needs list default");
   if (!/"list_id"/.test(instructions)) fail("instructions missing list_id");
   if (!/in_cart/.test(instructions) || !/bought/.test(instructions) || !/unavailable/.test(instructions)) {

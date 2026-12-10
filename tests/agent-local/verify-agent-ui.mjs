@@ -126,12 +126,15 @@ async function run(tag, viewport, touch, newLabel) {
 
     const text = await page.locator("#agent-instructions").inputValue().catch(() => "");
     const textChecks = [
-      ["mentions add (POST /items)", /POST \S+\/items\n/.test(text)],
+      ["mentions add (POST /items)", /POST \/items\n/.test(text)],
       ["mentions remove (POST /items/{id}/remove)", text.includes("/items/{id}/remove")],
       ["mentions status", text.includes("/items/{id}/status")],
-      ["mentions GET /me", text.includes("/me")],
-      ["mentions GET /lists", text.includes("/lists")],
-      ["mentions GET /", /GET https?:\/\/\S+\/lh-agent-api\/\n/.test(text)],
+      ["mentions GET /me", /GET \/me/.test(text)],
+      ["mentions GET /lists", /GET \/lists/.test(text)],
+      ["mentions GET /", /^GET \/$/m.test(text)],
+      ["helper section is first", /^How to be a great List Hub helper/.test(text)],
+      ["examples of things to say", /add milk and eggs/.test(text) && /plan my Costco run/.test(text)],
+      ["base URL once, then relative paths", (text.match(/https?:\/\/\S+\/lh-agent-api/g) || []).length === 1],
       ["add documents quantity, store and note", /"quantity"/.test(text) && /"store"/.test(text) && /"note"/.test(text)],
       ["documents list_id and oldest needs list default", /list_id/.test(text) && /oldest needs list/i.test(text)],
       ["documents field limits", /max 200/.test(text) && /max 60/.test(text) && /max 80/.test(text) && /max 240/.test(text)],
@@ -142,6 +145,7 @@ async function run(tag, viewport, touch, newLabel) {
       ["rule: confirm before removing more than one item", /confirm .*before removing more than one item/i.test(text)],
       ["no voice or transcription", text.length > 0 && !/voice|speech|transcri/i.test(text)],
       ["no em dash", text.length > 0 && !text.includes("\u2014")],
+      ["no en dash", text.length > 0 && !text.includes("\u2013")],
       ["no arrows", text.length > 0 && !/[\u2190-\u21FF]/.test(text)],
       ["no hardcoded Pollock", text.length > 0 && !/Pollock/.test(text)],
     ];

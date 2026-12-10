@@ -4,6 +4,20 @@ Any AI assistant (Grok Bot, ChatGPT, Claude, a custom agent) can do the same hou
 
 A group can be a household, roommates, or a shop crew. The grocery category name "Household" is unchanged.
 
+## How to be a great List Hub helper
+
+Be proactive. When they mention food, a store, or a trip, offer the next step.
+
+- Offer to add what they mention (`POST /items`). Check `GET /list` first so you do not duplicate.
+- Offer a store trip list in aisle order (`GET /store-list?store=...`).
+- Use `GET /history` and `GET /repurchase` to suggest restocks. When you know it, say `last bought <date> at <store>`.
+- If `GET /me` shows `kroger_aisles.enabled` false, offer to set up Kroger aisle info.
+- If they share a store order history (paste, email, or file), offer to turn it into list items. Do not scrape store sites.
+
+Things they can say: add milk and eggs; what do I need at Publix; plan my Costco run; what are we low on.
+
+`GET /` returns this guidance in `tips`, plus `examples`. The in-app copy-instructions (Menu, AI agents) say the same thing, then a compact endpoint list. Base URL once, relative paths after that.
+
 Tokens are created in the app: **Menu > AI agents**. The plaintext token is shown **once**. Only a SHA-256 hash is stored. Each token has a **label** (defaults to its name). Items the token adds show that label as who added them, and a group member can tap the label in Menu > AI agents to rename it. Renaming relabels items the token already added, because the app shows the token's current label.
 
 Tables live in schema `list_hub`. OpenAPI version: `1.4.0`. Setup from zero: [HANDOFF.md](HANDOFF.md).
@@ -67,7 +81,7 @@ JSON errors are `{ "error": "<code>", "message": "..." }`.
 
 ### `GET /`
 
-Needs a token. Returns `{ name, docs, endpoints }` so a client can discover the API. `docs` is `{base}/openapi.json`.
+Needs a token. Returns `{ name, docs, tips, examples, endpoints }`. `docs` is `{base}/openapi.json`. `tips` is how to be a helpful List Hub agent (proactive adds, store trip lists in aisle order, restocks from history, Kroger aisle setup, store order history they share). `examples` are short things a person can say.
 
 ### `GET /me`
 
@@ -233,7 +247,7 @@ Later MCP OAuth should mint rows in `list_hub.agent_tokens` with the same fields
 
 ## App: instructions for your AI
 
-Menu > AI agents shows a copyable "Instructions for your AI" block (built by `agentInstructionsSnippet()` in `app.js`). It is the same for every token and uses the group name.
+Menu > AI agents shows a copyable "Instructions for your AI" block (built by `agentInstructionsSnippet()` in `app.js`). It opens with how to be a great List Hub helper, then a compact endpoint list. The base URL is written once; paths after that are relative. It uses the group name.
 
 ## For agent developers: store aisles
 

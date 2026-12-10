@@ -720,7 +720,7 @@ function openApiSpec(req: Request) {
       title: "List Hub Agent API",
       version: "1.4.0",
       description:
-        "Household list API for AI agents. Read and write lists, items, stores, areas, trips, wishlist finds, recipes, barcode lookup, purchases, members, and invites. Authenticate with an lh_ agent token. Tokens may be read or write, and may cover a whole group or one list. Does not mint agent tokens or change passwords. Deprecated household_id / household keys are aliases of group_id / group.",
+        "Household list API for AI agents. Be proactive: offer to add what they mention, plan a store trip in aisle order, suggest restocks from history, and offer Kroger aisle setup. Authenticate with an lh_ agent token. GET / returns tips. Does not mint agent tokens or change passwords. Deprecated household_id / household keys are aliases of group_id / group.",
     },
     servers: [{ url: base, description: "List Hub agent API" }],
     security: [{ AgentToken: [] }],
@@ -729,8 +729,8 @@ function openApiSpec(req: Request) {
       "/": {
         get: {
           tags: ["meta"],
-          summary: "API name and endpoint list",
-          description: "Requires a token. Returns name, docs (openapi.json URL), and the list of endpoints.",
+          summary: "API name, endpoints, and helper tips",
+          description: "Requires a token. Returns name, docs, endpoints, and tips (how to be a helpful List Hub agent).",
           responses: {
             "200": { description: "Discovery" },
             "401": { $ref: "#/components/responses/Error" },
@@ -1375,6 +1375,17 @@ async function setKrogerLocation(token: AgentToken, locationId: unknown) {
   };
 }
 
+function helperTips() {
+  return [
+    "Be proactive. If they mention food, a store, or a trip, offer the next step.",
+    "Check GET /list before adding. Confirm before removing more than one item.",
+    "For a store run, use GET /store-list?store=... so items are in aisle order.",
+    "Use GET /history and GET /repurchase to suggest restocks. Say last bought <date> at <store> when you have it.",
+    "If GET /me shows kroger_aisles.enabled false, offer to set up Kroger aisle info.",
+    "If they share a store order history (paste, email, or file), offer to turn it into list items. Do not scrape store sites.",
+  ];
+}
+
 Deno.serve(async (req) => {
   if (req.method === "OPTIONS") return new Response("ok", { headers: corsHeaders(req) });
   const { url, path } = routePath(req);
@@ -1508,6 +1519,14 @@ Deno.serve(async (req) => {
       return json(req, 200, {
         name: "List Hub Agent API",
         docs: apiBase(req) + "/openapi.json",
+        tips: helperTips(),
+        examples: [
+          "add milk and eggs",
+          "what do I need at Publix",
+          "plan my Costco run",
+          "what are we low on",
+          "mark the milk bought",
+        ],
         endpoints: [
           "GET /me",
           "GET /list",
