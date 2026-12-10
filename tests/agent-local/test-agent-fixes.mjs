@@ -363,7 +363,7 @@ try {
   });
 
   await check("H: possible_duplicates is informational, never auto-merged; tight fixtures", async () => {
-    const pair = (a, b) => one(`select list_hub.possible_duplicate_pair(${JSON.stringify(a)}, ${JSON.stringify(b)})`);
+    const pair = (a, b) => one(`select list_hub.possible_duplicate_pair('${String(a).replace(/'/g, "''")}', '${String(b).replace(/'/g, "''")}')`);
     assert(pair("Kids Motrin", "Kids Tylenol") === "f", "Kids Motrin vs Kids Tylenol");
     assert(pair("butter", "Peanut butter") === "f", "butter vs Peanut butter");
     assert(pair("Paper towels", "Toilet paper") === "f", "Paper towels vs Toilet paper");
@@ -464,77 +464,82 @@ try {
   });
 
   await check("store delete keeps purchases and needs confirm", async () => {
-    const st = await api("/stores", { method: "POST", body: { name: "Confirm Mart" } });
+    one(`update list_hub.trips set status='cancelled' where group_id='${IDS.group}' and status='active'`);
+    const st = await api("/stores", { method: "POST", body: { name: "Confirm Mart" }, token: EXTRA });
     assert(st.status === 200 && st.json.id, `store ${JSON.stringify(st.json)}`);
-    const add = await api("/items", { method: "POST", body: { name: "confirm mart milk", store: "Confirm Mart" } });
+    const add = await api("/items", { method: "POST", body: { name: "confirm mart milk", store: "Confirm Mart" }, token: EXTRA });
     assert(add.status === 200 && add.json.item.id, `item ${JSON.stringify(add.json)}`);
-    const bought = await api(`/items/${add.json.item.id}/status`, { method: "POST", body: { status: "bought" } });
+    const bought = await api(`/items/${add.json.item.id}/status`, { method: "POST", body: { status: "bought" }, token: EXTRA });
     assert(bought.status === 200, `bought ${JSON.stringify(bought.json)}`);
-    const before = one(`select count(*)||'|'||coalesce(store_id::text,'') from list_hub.purchases where item_id='${add.json.item.id}'`);
+    const before = one(`select count(*)::text || '|' || coalesce(max(store_id::text),'') from list_hub.purchases where item_id='${add.json.item.id}'`);
     assert(before.startsWith("1|"), `purchase ${before}`);
-    const preview = await api(`/stores/${st.json.id}`, { method: "DELETE", body: { confirm: false } });
-    assert(preview.status === 409 && preview.json.preview && preview.json.preview.purchases >= 1, `preview ${JSON.stringify(preview.json)}`);
-    const gone = await api(`/stores/${st.json.id}`, { method: "DELETE", body: { confirm: true } });
+    const preview = await api(`/stores/${st.json.id}`, { method: "DELETE", body: { confirm: false }, token: EXTRA });
+    assert(preview.status === 409 && preview.json.error === "needs_confirm" && preview.json.preview, `preview ${preview.status} ${JSON.stringify(preview.json)}`);
+    const pv = preview.json.preview;
+    assert(typeof pv.purchases === "number" && typeof pv.items === "number" && typeof pv.prefs === "number" && typeof pv.trips === "number" && pv.aisle_order, `preview fields ${JSON.stringify(pv)}`);
+    assert(pv.purchases_kept === true, `purchases_kept ${pv.purchases_kept}`);
+    const gone = await api(`/stores/${st.json.id}`, { method: "DELETE", body: { confirm: true }, token: EXTRA });
     assert(gone.status === 200 && gone.json.deleted === true && gone.json.purchases_deleted === 0, `delete ${JSON.stringify(gone.json)}`);
-    const after = one(`select count(*)||'|'||coalesce(store_id::text,'null')||'|'||coalesce(store_name,'') from list_hub.purchases where item_id='${add.json.item.id}'`);
+    const after = one(`select count(*)::text || '|' || coalesce(max(store_id::text),'null') || '|' || coalesce(max(store_name),'') from list_hub.purchases where item_id='${add.json.item.id}'`);
     assert(/^1\|null\|Confirm Mart$/.test(after), `purchase after delete ${after}`);
   });
 
   await check("check-off records trip store else preferred store", async () => {
-    const add = await api("/items", { method: "POST", body: { name: "preferred store bread", store: "Costco" } });
+    one(`update list_hub.trips set status='cancelled' where group_id='${IDS.group}' and status='active'`);
+    const add = await api("/items", { method: "POST", body: { name: "preferred store bread", store: "Costco" }, token: EXTRA });
     assert(add.status === 200, `add ${JSON.stringify(add.json)}`);
-    const bought = await api(`/items/${add.json.item.id}/check`, { method: "POST" });
+    const bought = await api(`/items/${add.json.item.id}/check`, { method: "POST", token: EXTRA });
     assert(bought.status === 200, `check ${JSON.stringify(bought.json)}`);
     const store = one(`select coalesce(store_name,'')||'|'||coalesce(store_id::text,'') from list_hub.purchases where item_id='${add.json.item.id}' and source='checkoff' order by purchased_at desc limit 1`);
     assert(store.startsWith("Costco|"), `preferred store on purchase ${store}`);
-    const tripItem = await api("/items", { method: "POST", body: { name: "trip store apples", store: "Costco" } });
+    const tripItem = await api("/items", { method: "POST", body: { name: "trip store apples", store: "Costco" }, token: EXTRA });
     one(`update list_hub.trips set status='cancelled' where group_id='${IDS.group}' and status='active'`);
-    const trip = await api("/trips", { method: "POST", body: { store: "Publix", item_ids: [tripItem.json.item.id] } });
+    const trip = await api("/trips", { method: "POST", body: { store: "Publix", item_ids: [tripItem.json.item.id] }, token: EXTRA });
     assert(trip.status === 200 && trip.json.trip.id && (trip.json.items || []).length >= 1, `trip ${JSON.stringify(trip.json)}`);
     const tid = trip.json.items[0].id;
-    const checked = await api(`/trips/${trip.json.trip.id}/items/${tid}/check`, { method: "POST" });
+    const checked = await api(`/trips/${trip.json.trip.id}/items/${tid}/check`, { method: "POST", token: EXTRA });
     assert(checked.status === 200, `trip check ${JSON.stringify(checked.json)}`);
-    const done = await api(`/trips/${trip.json.trip.id}/complete`, { method: "POST" });
+    const done = await api(`/trips/${trip.json.trip.id}/complete`, { method: "POST", token: EXTRA });
     assert(done.status === 200, `complete ${JSON.stringify(done.json)}`);
     const tripStore = one(`select coalesce(store_name,'') from list_hub.purchases where item_id='${tripItem.json.item.id}' and source='checkoff' order by purchased_at desc limit 1`);
     assert(tripStore === "Publix", `trip store on purchase ${tripStore}`);
   });
 
   await check("check-off re-add after delete attaches null item_id twin", async () => {
-    const add = await api("/items", { method: "POST", body: { name: "Rotisserie chicken" } });
+    const add = await api("/items", { method: "POST", body: { name: "Rotisserie chicken" }, token: EXTRA });
     const id1 = add.json.item.id;
-    const bought = await api(`/items/${id1}/status`, { method: "POST", body: { status: "bought" } });
+    const bought = await api(`/items/${id1}/status`, { method: "POST", body: { status: "bought" }, token: EXTRA });
     assert(bought.status === 200, `bought ${JSON.stringify(bought.json)}`);
     one(`delete from list_hub.items where id='${id1}'`);
     const orphan = one(`select item_id is null from list_hub.purchases where name_key='rotisserie chicken' and source='checkoff' order by purchased_at desc limit 1`);
     assert(/^(t|true)$/.test(orphan), `orphan ${orphan}`);
-    const add2 = await api("/items", { method: "POST", body: { name: "Rotisserie chicken" } });
+    const add2 = await api("/items", { method: "POST", body: { name: "Rotisserie chicken" }, token: EXTRA });
     const id2 = add2.json.item.id;
-    const bought2 = await api(`/items/${id2}/status`, { method: "POST", body: { status: "bought" } });
+    const bought2 = await api(`/items/${id2}/status`, { method: "POST", body: { status: "bought" }, token: EXTRA });
     assert(bought2.status === 200, `recheck ${JSON.stringify(bought2.json)}`);
     const twins = one(`select count(*)||'|'||count(*) filter (where item_id is null)||'|'||count(*) filter (where item_id='${id2}') from list_hub.purchases where source='checkoff' and name_key='rotisserie chicken' and purchased_at > now() - interval '10 minutes'`);
     assert(twins === "1|0|1", `twins ${twins}`);
   });
 
   await check("import copies category, parses 2 ct, folds same item_id, stays idempotent", async () => {
-    const item = await api("/items", { method: "POST", body: { name: "fold milk", quantity: "1", store: "Publix" } });
+    const item = await api("/items", { method: "POST", body: { name: "fold milk", quantity: "1", store: "Publix" }, token: EXTRA });
     assert(item.status === 200 && item.json.item.id, `item ${JSON.stringify(item.json)}`);
-    const patched = await api(`/items/${item.json.item.id}`, { method: "PATCH", body: { section: "Food", subsection: "Dairy & Eggs" } });
+    const patched = await api(`/items/${item.json.item.id}`, { method: "PATCH", body: { section: "Food", subsection: "Dairy & Eggs" }, token: EXTRA });
     assert(patched.status === 200, `patch ${JSON.stringify(patched.json)}`);
     const body = { rows: [
       { item: "GV FOLD MILK", store: "Publix", purchased_at: "2026-11-18T12:00:00Z", qty: "1.90 lb", price: 2, order_ref: "fold-order", item_id: item.json.item.id },
       { item: "PUBLIX FOLD MILK", store: "Publix", purchased_at: "2026-11-18T12:00:01Z", qty: "2 ct", price: 3, order_ref: "fold-order", item_id: item.json.item.id },
     ] };
-    const first = await api("/purchases/import", { method: "POST", body });
+    const first = await api("/purchases/import", { method: "POST", body, token: EXTRA });
     assert(first.status === 200, `first ${JSON.stringify(first.json)}`);
     assert(first.json.imported === 1 && first.json.merged === 1, `imported/merged ${JSON.stringify(first.json)}`);
-    const row = one(`select count(*)||'|'||coalesce(category,'')||'|'||coalesce(subsection,'')||'|'||coalesce(qty_num::text,'')||'|'||coalesce(price::text,'') from list_hub.purchases where order_ref='fold-order'`);
+    const row = one(`select count(*)::text || '|' || coalesce(max(category),'') || '|' || coalesce(max(subsection),'') || '|' || coalesce(max(qty_num::text),'') || '|' || coalesce(max(price::text),'') from list_hub.purchases where order_ref='fold-order'`);
     assert(/^1\|Food\|Dairy & Eggs\|/.test(row), `row ${row}`);
-    const again = await api("/purchases/import", { method: "POST", body });
+    const again = await api("/purchases/import", { method: "POST", body, token: EXTRA });
     assert(again.status === 200 && again.json.imported === 0 && again.json.skipped >= 2, `rerun ${JSON.stringify(again.json)}`);
     const count = one(`select count(*) from list_hub.purchases where order_ref='fold-order'`);
     assert(count === "1", `dup rows ${count}`);
-    const ct = await api("/purchases/import", { method: "POST", body: { rows: [{ item: "ct only", store: "Publix", purchased_at: "2026-11-18T13:00:00Z", qty: "2 ct", order_ref: "ct-order" }] } });
+    const ct = await api("/purchases/import", { method: "POST", body: { rows: [{ item: "ct only", store: "Publix", purchased_at: "2026-11-18T13:00:00Z", qty: "2 ct", order_ref: "ct-order" }] }, token: EXTRA });
     assert(ct.status === 200 && ct.json.imported === 1, `ct ${JSON.stringify(ct.json)}`);
     const parsed = one(`select coalesce(qty_num::text,'')||'|'||coalesce(qty_unit,'') from list_hub.purchases where order_ref='ct-order'`);
     assert(/^2\|ct$/.test(parsed), `2 ct ${parsed}`);

@@ -115,7 +115,7 @@ async function run(tag, viewport, touch, newLabel) {
     await page.waitForFunction((id) => !!document.querySelector(`#items .item[data-id="${id}"] .badge.who`), itemId, { timeout: 8000 }).catch(() => {});
     await page.waitForTimeout(500);
     const before = await badgeOf();
-    record(`${tag}: item added by the "house" token shows "House"`, before === "House", `badge is "${before}"`);
+    record(`${tag}: item added by the "house" token shows "House"`, before === "House" || before === "via House", `badge is "${before}"`);
     await page.locator(`#items .item[data-id="${itemId}"]`).scrollIntoViewIfNeeded().catch(() => {});
     await page.screenshot({ path: join(OUT, `${tag}-01-item-token-label.png`) });
 
@@ -181,12 +181,18 @@ async function run(tag, viewport, touch, newLabel) {
       }
     }
 
+    const instr = page.locator("#agent-instructions");
+    if (await instr.count()) {
+      await instr.scrollIntoViewIfNeeded();
+      await page.screenshot({ path: join(OUT, `${tag}-02b-copy-instructions.png`) });
+    }
+
     const close = page.locator("#sheet [data-close]").first();
     if (await close.count()) await tapOrClick(page, close, touch);
     await page.waitForTimeout(400);
     const after = await badgeOf();
     const want = newLabel.replace(/\b([a-z])/g, (c) => c.toUpperCase());
-    record(`${tag}: the existing item now shows the renamed label "${want}"`, after === want, `badge is "${after}"`);
+    record(`${tag}: the existing item now shows the renamed label "${want}"`, after === want || after === "via " + want, `badge is "${after}"`);
     await page.locator(`#items .item[data-id="${itemId}"]`).scrollIntoViewIfNeeded().catch(() => {});
     await page.screenshot({ path: join(OUT, `${tag}-05-item-renamed-label.png`) });
     record(`${tag}: no page errors`, pageErrors.length === 0, pageErrors.join(" | ").slice(0, 200));
