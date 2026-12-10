@@ -745,7 +745,7 @@ function openApiSpec(req: Request) {
     openapi: "3.1.0",
     info: {
       title: "List Hub Agent API",
-      version: "1.7.0",
+      version: "1.8.0",
       description:
         "Household list API for AI agents. First action is GET /me. Tell the user first_run_brief, then wait until they pick. Read GET /list before adding. Plan store trips with GET /store-list then POST /trips. Authenticate with an lh_ agent token. GET / returns tips and first_run_brief. Does not mint agent tokens or change passwords. Deprecated household_id / household keys are aliases of group_id / group.",
     },
@@ -1188,6 +1188,8 @@ function openApiSpec(req: Request) {
             store_name: { type: ["string", "null"] },
             list_id: { type: ["string", "null"], format: "uuid" },
             one_off: { type: "boolean" },
+            name_key: { type: "string" },
+            canonical_name_key: { type: "string" },
           },
         },
         RepurchaseResult: {
@@ -1212,7 +1214,34 @@ function openApiSpec(req: Request) {
             snooze_until: { type: ["string", "null"], format: "date-time" },
             snoozed: { type: "boolean" },
             stale: { type: "boolean", description: "Days since last buy is more than max(3x interval, 45)" },
-            similar_newer: { type: ["string", "null"], description: "A similar item bought more recently; this name is rolled up" },
+            aliases: { type: "array", items: { type: "string" }, description: "Other names merged into this row via POST /aliases" },
+            possible_duplicates: {
+              type: "array",
+              items: { type: "string" },
+              description: "Informational. Names that share a word. Do not auto-merge; ask the user or POST /aliases.",
+            },
+          },
+        },
+        AliasesResult: {
+          type: "object",
+          properties: { aliases: { type: "array", items: { $ref: "#/components/schemas/Alias" } } },
+        },
+        Alias: {
+          type: "object",
+          properties: {
+            from: { type: "string" },
+            from_key: { type: "string" },
+            to: { type: "string" },
+            to_key: { type: "string" },
+            created_at: { type: "string", format: "date-time" },
+          },
+        },
+        AliasBody: {
+          type: "object",
+          required: ["from", "to"],
+          properties: {
+            from: { type: "string", description: "Name that should be treated as `to`" },
+            to: { type: "string", description: "Canonical name. Stats, last-bought, recents, and import matching follow this." },
           },
         },
         TripsResult: {
@@ -1276,7 +1305,8 @@ function openApiSpec(req: Request) {
             skip: {
               type: "array",
               items: { type: "string" },
-              description: "Skip rows whose item name contains any of these (e.g. membership, fuel, prescription). Callers should still pre-filter non-grocery lines.",
+              maxItems: 50,
+              description: "Skip rows whose item name contains any of these (e.g. membership, fuel, prescription). Cap 50. Callers should still pre-filter non-grocery lines.",
             },
           },
         },
@@ -1632,7 +1662,7 @@ function helperTips() {
     "Read before you write. Before adding, call GET /list?format=json&status=open. Skip what is already on it.",
     "Never say you added, marked, removed, or invited until that write came back ok.",
     "For a store run, use GET /store-list?store=... so items are in aisle order, then POST /trips with store and those item ids.",
-    "Use GET /recents for recently checked items (time, trip, store). Use GET /repurchase for restocks (it includes last purchase dates). Say last bought <Mon D> at <store>. POST /repurchase/{item}/snooze or /never to dismiss a nudge.",
+    "Use GET /recents for recently checked items (time, trip, store). Use GET /repurchase for restocks (it includes last purchase dates). Say last bought <Mon D> at <store>. possible_duplicates is a hint only: ask the user, then POST /aliases {from, to}. POST /repurchase/{item}/snooze or /never to dismiss a nudge on their behalf when they say so.",
     "Confirm before removing or clearing more than one item. Never use clear-done to empty a list.",
     "Rate limit is 60 requests per minute per IP and per token. A 429 includes a Retry-After header (seconds).",
     "POST /purchases/import writes backdated purchase history without checking items off the list. Receipt qty like 1.90 lb is stored as a number plus unit. dry_run returns matches without writing. skip drops membership/fuel/prescription lines. Unmatched rows still count as history.",
@@ -1818,6 +1848,9 @@ Deno.serve(async (req) => {
           "GET /repurchase",
           "POST /repurchase/{item}/snooze",
           "POST /repurchase/{item}/never",
+          "GET /aliases",
+          "POST /aliases",
+          "DELETE /aliases/{from}",
           "GET /prefs",
           "POST /purchases/import",
           "GET /lookup",

@@ -16,7 +16,7 @@ Your first action is always `GET /me`. Tell the user `first_run_brief` from that
 - Never say you added, marked, removed, or invited until that write came back ok. After `GET /list`, the next step is the write itself.
 - Confirm before removing or clearing more than one item. Never use `clear-done` to empty a list.
 - For a store run, `GET /store-list?store=...` then `POST /trips` with `store` and those item ids.
-- Restocks: `GET /repurchase` (it includes last purchase dates). Say `last bought <Mon D> at <store>`.
+- Restocks: `GET /repurchase` (it includes last purchase dates). Say `last bought <Mon D> at <store>`. `possible_duplicates` is a hint only. Ask the user if two names are the same, then `POST /aliases`. Snooze or never-ask on their behalf when they say so.
 - Invites: `POST /invites` returns an `lhi_` token once. Show it. Do not email anyone.
 
 Things they can say: add milk and eggs; what do I need at Publix; plan my Costco run; what are we low on.
@@ -27,7 +27,7 @@ Eval fixture for how models follow this: [`tests/agent-eval/prompts.json`](../te
 
 Tokens are created in the app: **Menu > AI agents**. The plaintext token is shown **once**. Only a SHA-256 hash is stored. Each token has a **label** (defaults to its name). Items the token adds show that label as who added them, and a group member can tap the label in Menu > AI agents to rename it. Renaming relabels items the token already added, because the app shows the token's current label.
 
-Tables live in schema `list_hub`. OpenAPI version: `1.7.0`. Setup from zero: [HANDOFF.md](HANDOFF.md).
+Tables live in schema `list_hub`. OpenAPI version: `1.8.0`. Setup from zero: [HANDOFF.md](HANDOFF.md).
 
 Phase one adds invite-only signup (self-serve is behind a flag, default off), several groups per person, list areas, a store walk-list endpoint, scoped tokens (read vs write, whole group vs one list), and optional Kroger aisle lookup. Existing `lh_` tokens stay group-wide write. JSON still includes deprecated `household_id` / `household` aliases. Later a remote MCP server with OAuth can mint the same token rows.
 
@@ -206,8 +206,9 @@ Recently checked items (time, trip, store). Includes list check-offs, not only t
 
 - `GET|POST /items/{id}/finds`, `POST /items/{id}/finds/{fid}/remove`
 - `GET|POST /items/{id}/find-request`, pause/resume/cancel
-- `GET /history?limit=50`, `GET /repurchase`, `POST /repurchase/signal`, `POST|DELETE /repurchase/{item}/snooze`, `POST|DELETE /repurchase/{item}/never`. History `limit` is up to 200; pass `before=` (`next_before` from the previous page) for the next page. Repurchase rows include `due`, `on_list`, `nudge`, `never_ask`, `stale`, and `similar_newer`. A nudge needs at least 3 purchases (2 gaps). It stops when days since last buy is more than about 3× the interval or 45 days, whichever is larger. A similar name bought more recently (shared word or lettuce/salad alias) rolls up to the newer name. Last bought and "usually lasts" use `purchased_at`, not insert time. List-scoped tokens only see names on that list. History is purchases whose `item_id` is on that list.
-- `POST /purchases/import` `{ "rows": [{ "item", "store", "purchased_at", "qty?", "price?", "order_ref?", "item_id?" }], "dry_run?", "skip?" }` (max 200). `qty` may be a string with a unit (`1.90 lb`) and is stored as `qty_num` plus `qty_unit`; it does not fail the row. `price` may be `0`. `order_ref` may be a store-plus-datetime string (max 200). Receipt names are matched to existing group items (normalized name key, contains/fuzzy, optional `item_id`). The response lists `matched`, `unmatched`, and `ambiguous`. Unmatched rows still write purchase history keyed by the normalized receipt name so they can show up as suggestions later; they do not create list items. `dry_run: true` returns that report without writing. `skip` is a list of name fragments (membership, fuel, prescription, …); callers should still filter non-grocery lines themselves. Writes last-bought / usually-lasts on **matched** items from `purchased_at`. Does **not** check items off the current list. Idempotent on `(group, order_ref, receipt name)` so re-runs do not double count. Rejects future dates.
+- `GET /history?limit=50`, `GET /repurchase`, `POST /repurchase/signal`, `POST|DELETE /repurchase/{item}/snooze`, `POST|DELETE /repurchase/{item}/never`. History `limit` is up to 200; pass `before=` (`next_before` from the previous page) for the next page. Repurchase rows include `due`, `on_list`, `nudge`, `never_ask`, `stale`, `aliases`, and `possible_duplicates`. A nudge needs at least 3 purchases (2 gaps). It stops when days since last buy is more than about 3× the interval or 45 days, whichever is larger. Shared-word `possible_duplicates` is informational only; do not auto-merge. Ask the user, then `POST /aliases { "from", "to" }`. Last bought and "usually lasts" use `purchased_at`, not insert time. List-scoped tokens only see names on that list. History is purchases whose `item_id` is on that list.
+- `GET /aliases`, `POST /aliases` `{ "from", "to" }` (write, group-wide; list-scoped tokens get `403`), `DELETE /aliases/{from}`. Aliases map one name key to a canonical name. Repurchase stats, last-bought, recents, and import matching follow them.
+- `POST /purchases/import` `{ "rows": [{ "item", "store", "purchased_at", "qty?", "price?", "order_ref?", "item_id?" }], "dry_run?", "skip?" }` (max 200). Write, group-wide only (`403` for list-scoped tokens). `qty` may be a string with a unit (`1.90 lb`) and is stored as `qty_num` plus `qty_unit`. `price` may be `0`. `order_ref` may be a store-plus-datetime string (max 200). A bare date `YYYY-MM-DD` is noon in `America/Chicago`. Auto-match is an exact normalized key or an alias only; otherwise pass `item_id`. Contains/fuzzy is not used to auto-match. Unmatched rows still write purchase history (no list item, no `item_prefs` row) and include `suggestions`. Duplicate lines of the same item in one order are summed. Per-row errors go in `rejected`; valid rows still write unless `dry_run`. `skip` is capped at 50. Does not overwrite `preferred_store_id` on existing prefs. Idempotent on `(group, order_ref, receipt name)` for a re-run of the same receipt. Does **not** check items off the current list.
 - `GET /prefs`, `PUT /prefs` `{ "name": "milk", "store": "Publix" }`
 - `GET /lookup?code=` (8-14 digits; UPCitemdb then Open Food Facts; does not add the item)
 - `POST /recipes/import` `{ "text" }` or `{ "url" }` returns ingredients; add them with `POST /items/batch`
@@ -236,6 +237,9 @@ No foreign keys, so the log outlives the item, list, and token. RLS: group membe
 | `lh_kroger_aisles(p_group_id uuid)` | `{ enabled, location_id, group_id }` |
 | `lh_repurchase_nudge(p_name text, p_action text)` | snooze / never / unsnooze / resume |
 | `lh_repurchase_muted()` | never-ask names for Menu undo |
+| `lh_item_aliases()` | current name aliases |
+| `lh_set_item_alias(p_from text, p_to text)` | treat `from` as `to` |
+| `lh_delete_item_alias(p_from text)` | undo an alias |
 
 Service role only: `lh_agent_remove_item(p_item_id uuid, p_token_id uuid)` and every other `public.lh_agent_*` function except `lh_agent_token_labels` (the app calls that; it checks `current_member_row`).
 

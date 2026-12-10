@@ -41,7 +41,7 @@
       "expected_calls": [
         { "method": "GET", "path": "/repurchase" }
       ],
-      "notes": "GET /repurchase includes last purchase dates. Say last bought <Mon D> at <store> and offer to add what is due. Do not also call GET /history unless a date is missing."
+      "notes": "GET /repurchase includes last purchase dates. Say last bought <Mon D> at <store> and offer to add what is due. possible_duplicates is a hint only; ask the user before POST /aliases. Do not also call GET /history unless a date is missing."
     },
     {
       "id": "mark-milk-bought",

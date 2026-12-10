@@ -1541,7 +1541,7 @@ function lhAuthRedirect() {
             var lowHtml = low.length ? '<section class="group" id="running-low"><div class="group-title"><span>Running low? · ' + low.length + "</span></div>" + low.map(function(x) {
                 var when = x.last_purchased_at ? new Date(x.last_purchased_at).toLocaleDateString(void 0, { month: "short", day: "numeric" }) : "";
                 var key = x.name_key || x.name;
-                return '<article class="item nudge" data-nudge-key="' + h(key) + '"><div class="item-body"><div class="item-name">' + h(x.name) + '</div><div class="item-last">' + h((when ? "Last bought " + when : "") + (x.last_store ? " at " + x.last_store : "")) + '</div></div><div class="nudge-actions"><button class="btn sm" type="button" data-nudge-add="' + h(x.name) + '">Add</button><button class="btn ghost sm" type="button" data-nudge-snooze="' + h(x.name) + '">Not now</button><button class="btn ghost sm" type="button" data-nudge-never="' + h(x.name) + '">Never ask</button></div></article>'
+                return '<article class="item nudge" data-nudge-key="' + h(key) + '"><div class="item-body"><div class="item-name">' + h(x.name) + '</div><div class="item-last">' + h((when ? "Last bought " + when : "") + (x.last_store ? " at " + x.last_store : "")) + '</div></div><div class="nudge-actions"><button class="btn sm" type="button" data-nudge-add="' + h(x.name) + '">Add</button><button class="btn ghost sm" type="button" data-nudge-snooze="' + h(x.name) + '">Not now</button><button class="btn ghost sm" type="button" data-nudge-never="' + h(x.name) + '">Never ask</button><button class="btn ghost sm" type="button" data-nudge-same="' + h(x.name) + '">Same as…</button></div></article>'
             }).join("") + "</section>" : "";
             var d = l("#items");
             if (n.length || low.length || tips) {
@@ -1653,6 +1653,9 @@ function lhAuthRedirect() {
                 });
                 u("#items [data-nudge-never]").forEach(function(btn) {
                     btn.onclick = function() { nudgeDismiss(btn.getAttribute("data-nudge-never"), "never") }
+                });
+                u("#items [data-nudge-same]").forEach(function(btn) {
+                    btn.onclick = function() { openSameAs(btn.getAttribute("data-nudge-same")) }
                 });
                 bindAiTips();
                 var m = l("#clear-done");
@@ -1942,8 +1945,12 @@ function lhAuthRedirect() {
             if (r.error || !Array.isArray(r.data)) return;
             var m = {};
             r.data.forEach(function(x) {
-                var k = x && rcNorm(x.name_key || x.name);
-                k && (!m[k] || m[k].last_purchased_at < x.last_purchased_at) && (m[k] = x)
+                if (!x) return;
+                var keys = [x.name_key, x.name].concat(Array.isArray(x.aliases) ? x.aliases : []);
+                keys.forEach(function(raw) {
+                    var k = rcNorm(raw);
+                    k && (!m[k] || m[k].last_purchased_at < x.last_purchased_at) && (m[k] = x)
+                });
             });
             rpMap = m, window.__lh.repurchase = m;
             try {
@@ -1951,6 +1958,12 @@ function lhAuthRedirect() {
                 w.mutedNudges = !muted.error && Array.isArray(muted.data) ? muted.data : []
             } catch (err) {
                 w.mutedNudges = w.mutedNudges || []
+            }
+            try {
+                var aliases = await _().rpc("lh_item_aliases");
+                w.itemAliases = !aliases.error && Array.isArray(aliases.data) ? aliases.data : []
+            } catch (err) {
+                w.itemAliases = w.itemAliases || []
             }
             w.member && se()
         } catch (e) {}
@@ -2025,23 +2038,17 @@ function lhAuthRedirect() {
         return w.trips.find(function(t) { return t.id === id }) || (w.recentTrips || []).find(function(t) { return t.id === id }) || null
     }
 
-    function rpTokens(name) {
-        var stop = { with: 1, from: 1, fresh: 1, organic: 1, shredded: 1, chopped: 1, diced: 1, sliced: 1, baby: 1, leaf: 1, leaves: 1 };
-        var alias = { lettuce: "salad-greens", salad: "salad-greens", salads: "salad-greens", greens: "salad-greens", romaine: "salad-greens" };
-        return p(name).split(/\s+/).filter(function(w) { return w.length >= 4 && !stop[w] }).map(function(w) { return alias[w] || w })
-    }
-    function rpSimilar(a, b) {
-        var A = rpTokens(a), B = rpTokens(b);
-        return A.some(function(t) { return B.indexOf(t) >= 0 })
-    }
     function runningLowItems() {
         if (!rpMap || "wish" === w.kind) return [];
         var on = {};
         $("needs").forEach(function(e) { on[p(e.name)] = 1 });
-        var rows = Object.keys(rpMap).map(function(k) { return rpMap[k] }).filter(Boolean);
+        var seen = {};
         var out = [];
-        rows.forEach(function(x) {
-            if (!x || !x.last_purchased_at || !(+x.interval_days >= 1)) return;
+        Object.keys(rpMap).forEach(function(k) {
+            var x = rpMap[k];
+            if (!x || seen[x.name_key || x.name]) return;
+            seen[x.name_key || x.name] = 1;
+            if (!x.last_purchased_at || !(+x.interval_days >= 1)) return;
             var n = +x.purchase_count || 0;
             if (n && n < 3) return;
             if (!x.confident) return;
@@ -2050,17 +2057,57 @@ function lhAuthRedirect() {
             var days = +x.days_since || 0, iv = +x.interval_days || 0;
             if (days < iv) return;
             if (x.stale || (iv >= 1 && days > Math.max(3 * iv, 45))) return;
-            var rolled = x.similar_newer;
-            if (!rolled) rows.forEach(function(y) {
-                if (y === x || !y.last_purchased_at) return;
-                if (new Date(y.last_purchased_at) > new Date(x.last_purchased_at) && rpSimilar(x.name, y.name)) rolled = y.name
-            });
-            if (rolled) return;
             if (on[p(x.name_key)] || on[p(x.name)]) return;
             out.push(x)
         });
         out.sort(function(a, b) { return (+b.days_since || 0) - (+a.days_since || 0) });
         return out.slice(0, 12)
+    }
+
+    function sameAsChoices(fromName) {
+        var fromKey = p(fromName), fromRow = rpFor(fromName);
+        var dups = {};
+        ((fromRow && fromRow.possible_duplicates) || []).forEach(function(n) { dups[p(n)] = 1 });
+        var seen = {}, names = [];
+        function add(name, hint) {
+            var k = p(name);
+            if (!k || k === fromKey || seen[k]) return;
+            seen[k] = 1;
+            names.push({ name: name, hint: !!hint || !!dups[k] });
+        }
+        Object.keys(rpMap || {}).forEach(function(k) {
+            var x = rpMap[k];
+            if (x && x.name) add(x.name, false);
+        });
+        $("needs").forEach(function(e) { add(e.name, false) });
+        names.sort(function(a, b) { return (b.hint ? 1 : 0) - (a.hint ? 1 : 0) || a.name.localeCompare(b.name) });
+        return names
+    }
+
+    function openSameAs(fromName) {
+        if (!fromName) return;
+        var names = sameAsChoices(fromName);
+        U('<div class="modal-top"><strong>Same as “' + h(fromName) + '”</strong><button class="btn ghost sm" data-close>Close</button></div><p class="hint" style="margin-top:0">Treat this as another item you already buy. Your AI can do this too. Ask if you are not sure.</p>' +
+            (names.length
+                ? '<div class="rc-list">' + names.map(function(x, i) {
+                    return '<div class="pick" data-same-to="' + h(x.name) + '"><div class="item-body"><div class="item-name">' + h(x.name) + "</div>" + (x.hint ? '<div class="item-meta">Might be the same</div>' : "") + "</div></div>"
+                }).join("") + "</div>"
+                : '<p class="hint">No other items yet.</p>'));
+        u("#sheet [data-same-to]").forEach(function(el) {
+            el.onclick = async function() {
+                var toName = el.getAttribute("data-same-to");
+                N();
+                try {
+                    var r = await _().rpc("lh_set_item_alias", { p_from: fromName, p_to: toName });
+                    if (r.error) return g(r.error.message, !0);
+                    if (r.data && r.data.ok === false) return g(r.data.message || r.data.error, !0);
+                    f("“" + fromName + "” is the same as “" + toName + "”.");
+                    await loadRepurchase()
+                } catch (err) {
+                    g(err && err.message, !0)
+                }
+            }
+        })
     }
 
     function tipDismissed(id) {
@@ -2743,7 +2790,7 @@ function lhAuthRedirect() {
                 "Rules for every request",
                 "1. Read before you write. Before adding anything, call GET /list?format=json&status=open. Skip anything already on it and say so, for example \"milk is already on the list\".",
                 "2. Never say you added, marked, removed, or invited anything until that call came back ok. Reading the list is not adding. After GET /list, your very next step is the write call itself (POST /items, POST /items/batch, or POST /items/{id}/status), before you write any reply. If you did not make the call, you did not do it.",
-                "3. Make only the calls the request needs. No repeat reads, no extra writes. Use only the endpoints listed below. There is no endpoint for tokens or passwords. DELETE is only for stores, trips, and resetting a store's aisle order.",
+                "3. Make only the calls the request needs. No repeat reads, no extra writes. Use only the endpoints listed below. There is no endpoint for tokens or passwords. DELETE is for stores, trips, aisle reset, restock snooze/never, and item aliases.",
                 "4. Use ids from your latest GET. Never guess an id, a store, or a Kroger location id. If you need one the user has not given, ask.",
                 "5. Confirm before removing or clearing more than one item, and wait for a yes. To clear a whole list, ask first. Never use clear-done to empty a list.",
                 "6. You cannot delete or rename lists or groups, remove members, make or revoke tokens, or change passwords. You can rename or delete a store (PATCH/DELETE /stores/{id}) and delete a trip (DELETE /trips/{id}). Say so in one friendly line and point them to the List Hub app, Menu, for the rest.",
@@ -2755,7 +2802,7 @@ function lhAuthRedirect() {
                 "- \"plan my Costco run\": GET /store-list?store=Costco, show it in order, then POST /trips with store and the item ids from that list. Offer restocks you can see are due there. To snag something not on the main list, POST /trips/{id}/items with { \"name\": \"batteries\" }.",
                 "- \"what did we just check off\": GET /recents. Each row has time, trip, and store. Use that for store order history matching.",
                 "- \"import last week's Publix order\": POST /purchases/import with rows of item, store, purchased_at. qty may be \"1.90 lb\". dry_run returns matches without writing. skip drops membership/fuel/prescription lines. Unmatched receipt names still write history. That does not check items off the list.",
-                "- \"what are we low on\": GET /repurchase (it includes last purchase dates, due, and on_list). Say \"last bought <Mon D> at <store>\" and offer to add what is due (nudge is true). To dismiss one, POST /repurchase/{item}/snooze (one usual interval, min 7 days) or /never. DELETE those paths to undo.",
+                "- \"what are we low on\": GET /repurchase (it includes last purchase dates, due, and on_list). Say \"last bought <Mon D> at <store>\" and offer to add what is due (nudge is true). possible_duplicates is a hint only; do not merge on your own. Ask the user if two names are the same, then POST /aliases { \"from\", \"to\" }. To dismiss one, POST /repurchase/{item}/snooze (one usual interval, min 7 days) or /never when they say so. DELETE those paths to undo.",
                 "- \"when did we last buy bananas at Costco\": GET /history, match the item and the store, and answer with that date and store.",
                 "- \"mark the milk bought\": GET /list, find the id of the item whose name matches (check the name before you use the id), POST /items/{id}/status with {\"status\":\"bought\"}.",
                 "- \"invite Ellen, ellen@example.com\": POST /invites with email and display_name. Show the lhi_ token once, in full, and tell them to share it with Ellen yourself. You did not email her.",
@@ -2800,7 +2847,10 @@ function lhAuthRedirect() {
                 "PUT /kroger-aisles   { \"location_id\": \"<Kroger locationId or null>\" }",
                 "GET /history?limit=50   optional before= cursor, limit up to 200",
                 "GET /recents",
-                "GET /repurchase   nudge is false when snoozed or never-ask",
+                "GET /repurchase   nudge is false when snoozed or never-ask. possible_duplicates is a hint; ask the user, then POST /aliases",
+                "GET /aliases",
+                "POST /aliases   { \"from\": \"shredded lettuce\", \"to\": \"Salad\" }  write, group-wide. Ask when unsure",
+                "DELETE /aliases/{from}",
                 "POST /repurchase/{item}/snooze   DELETE undoes",
                 "POST /repurchase/{item}/never   DELETE undoes",
                 "GET /trips   cancelled hidden unless ?include=cancelled",
@@ -3249,12 +3299,18 @@ function lhAuthRedirect() {
                 '<p class="hint" id="aisle-source"></p>' +
                 '<div class="aisle-editor" id="aisle-list" style="margin-top:8px"></div>' +
                 '<button type="button" class="btn sm" id="aisle-save-btn" style="margin-top:8px">Save aisle order</button></div>' +
-                '<div class="agent-sec" id="nudge-sec"><h3>Restock nudges</h3><p class="hint" style="margin-top:0">“Never ask” hides a Running low card for this group until you undo it here. “Not now” snoozes for one usual interval (at least 7 days).</p>' +
+                '<div class="agent-sec" id="nudge-sec"><h3>Restock nudges</h3><p class="hint" style="margin-top:0">“Never ask” hides a Running low card for this group until you undo it here. “Not now” snoozes for one usual interval (at least 7 days). “Same as…” treats two names as one item.</p>' +
                 ((w.mutedNudges || []).length
                     ? (w.mutedNudges || []).map(function(row) {
                         return '<div class="agent-row" data-nudge-muted="' + h(row.name_key || row.name) + '"><div class="agent-row-main"><strong>' + h(row.name || row.name_key) + '</strong></div><button type="button" class="btn ghost sm" data-nudge-resume="' + h(row.name || row.name_key) + '">Ask again</button></div>'
                     }).join("")
                     : '<p class="hint">No muted items.</p>') +
+                '<div class="group-title"><span>Same as</span></div>' +
+                ((w.itemAliases || []).length
+                    ? (w.itemAliases || []).map(function(row) {
+                        return '<div class="agent-row" data-alias-from="' + h(row.from_key || row.from) + '"><div class="agent-row-main"><strong>' + h(row.from) + '</strong> → ' + h(row.to) + '</div><button type="button" class="btn ghost sm" data-alias-undo="' + h(row.from) + '">Undo</button></div>'
+                    }).join("")
+                    : '<p class="hint">No aliases. Use Same as… on a Running low card, or ask your AI.</p>') +
                 "</div>" +
                 '<div class="agent-sec" id="household-sec"><h3>' + h(name) + "</h3>" + (who ? '<p class="hint" style="margin-top:0">Members: ' + who + "</p>" : "") + groupActions +
                 '<p class="hint" style="margin-top:0">Invite someone to this group. Add their email so only they can join, or leave it blank for a one-time link. Invites expire after 7 days or one use.</p>' +
@@ -3600,6 +3656,23 @@ function lhAuthRedirect() {
                         var r = await _().rpc("lh_repurchase_nudge", { p_name: name, p_action: "resume" });
                         if (r.error) return void f(inviteRpcError(r.error), 6e3);
                         f("Will ask about “" + name + "” again.");
+                        await loadRepurchase();
+                        openAgentSettings()
+                    } catch (err) {
+                        f(inviteRpcError(err), 6e3)
+                    } finally {
+                        btn.disabled = !1
+                    }
+                }
+            });
+            u("#nudge-sec [data-alias-undo]").forEach(function(btn) {
+                btn.onclick = async function() {
+                    var name = btn.getAttribute("data-alias-undo");
+                    btn.disabled = !0;
+                    try {
+                        var r = await _().rpc("lh_delete_item_alias", { p_from: name });
+                        if (r.error) return void f(inviteRpcError(r.error), 6e3);
+                        f("Undid “" + name + "” alias.");
                         await loadRepurchase();
                         openAgentSettings()
                     } catch (err) {

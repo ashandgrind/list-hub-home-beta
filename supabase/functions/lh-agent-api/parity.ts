@@ -53,6 +53,79 @@ const BATCH_MAX = 40;
 const FINDS_MAX = 40;
 const HISTORY_MAX = 200;
 const IMPORT_MAX = 200;
+const IMPORT_SKIP_MAX = 50;
+const IMPORT_TZ = "America/Chicago";
+
+function purchaseNameKey(s: string) {
+  return String(s || "").trim().toLowerCase().replace(/\s+/g, " ").slice(0, 120);
+}
+
+function chicagoToday(): string {
+  return new Date().toLocaleDateString("en-CA", { timeZone: IMPORT_TZ });
+}
+
+function parseImportDate(raw: unknown): { value: string } | { error: string; code: string } {
+  const s = String(raw ?? "").trim();
+  if (!s) return { error: "purchased_at must be an ISO date.", code: "bad_date" };
+  if (/^\d{4}-\d{2}-\d{2}$/.test(s)) {
+    if (s > chicagoToday()) return { error: "purchased_at cannot be in the future.", code: "future_date" };
+    return { value: s };
+  }
+  const at = new Date(s);
+  if (Number.isNaN(at.getTime())) return { error: "purchased_at must be an ISO date.", code: "bad_date" };
+  if (at.getTime() > Date.now() + 120_000) return { error: "purchased_at cannot be in the future.", code: "future_date" };
+  return { value: at.toISOString() };
+}
+
+function parseQtyParts(raw: string | null): { num: number | null; unit: string } {
+  if (!raw) return { num: null, unit: "" };
+  const m = String(raw).trim().match(/^([0-9]+(?:\.[0-9]+)?)\s*(.*)$/);
+  if (!m) return { num: null, unit: "" };
+  const num = Number(m[1]);
+  if (!Number.isFinite(num)) return { num: null, unit: "" };
+  return { num, unit: (m[2] || "").trim() };
+}
+
+type ImportCleanRow = {
+  item: string;
+  store: string;
+  purchased_at: string;
+  qty: string | null;
+  price: number | null;
+  order_ref: string | null;
+  item_id: string | null;
+  index: number;
+};
+
+function collapseImportRows(rows: ImportCleanRow[]): ImportCleanRow[] {
+  const out: ImportCleanRow[] = [];
+  const byKey = new Map<string, ImportCleanRow>();
+  for (const row of rows) {
+    if (!row.order_ref) {
+      out.push(row);
+      continue;
+    }
+    const key = row.order_ref + "\0" + purchaseNameKey(row.item);
+    const prev = byKey.get(key);
+    if (!prev) {
+      const copy = { ...row };
+      byKey.set(key, copy);
+      out.push(copy);
+      continue;
+    }
+    const a = parseQtyParts(prev.qty);
+    const b = parseQtyParts(row.qty);
+    if (a.num != null && b.num != null && a.unit.toLowerCase() === b.unit.toLowerCase()) {
+      const sum = Math.round((a.num + b.num) * 1000) / 1000;
+      prev.qty = (a.unit ? `${sum} ${a.unit}` : String(sum));
+    }
+    if (prev.price != null || row.price != null) {
+      prev.price = Math.round(((prev.price || 0) + (row.price || 0)) * 100) / 100;
+    }
+    if (!prev.item_id && row.item_id) prev.item_id = row.item_id;
+  }
+  return out;
+}
 
 export function uniqueEndpoints(list: string[]) {
   const seen = new Set<string>();
@@ -90,6 +163,9 @@ export function extraDiscoveryEndpoints() {
     "POST /repurchase/{item}/never",
     "DELETE /repurchase/{item}/snooze",
     "DELETE /repurchase/{item}/never",
+    "GET /aliases",
+    "POST /aliases",
+    "DELETE /aliases/{from}",
     "PUT /prefs",
   ];
 }
@@ -1061,7 +1137,7 @@ export async function handleParity(c: ParityCtx): Promise<Response | null> {
   }
 
   if (method === "POST" && path === "/purchases/import") {
-    const blocked = needWrite(c);
+    const blocked = needWrite(c) || needGroupWide(c, "import purchase history");
     if (blocked) return blocked;
     const body = await req.json().catch(() => ({}));
     const rows = Array.isArray(body?.rows) ? body.rows : Array.isArray(body) ? body : null;
@@ -1069,66 +1145,103 @@ export async function handleParity(c: ParityCtx): Promise<Response | null> {
     if (rows.length > IMPORT_MAX) return c.json(req, 400, { error: "limit", message: `import is limited to ${IMPORT_MAX} rows. Split a larger receipt into batches.` });
     const stores = await c.loadGroupStores(token.group_id);
     const names = stores.map((s: { name: string }) => s.name);
-    const skipIn = Array.isArray(body?.skip)
+    const skipIn = (Array.isArray(body?.skip)
       ? body.skip.map((s: unknown) => String(s || "").trim()).filter(Boolean)
-      : [];
+      : []).slice(0, IMPORT_SKIP_MAX);
     const dryRun = body?.dry_run === true || body?.dryRun === true;
-    const cleaned = [];
+    const cleaned: ImportCleanRow[] = [];
+    const rejected: { index: number; error: string; message: string }[] = [];
     for (let i = 0; i < rows.length; i++) {
       const row = rows[i] && typeof rows[i] === "object" ? rows[i] : {};
       const item = c.optionalText(row.item !== undefined ? row.item : row.name, "item", c.limits.name);
-      if ("error" in item || !item.value) return c.json(req, 400, { error: "bad_name", message: `rows[${i}]: item is required.` });
+      if ("error" in item || !item.value) {
+        rejected.push({ index: i, error: "bad_name", message: `rows[${i}]: item is required.` });
+        continue;
+      }
       const storeIn = c.optionalText(row.store, "store", 80);
-      if ("error" in storeIn || !storeIn.value) return c.json(req, 400, { error: "bad_store", message: `rows[${i}]: store is required.` });
+      if ("error" in storeIn || !storeIn.value) {
+        rejected.push({ index: i, error: "bad_store", message: `rows[${i}]: store is required.` });
+        continue;
+      }
       const store = await c.resolveStore(token.group_id, storeIn.value);
       if (!store) {
-        return c.json(req, 400, {
-          error: "unknown_store",
-          message: `rows[${i}]: No store named "${storeIn.value}". Known stores: ${names.join(", ") || "none"}.`,
-          stores: names,
-        });
+        rejected.push({ index: i, error: "unknown_store", message: `rows[${i}]: No store named "${storeIn.value}". Known stores: ${names.join(", ") || "none"}.` });
+        continue;
       }
-      const atRaw = row.purchased_at;
-      const at = new Date(String(atRaw || ""));
-      if (!atRaw || Number.isNaN(at.getTime())) return c.json(req, 400, { error: "bad_date", message: `rows[${i}]: purchased_at must be an ISO date.` });
-      if (at.getTime() > Date.now() + 120_000) return c.json(req, 400, { error: "future_date", message: `rows[${i}]: purchased_at cannot be in the future.` });
+      const at = parseImportDate(row.purchased_at);
+      if ("error" in at) {
+        rejected.push({ index: i, error: at.code, message: `rows[${i}]: ${at.error}` });
+        continue;
+      }
       const qtyRaw = row.qty !== undefined ? row.qty : row.quantity;
       const qty = c.optionalText(qtyRaw, "quantity", c.limits.qty);
-      if ("error" in qty) return c.json(req, 400, { error: "bad_quantity", message: `rows[${i}]: ${qty.error}` });
+      if ("error" in qty) {
+        rejected.push({ index: i, error: "bad_quantity", message: `rows[${i}]: ${qty.error}` });
+        continue;
+      }
       const orderRef = c.optionalText(row.order_ref, "order_ref", 200);
-      if ("error" in orderRef) return c.json(req, 400, { error: "bad_order_ref", message: `rows[${i}]: ${orderRef.error}` });
+      if ("error" in orderRef) {
+        rejected.push({ index: i, error: "bad_order_ref", message: `rows[${i}]: ${orderRef.error}` });
+        continue;
+      }
       let price: number | null = null;
       if (row.price !== undefined && row.price !== null && row.price !== "") {
         const n = typeof row.price === "number" ? row.price : Number(row.price);
-        if (!Number.isFinite(n) || n < 0 || n > 1_000_000) return c.json(req, 400, { error: "bad_price", message: `rows[${i}]: price must be a number from 0 to 1000000 (0 is allowed).` });
+        if (!Number.isFinite(n) || n < 0 || n > 1_000_000) {
+          rejected.push({ index: i, error: "bad_price", message: `rows[${i}]: price must be a number from 0 to 1000000 (0 is allowed).` });
+          continue;
+        }
         price = Math.round(n * 100) / 100;
       }
       let itemId: string | null = null;
       if (row.item_id) {
         const id = String(row.item_id).trim();
-        if (!UUID_RE.test(id)) return c.json(req, 400, { error: "bad_item_id", message: `rows[${i}]: item_id must be a uuid.` });
+        if (!UUID_RE.test(id)) {
+          rejected.push({ index: i, error: "bad_item_id", message: `rows[${i}]: item_id must be a uuid.` });
+          continue;
+        }
         itemId = id;
       }
       cleaned.push({
         item: item.value,
         store: store.id,
-        purchased_at: at.toISOString(),
+        purchased_at: at.value,
         qty: qty.value,
         price,
         order_ref: orderRef.value,
         item_id: itemId,
+        index: i,
+      });
+    }
+    const collapsed = collapseImportRows(cleaned);
+    if (!collapsed.length) {
+      return c.json(req, 200, {
+        ok: true,
+        dry_run: dryRun,
+        imported: 0,
+        skipped: 0,
+        matched: [],
+        unmatched: [],
+        ambiguous: [],
+        skipped_rows: [],
+        rejected,
+        purchases: [],
+        by: token.label,
       });
     }
     const { data, error } = await c.svc.rpc("lh_agent_import_purchases", {
       p_group_id: token.group_id,
-      p_rows: cleaned,
+      p_rows: collapsed.map(({ index: _i, ...row }) => row),
       p_by: token.label,
-      p_list_id: token.list_id || null,
+      p_list_id: null,
       p_dry_run: dryRun,
       p_skip: skipIn,
     });
     if (error) return rpcFail(c, error);
-    return c.json(req, 200, data);
+    const payload = data && typeof data === "object" ? { ...data } : {};
+    payload.rejected = [...rejected, ...(Array.isArray(payload.rejected) ? payload.rejected : [])];
+    payload.by = token.label;
+    return c.json(req, 200, payload);
   }
 
   if (method === "GET" && path === "/repurchase") {
@@ -1141,17 +1254,57 @@ export async function handleParity(c: ParityCtx): Promise<Response | null> {
       const snoozed = !!(row.snooze_until && Date.parse(String(row.snooze_until)) > Date.now());
       const neverAsk = !!row.never_ask;
       const stale = !!row.stale;
-      const rolled = row.similar_newer ? String(row.similar_newer) : "";
+      const dups = Array.isArray(row.possible_duplicates) ? row.possible_duplicates.map(String) : [];
+      const aliases = Array.isArray(row.aliases) ? row.aliases.map(String) : [];
       return {
         ...row,
         stale,
-        similar_newer: rolled || null,
-        nudge: !!(row.due && !row.on_list && !neverAsk && !snoozed && !stale && !rolled),
+        possible_duplicates: dups,
+        aliases,
+        nudge: !!(row.due && !row.on_list && !neverAsk && !snoozed && !stale),
         never_ask: neverAsk,
         snoozed,
       };
     });
     return c.json(req, 200, { items });
+  }
+
+  if (method === "GET" && path === "/aliases") {
+    const { data, error } = await c.svc.rpc("lh_agent_item_aliases", { p_group_id: token.group_id });
+    if (error) return rpcFail(c, error);
+    return c.json(req, 200, { aliases: data || [] });
+  }
+  if (method === "POST" && path === "/aliases") {
+    const blocked = needWrite(c) || needGroupWide(c, "manage item aliases");
+    if (blocked) return blocked;
+    const body = await req.json().catch(() => ({}));
+    const from = c.optionalText(body?.from, "from", c.limits.name);
+    const to = c.optionalText(body?.to, "to", c.limits.name);
+    if ("error" in from || !from.value) return c.json(req, 400, { error: "bad_name", message: ("error" in from ? from.error : "from is required.") });
+    if ("error" in to || !to.value) return c.json(req, 400, { error: "bad_name", message: ("error" in to ? to.error : "to is required.") });
+    const { data, error } = await c.svc.rpc("lh_agent_set_item_alias", {
+      p_group_id: token.group_id,
+      p_from: from.value,
+      p_to: to.value,
+      p_by: token.label,
+    });
+    if (error) return rpcFail(c, error);
+    if (data && data.ok === false) return c.json(req, 400, data);
+    return c.json(req, 200, { ...data, by: token.label });
+  }
+  const aliasDel = path.match(/^\/aliases\/([^/]+)$/i);
+  if (aliasDel && method === "DELETE") {
+    const blocked = needWrite(c) || needGroupWide(c, "manage item aliases");
+    if (blocked) return blocked;
+    let fromName = "";
+    try { fromName = decodeURIComponent(aliasDel[1] || "").trim(); } catch { fromName = (aliasDel[1] || "").trim(); }
+    if (!fromName) return c.json(req, 400, { error: "bad_name", message: "from is required." });
+    const { data, error } = await c.svc.rpc("lh_agent_delete_item_alias", {
+      p_group_id: token.group_id,
+      p_from: fromName,
+    });
+    if (error) return rpcFail(c, error);
+    return c.json(req, 200, { ...data, by: token.label });
   }
 
   const nudgeMatch = path.match(/^\/repurchase\/([^/]+)\/(snooze|never)$/i);
@@ -1515,7 +1668,7 @@ export function mergeOpenApiPaths(paths: Record<string, unknown>) {
       get: {
         tags: ["items"],
         summary: "Repurchase suggestions",
-        description: "Includes due, on_list, nudge, never_ask, and snooze_until. Nudge is false when snoozed or never-ask. Last bought and usually-lasts use purchased_at, not insert time. List-scoped tokens only see names on that list.",
+        description: "Includes due, on_list, nudge, never_ask, stale, aliases, and possible_duplicates. Nudge needs at least 3 purchases and is false when snoozed, never-ask, or stale (days since last buy > max(3x interval, 45)). possible_duplicates is informational (shared word); do not auto-merge. Ask the user, then POST /aliases. Last bought and usually-lasts use purchased_at. List-scoped tokens only see names on that list.",
         responses: { "200": { description: "Stats", content: { "application/json": { schema: { $ref: "#/components/schemas/RepurchaseResult" } } } }, "401": { $ref: "#/components/responses/Error" } },
       },
     },
@@ -1558,6 +1711,30 @@ export function mergeOpenApiPaths(paths: Record<string, unknown>) {
         responses: { ...ok, ...errs },
       },
     },
+    "/aliases": {
+      get: {
+        tags: ["items"],
+        summary: "Item name aliases for this group",
+        description: "Maps one name to a canonical name. Repurchase stats, last-bought, recents, and import matching follow aliases. List-scoped tokens may read.",
+        responses: { "200": { description: "Aliases", content: { "application/json": { schema: { $ref: "#/components/schemas/AliasesResult" } } } }, "401": { $ref: "#/components/responses/Error" } },
+      },
+      post: {
+        tags: ["items"],
+        summary: "Treat one item name as another",
+        description: "Write, group-wide tokens only. Body { from, to }. Ask the user when unsure. List-scoped tokens get 403.",
+        requestBody: jsonBody("AliasBody"),
+        responses: { ...ok, ...errs },
+      },
+    },
+    "/aliases/{from}": {
+      delete: {
+        tags: ["items"],
+        summary: "Remove an item alias",
+        description: "Write, group-wide tokens only. {from} is the alias name.",
+        parameters: [{ name: "from", in: "path", required: true, schema: { type: "string" } }],
+        responses: { ...ok, ...errs },
+      },
+    },
     "/prefs": {
       get: {
         tags: ["items"],
@@ -1570,7 +1747,7 @@ export function mergeOpenApiPaths(paths: Record<string, unknown>) {
       post: {
         tags: ["items"],
         summary: "Import backdated purchase history",
-        description: "Write tokens. Up to 200 rows of { item, store, purchased_at, qty?, price?, order_ref?, item_id? }. qty may be '1.90 lb' (stored as qty_num + qty_unit). price may be 0. order_ref may be a store-plus-datetime string (max 200). Matches receipt names to existing group items (normalized key, contains/fuzzy, optional item_id). Response has matched, unmatched, ambiguous. Unmatched rows are still stored as history by normalized name and do not create list items. dry_run: true returns the match report without writing. skip: string[] drops membership/fuel/prescription (or any) rows. Callers should also pre-filter non-grocery lines. Idempotent on (group, order_ref, receipt name). Rejects future dates. Matched items update last-bought / usually-lasts from purchased_at.",
+        description: "Write, group-wide tokens only (list-scoped 403). Up to 200 rows of { item, store, purchased_at, qty?, price?, order_ref?, item_id? }. qty may be '1.90 lb'. price may be 0. A bare date YYYY-MM-DD is noon in America/Chicago. Auto-match is exact normalized key or an alias only; otherwise pass item_id. Unmatched rows still write history and include suggestions (do not auto-match). Duplicate lines of the same item in one order are summed. Per-row errors go in rejected; valid rows still write unless dry_run. skip is capped at 50. Does not change preferred_store_id on existing prefs or create prefs for unmatched names.",
         requestBody: jsonBody("ImportBody"),
         responses: { "200": { description: "Import result", content: { "application/json": { schema: { $ref: "#/components/schemas/ImportResult" } } } }, ...errs },
       },

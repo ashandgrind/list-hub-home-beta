@@ -35,6 +35,28 @@ END $$;
 
 ALTER TABLE list_hub.trip_items ADD COLUMN IF NOT EXISTS item_removed boolean NOT NULL DEFAULT false;
 
+CREATE TABLE IF NOT EXISTS list_hub.item_aliases (
+  group_id uuid NOT NULL REFERENCES list_hub.groups(id) ON DELETE CASCADE,
+  from_key text NOT NULL,
+  to_key text NOT NULL,
+  from_name text,
+  to_name text,
+  created_at timestamp with time zone DEFAULT now() NOT NULL,
+  created_by text,
+  CONSTRAINT item_aliases_pkey PRIMARY KEY (group_id, from_key),
+  CONSTRAINT item_aliases_from_check CHECK (char_length(TRIM(BOTH FROM from_key)) >= 1),
+  CONSTRAINT item_aliases_to_check CHECK (char_length(TRIM(BOTH FROM to_key)) >= 1),
+  CONSTRAINT item_aliases_not_self CHECK (from_key <> to_key)
+);
+ALTER TABLE list_hub.item_aliases ENABLE ROW LEVEL SECURITY;
+DROP POLICY IF EXISTS item_aliases_member ON list_hub.item_aliases;
+CREATE POLICY item_aliases_member ON list_hub.item_aliases TO authenticated
+  USING (list_hub.is_member(group_id)) WITH CHECK (list_hub.is_member(group_id));
+GRANT SELECT, INSERT, DELETE, UPDATE ON TABLE list_hub.item_aliases TO authenticated;
+GRANT SELECT, INSERT, DELETE, UPDATE ON TABLE list_hub.item_aliases TO service_role;
+COMMENT ON TABLE list_hub.item_aliases IS
+  'Per-group name aliases. from_key is treated as to_key (canonical) for repurchase stats, last-bought, recents, and import matching. Users or an AI set these; nothing is inferred.';
+
 DROP INDEX IF EXISTS list_hub.purchases_order_ref_item_uq;
 CREATE UNIQUE INDEX IF NOT EXISTS purchases_order_ref_receipt_uq
   ON list_hub.purchases (group_id, order_ref, receipt_key)
@@ -541,6 +563,12 @@ BEGIN
     v_slug := v_row.slug;
   END IF;
   UPDATE list_hub.stores SET name = v_name, slug = v_slug WHERE id = v_row.id RETURNING * INTO v_row;
+  UPDATE list_hub.trips SET store_name = v_name WHERE store_id = v_row.id AND group_id = p_group_id;
+  UPDATE list_hub.purchases SET store_name = v_name WHERE store_id = v_row.id AND group_id = p_group_id;
+  UPDATE list_hub.recents SET store_name = v_name WHERE store_id = v_row.id AND group_id = p_group_id;
+  UPDATE list_hub.items SET checked_store_name = v_name
+   WHERE checked_store_id = v_row.id
+     AND list_id IN (SELECT id FROM list_hub.lists WHERE group_id = p_group_id);
   RETURN json_build_object('ok', true, 'id', v_row.id, 'name', v_row.name, 'slug', v_row.slug, 'kind', v_row.kind);
 END
 $$;
@@ -690,6 +718,32 @@ AS $$
   ));
 $$;
 
+CREATE OR REPLACE FUNCTION list_hub.canonical_name_key(p_group_id uuid, p_key text)
+RETURNS text
+LANGUAGE plpgsql STABLE
+SET search_path TO ''
+AS $$
+DECLARE
+  k text := list_hub.purchase_name_key(p_key);
+  nxt text;
+  seen text[] := ARRAY[k];
+  i int;
+BEGIN
+  IF k = '' OR p_group_id IS NULL THEN RETURN k; END IF;
+  FOR i IN 1..8 LOOP
+    SELECT a.to_key INTO nxt
+      FROM list_hub.item_aliases a
+     WHERE a.group_id = p_group_id AND a.from_key = k
+     LIMIT 1;
+    IF nxt IS NULL OR nxt = '' OR nxt = k THEN RETURN k; END IF;
+    IF nxt = ANY (seen) THEN RETURN k; END IF;
+    seen := seen || nxt;
+    k := nxt;
+  END LOOP;
+  RETURN k;
+END
+$$;
+
 CREATE OR REPLACE FUNCTION list_hub.match_receipt_item(
   p_group_id uuid,
   p_name text,
@@ -702,10 +756,13 @@ AS $$
 DECLARE
   v_key text := list_hub.purchase_name_key(p_name);
   v_match text := list_hub.receipt_match_key(p_name);
+  v_canon text := list_hub.canonical_name_key(p_group_id, v_key);
   v_found list_hub.items;
   v_cands jsonb := '[]'::jsonb;
+  v_sugg jsonb := '[]'::jsonb;
   v_n int := 0;
-  v_best_score int := 0;
+  v_alias boolean := false;
+  v_toks text[] := list_hub.repurchase_tokens(p_name);
   r record;
 BEGIN
   IF p_item_id IS NOT NULL THEN
@@ -716,73 +773,112 @@ BEGIN
        AND l.group_id = p_group_id
        AND (p_list_id IS NULL OR i.list_id = p_list_id);
     IF v_found.id IS NULL THEN
-      RETURN jsonb_build_object('kind', 'unknown_item', 'item_id', p_item_id, 'candidates', '[]'::jsonb);
+      RETURN jsonb_build_object('kind', 'unknown_item', 'item_id', p_item_id, 'candidates', '[]'::jsonb, 'suggestions', '[]'::jsonb);
     END IF;
     RETURN jsonb_build_object(
       'kind', 'override',
       'item_id', v_found.id,
       'name', v_found.name,
       'name_key', list_hub.purchase_name_key(v_found.name),
-      'candidates', jsonb_build_array(jsonb_build_object('id', v_found.id, 'name', v_found.name)));
+      'candidates', jsonb_build_array(jsonb_build_object('id', v_found.id, 'name', v_found.name)),
+      'suggestions', '[]'::jsonb);
   END IF;
 
   FOR r IN
-    SELECT i.id, i.name, i.status, i.updated_at,
+    SELECT i.id, i.name,
            list_hub.purchase_name_key(i.name) AS ikey,
            list_hub.receipt_match_key(i.name) AS imatch,
-           CASE
-             WHEN list_hub.purchase_name_key(i.name) = v_key AND v_key <> '' THEN 3
-             WHEN list_hub.receipt_match_key(i.name) = v_match AND v_match <> '' THEN 2
-             WHEN length(list_hub.receipt_match_key(i.name)) >= 4
-                  AND length(v_match) >= 4
-                  AND (
-                    v_match LIKE '%' || list_hub.receipt_match_key(i.name) || '%'
-                    OR list_hub.receipt_match_key(i.name) LIKE '%' || v_match || '%'
-                    OR (length(list_hub.purchase_name_key(i.name)) >= 4 AND (
-                      v_key LIKE '%' || list_hub.purchase_name_key(i.name) || '%'
-                      OR list_hub.purchase_name_key(i.name) LIKE '%' || v_key || '%'
-                    ))
-                  ) THEN 1
-             ELSE 0
-           END AS score
+           list_hub.canonical_name_key(p_group_id, list_hub.purchase_name_key(i.name)) AS icamon
       FROM list_hub.items i
       JOIN list_hub.lists l ON l.id = i.list_id
      WHERE l.group_id = p_group_id
        AND (p_list_id IS NULL OR i.list_id = p_list_id)
+       AND (
+         (v_key <> '' AND list_hub.purchase_name_key(i.name) = v_key)
+         OR (v_match <> '' AND list_hub.receipt_match_key(i.name) = v_match)
+         OR (v_canon <> '' AND list_hub.canonical_name_key(p_group_id, list_hub.purchase_name_key(i.name)) = v_canon)
+       )
   LOOP
-    IF r.score <= 0 THEN CONTINUE; END IF;
-    IF r.score > v_best_score THEN
-      v_best_score := r.score;
-      v_cands := jsonb_build_array(jsonb_build_object('id', r.id, 'name', r.name, 'score', r.score));
+    IF v_n = 0 THEN
+      v_cands := jsonb_build_array(jsonb_build_object('id', r.id, 'name', r.name));
       v_n := 1;
-      v_found := NULL;
       SELECT * INTO v_found FROM list_hub.items WHERE id = r.id;
-    ELSIF r.score = v_best_score THEN
-      IF NOT (v_cands @> jsonb_build_array(jsonb_build_object('id', r.id, 'name', r.name, 'score', r.score))) THEN
-        v_cands := v_cands || jsonb_build_array(jsonb_build_object('id', r.id, 'name', r.name, 'score', r.score));
-        v_n := v_n + 1;
-      END IF;
+      v_alias := NOT (r.ikey = v_key OR r.imatch = v_match);
+    ELSIF NOT (v_cands @> jsonb_build_array(jsonb_build_object('id', r.id, 'name', r.name))) THEN
+      v_cands := v_cands || jsonb_build_array(jsonb_build_object('id', r.id, 'name', r.name));
+      v_n := v_n + 1;
     END IF;
   END LOOP;
 
+  SELECT coalesce(jsonb_agg(jsonb_build_object('id', s.id, 'name', s.name) ORDER BY s.name), '[]'::jsonb)
+    INTO v_sugg
+    FROM (
+      SELECT i.id, i.name
+        FROM list_hub.items i
+        JOIN list_hub.lists l ON l.id = i.list_id
+       WHERE l.group_id = p_group_id
+         AND (p_list_id IS NULL OR i.list_id = p_list_id)
+         AND (v_n = 0 OR i.id <> v_found.id)
+         AND v_toks <> '{}'::text[]
+         AND list_hub.repurchase_tokens(i.name) && v_toks
+       ORDER BY i.name
+       LIMIT 5
+    ) s;
+
   IF v_n = 0 THEN
-    RETURN jsonb_build_object('kind', 'unmatched', 'item_id', NULL, 'name', NULL, 'name_key', v_key, 'candidates', '[]'::jsonb);
+    RETURN jsonb_build_object('kind', 'unmatched', 'item_id', NULL, 'name', NULL, 'name_key', v_key, 'candidates', '[]'::jsonb, 'suggestions', v_sugg);
   END IF;
   IF v_n = 1 THEN
     RETURN jsonb_build_object(
-      'kind', CASE v_best_score WHEN 3 THEN 'exact' WHEN 2 THEN 'normalized' ELSE 'contains' END,
+      'kind', CASE WHEN v_alias THEN 'alias' ELSE 'exact' END,
       'item_id', v_found.id,
       'name', v_found.name,
       'name_key', list_hub.purchase_name_key(v_found.name),
-      'candidates', v_cands);
+      'candidates', v_cands,
+      'suggestions', v_sugg);
   END IF;
   RETURN jsonb_build_object(
     'kind', 'ambiguous',
     'item_id', NULL,
     'name', NULL,
     'name_key', v_key,
-    'candidates', v_cands);
+    'candidates', v_cands,
+    'suggestions', v_sugg);
 END
+$$;
+
+CREATE OR REPLACE FUNCTION list_hub.import_collapse_rows(p_rows jsonb) RETURNS jsonb
+LANGUAGE sql IMMUTABLE
+SET search_path TO ''
+AS $$
+  SELECT coalesce(jsonb_agg(merged ORDER BY idx), '[]'::jsonb)
+  FROM (
+    SELECT min(e.ord) AS idx,
+           jsonb_strip_nulls(jsonb_build_object(
+             'item', (array_agg(coalesce(e.value ->> 'item', e.value ->> 'name') ORDER BY e.ord))[1],
+             'store', (array_agg(e.value ->> 'store' ORDER BY e.ord) FILTER (WHERE nullif(trim(coalesce(e.value ->> 'store', '')), '') IS NOT NULL))[1],
+             'purchased_at', (array_agg(e.value ->> 'purchased_at' ORDER BY e.ord))[1],
+             'qty', CASE
+               WHEN count(*) FILTER (WHERE nullif(trim(coalesce(e.value ->> 'qty', e.value ->> 'quantity', '')), '') IS NOT NULL) = 0 THEN NULL
+               WHEN count(*) = 1 THEN (array_agg(coalesce(e.value ->> 'qty', e.value ->> 'quantity') ORDER BY e.ord))[1]
+               WHEN sum(q.qty_num) IS NULL THEN (array_agg(coalesce(e.value ->> 'qty', e.value ->> 'quantity') ORDER BY e.ord))[1]
+               ELSE trim(to_char(sum(q.qty_num), 'FM999999990.099999')
+                 || coalesce(' ' || (array_agg(q.qty_unit ORDER BY e.ord) FILTER (WHERE q.qty_unit IS NOT NULL))[1], ''))
+             END,
+             'price', CASE
+               WHEN count(*) FILTER (WHERE e.value ? 'price' AND nullif(trim(coalesce(e.value ->> 'price', '')), '') IS NOT NULL) = 0 THEN NULL
+               ELSE round(sum(CASE WHEN e.value ? 'price' AND nullif(trim(coalesce(e.value ->> 'price', '')), '') IS NOT NULL THEN (e.value ->> 'price')::numeric ELSE 0 END), 2)
+             END,
+             'order_ref', nullif(trim(coalesce((array_agg(e.value ->> 'order_ref' ORDER BY e.ord))[1], '')), ''),
+             'item_id', (array_agg(e.value ->> 'item_id' ORDER BY e.ord) FILTER (WHERE nullif(trim(coalesce(e.value ->> 'item_id', '')), '') IS NOT NULL))[1]
+           )) AS merged
+      FROM jsonb_array_elements(p_rows) WITH ORDINALITY AS e(value, ord)
+      CROSS JOIN LATERAL list_hub.parse_qty(coalesce(e.value ->> 'qty', e.value ->> 'quantity')) AS q
+     GROUP BY CASE
+       WHEN nullif(trim(coalesce(e.value ->> 'order_ref', '')), '') IS NULL THEN 'i:' || e.ord::text
+       ELSE 'r:' || trim(e.value ->> 'order_ref') || ':' || list_hub.purchase_name_key(coalesce(e.value ->> 'item', e.value ->> 'name', ''))
+     END
+  ) s;
 $$;
 
 DROP FUNCTION IF EXISTS public.lh_agent_import_purchases(uuid, jsonb, text, uuid);
@@ -830,6 +926,8 @@ DECLARE
   v_parsed record;
   v_stats_name text;
   v_stats_key text;
+  v_raw_at text;
+  v_tz text := 'America/Chicago';
 BEGIN
   IF p_group_id IS NULL OR NOT EXISTS (SELECT 1 FROM list_hub.groups g WHERE g.id = p_group_id) THEN
     RAISE EXCEPTION 'not_found' USING ERRCODE = 'P0002';
@@ -842,6 +940,12 @@ BEGIN
   END IF;
   IF jsonb_array_length(p_rows) > 200 THEN
     RAISE EXCEPTION 'too_many_rows: import is limited to 200 rows' USING ERRCODE = '54000';
+  END IF;
+  p_rows := list_hub.import_collapse_rows(p_rows);
+  IF p_skip IS NOT NULL AND jsonb_typeof(p_skip) = 'array' AND jsonb_array_length(p_skip) > 50 THEN
+    SELECT jsonb_agg(value ORDER BY ord) INTO p_skip
+      FROM jsonb_array_elements(p_skip) WITH ORDINALITY AS t(value, ord)
+     WHERE ord <= 50;
   END IF;
 
   FOR v_row IN SELECT value FROM jsonb_array_elements(p_rows)
@@ -885,8 +989,13 @@ BEGIN
       CONTINUE;
     END IF;
 
+    v_raw_at := trim(coalesce(v_row ->> 'purchased_at', ''));
     BEGIN
-      v_at := (v_row ->> 'purchased_at')::timestamptz;
+      IF v_raw_at ~ '^[0-9]{4}-[0-9]{2}-[0-9]{2}$' THEN
+        v_at := (v_raw_at || ' 12:00:00')::timestamp AT TIME ZONE v_tz;
+      ELSE
+        v_at := v_raw_at::timestamptz;
+      END IF;
     EXCEPTION WHEN others THEN
       v_at := NULL;
     END;
@@ -894,7 +1003,12 @@ BEGIN
       v_rejected := v_rejected || jsonb_build_array(jsonb_build_object('index', v_i - 1, 'error', 'bad_date', 'message', 'purchased_at must be an ISO date.'));
       CONTINUE;
     END IF;
-    IF v_at > now() + interval '2 minutes' THEN
+    IF v_raw_at ~ '^[0-9]{4}-[0-9]{2}-[0-9]{2}$' THEN
+      IF v_raw_at > to_char((now() AT TIME ZONE v_tz), 'YYYY-MM-DD') THEN
+        v_rejected := v_rejected || jsonb_build_array(jsonb_build_object('index', v_i - 1, 'error', 'future_date', 'message', 'purchased_at cannot be in the future.'));
+        CONTINUE;
+      END IF;
+    ELSIF v_at > now() + interval '2 minutes' THEN
       v_rejected := v_rejected || jsonb_build_array(jsonb_build_object('index', v_i - 1, 'error', 'future_date', 'message', 'purchased_at cannot be in the future.'));
       CONTINUE;
     END IF;
@@ -950,7 +1064,7 @@ BEGIN
       CONTINUE;
     END IF;
 
-    IF v_kind IN ('override', 'exact', 'normalized', 'contains') THEN
+    IF v_kind IN ('override', 'exact', 'alias') THEN
       v_item_id := (v_match ->> 'item_id')::uuid;
       v_stats_name := v_match ->> 'name';
       v_stats_key := v_match ->> 'name_key';
@@ -962,15 +1076,18 @@ BEGIN
       v_stats_name := v_name;
       v_stats_key := v_receipt_key;
       v_ambiguous := v_ambiguous || jsonb_build_array(jsonb_build_object(
-        'index', v_i - 1, 'item', v_name, 'name_key', v_receipt_key, 'candidates', v_match -> 'candidates'));
+        'index', v_i - 1, 'item', v_name, 'name_key', v_receipt_key,
+        'candidates', v_match -> 'candidates', 'suggestions', v_match -> 'suggestions'));
     ELSE
       v_item_id := NULL;
       v_stats_name := v_name;
       v_stats_key := v_receipt_key;
       v_unmatched := v_unmatched || jsonb_build_array(jsonb_build_object(
-        'index', v_i - 1, 'item', v_name, 'name_key', v_receipt_key));
+        'index', v_i - 1, 'item', v_name, 'name_key', v_receipt_key,
+        'suggestions', coalesce(v_match -> 'suggestions', '[]'::jsonb)));
     END IF;
 
+    v_stats_key := list_hub.canonical_name_key(p_group_id, v_stats_key);
     v_key := v_stats_key;
     v_ext := CASE WHEN v_ref IS NOT NULL THEN v_ref || ':' || v_receipt_key ELSE NULL END;
 
@@ -986,10 +1103,11 @@ BEGIN
 
     IF p_dry_run THEN
       v_out := v_out || jsonb_build_array(jsonb_build_object(
-        'item', v_name, 'matched_item', CASE WHEN v_kind IN ('override','exact','normalized','contains') THEN v_stats_name ELSE NULL END,
+        'item', v_name, 'matched_item', CASE WHEN v_kind IN ('override','exact','alias') THEN v_stats_name ELSE NULL END,
         'item_id', v_item_id, 'store', v_store_name, 'purchased_at', v_at,
         'qty', v_qty, 'qty_num', v_qty_num, 'qty_unit', v_qty_unit,
-        'price', v_price, 'order_ref', v_ref, 'match', v_kind, 'would_import', true));
+        'price', v_price, 'order_ref', v_ref, 'match', v_kind, 'would_import', true,
+        'suggestions', coalesce(v_match -> 'suggestions', '[]'::jsonb)));
       CONTINUE;
     END IF;
 
@@ -1008,12 +1126,13 @@ BEGIN
       CONTINUE;
     END IF;
 
-    INSERT INTO list_hub.item_prefs (group_id, name_key, preferred_store_id, use_count, last_used_at)
-    VALUES (p_group_id, v_key, v_store.id, 1, v_at)
-    ON CONFLICT (group_id, name_key) DO UPDATE
-      SET preferred_store_id = coalesce(EXCLUDED.preferred_store_id, list_hub.item_prefs.preferred_store_id),
-          use_count = list_hub.item_prefs.use_count + 1,
-          last_used_at = GREATEST(list_hub.item_prefs.last_used_at, EXCLUDED.last_used_at);
+    IF v_kind IN ('override', 'exact', 'alias') AND v_item_id IS NOT NULL THEN
+      INSERT INTO list_hub.item_prefs (group_id, name_key, preferred_store_id, use_count, last_used_at)
+      VALUES (p_group_id, v_key, v_store.id, 1, v_at)
+      ON CONFLICT (group_id, name_key) DO UPDATE
+        SET use_count = list_hub.item_prefs.use_count + 1,
+            last_used_at = GREATEST(list_hub.item_prefs.last_used_at, EXCLUDED.last_used_at);
+    END IF;
 
     v_imported := v_imported + 1;
     v_out := v_out || jsonb_build_array(jsonb_build_object(
@@ -1022,12 +1141,6 @@ BEGIN
       'qty', v_qty, 'qty_num', v_qty_num, 'qty_unit', v_qty_unit,
       'price', v_price, 'order_ref', v_ref, 'match', v_kind, 'skipped', false));
   END LOOP;
-
-  IF jsonb_array_length(v_rejected) > 0 AND v_imported = 0 AND v_skipped = 0
-     AND jsonb_array_length(v_matched) = 0 AND jsonb_array_length(v_unmatched) = 0
-     AND jsonb_array_length(v_ambiguous) = 0 THEN
-    RAISE EXCEPTION '%', v_rejected -> 0 ->> 'message' USING ERRCODE = '22023';
-  END IF;
 
   RETURN json_build_object(
     'ok', true,
@@ -1051,17 +1164,10 @@ CREATE OR REPLACE FUNCTION list_hub.repurchase_tokens(p text) RETURNS text[]
 LANGUAGE sql IMMUTABLE
 SET search_path TO ''
 AS $$
-  SELECT coalesce(array_agg(DISTINCT tok), '{}'::text[])
-  FROM (
-    SELECT CASE
-             WHEN w IN ('lettuce', 'salad', 'salads', 'greens', 'romaine') THEN 'salad-greens'
-             ELSE w
-           END AS tok
-    FROM unnest(regexp_split_to_array(list_hub.purchase_name_key(p), '\s+')) AS w
-    WHERE length(w) >= 4
-      AND w NOT IN ('with','from','fresh','organic','shredded','chopped','diced','sliced','baby','leaf','leaves')
-  ) x
-  WHERE tok <> '';
+  SELECT coalesce(array_agg(DISTINCT w), '{}'::text[])
+  FROM unnest(regexp_split_to_array(list_hub.purchase_name_key(p), '\s+')) AS w
+  WHERE length(w) >= 4
+    AND w NOT IN ('with','from','fresh','organic','shredded','chopped','diced','sliced','baby','leaf','leaves');
 $$;
 
 CREATE OR REPLACE FUNCTION list_hub.repurchase_similar(a text, b text) RETURNS boolean
@@ -1083,16 +1189,26 @@ CREATE FUNCTION list_hub.repurchase_stats(p_household uuid) RETURNS TABLE(
   name_key text, name text, purchase_count integer, last_purchased_at timestamp with time zone,
   last_store text, last_source text, median_gap_days numeric, default_days integer, default_basis text,
   factor numeric, interval_days numeric, confident boolean, probably_have boolean, days_since numeric,
-  never_ask boolean, snooze_until timestamp with time zone, stale boolean, similar_newer text
+  never_ask boolean, snooze_until timestamp with time zone, stale boolean,
+  aliases text[], possible_duplicates text[]
 )
 LANGUAGE sql STABLE
 SET search_path TO ''
 AS $$
-  WITH p AS (
-    SELECT pu.*, lag(pu.purchased_at) OVER (PARTITION BY pu.name_key ORDER BY pu.purchased_at) AS prev_at
-    FROM list_hub.purchases pu WHERE pu.group_id = p_household
+  WITH alias_hop AS (
+    SELECT a.from_key, list_hub.canonical_name_key(p_household, a.from_key) AS to_key
+      FROM list_hub.item_aliases a
+     WHERE a.group_id = p_household
+  ), keyed AS (
+    SELECT pu.*, coalesce(h.to_key, pu.name_key) AS canon_key
+      FROM list_hub.purchases pu
+      LEFT JOIN alias_hop h ON h.from_key = pu.name_key
+     WHERE pu.group_id = p_household
+  ), p AS (
+    SELECT k.*, lag(k.purchased_at) OVER (PARTITION BY k.canon_key ORDER BY k.purchased_at) AS prev_at
+    FROM keyed k
   ), agg AS (
-    SELECT p.name_key,
+    SELECT p.canon_key AS name_key,
            (array_agg(p.name ORDER BY p.purchased_at DESC))[1] AS name,
            count(*)::int AS n,
            max(p.purchased_at) AS last_at,
@@ -1100,8 +1216,15 @@ AS $$
            (array_agg(p.source ORDER BY p.purchased_at DESC))[1] AS last_source,
            (array_agg(p.subsection ORDER BY p.purchased_at DESC) FILTER (WHERE p.subsection IS NOT NULL AND p.subsection <> ''))[1] AS sub,
            percentile_cont(0.5) WITHIN GROUP (ORDER BY extract(epoch FROM (p.purchased_at - p.prev_at)) / 86400.0)
-             FILTER (WHERE p.prev_at IS NOT NULL AND p.purchased_at - p.prev_at > interval '12 hours') AS med
-    FROM p GROUP BY p.name_key
+             FILTER (WHERE p.prev_at IS NOT NULL AND p.purchased_at - p.prev_at > interval '12 hours') AS med,
+           array_remove(array_agg(DISTINCT p.name) FILTER (
+             WHERE list_hub.purchase_name_key(p.name) <> p.canon_key
+                OR EXISTS (
+                  SELECT 1 FROM list_hub.item_aliases al
+                   WHERE al.group_id = p_household AND al.from_key = list_hub.purchase_name_key(p.name)
+                )
+           ), NULL) AS alias_names
+    FROM p GROUP BY p.canon_key
   ), s AS (
     SELECT a.*, coalesce(a.sub, cc.subsection) AS sub2, coalesce(o.factor, 1) AS f,
            coalesce(o.never_ask, false) AS never_ask,
@@ -1119,20 +1242,35 @@ AS $$
              AND now() - s.last_at < make_interval(secs => 0.7 * (CASE WHEN s.med IS NOT NULL THEN s.med::numeric ELSE d.days END) * s.f * 86400)) AS probably_have,
            round((extract(epoch FROM (now() - s.last_at)) / 86400.0)::numeric, 1) AS days_since,
            s.never_ask,
-           s.snooze_until
+           s.snooze_until,
+           coalesce(s.alias_names, '{}'::text[]) AS aliases
     FROM s CROSS JOIN LATERAL list_hub.repurchase_default_days(s.name_key, s.sub2) d
+  ), toks AS (
+    SELECT b.name_key, b.name, tok.tok
+      FROM base b
+      CROSS JOIN LATERAL unnest(list_hub.repurchase_tokens(b.name)) AS tok(tok)
+  ), tok_n AS (
+    SELECT tok, count(DISTINCT name_key) AS n FROM toks GROUP BY tok
+  ), rare AS (
+    SELECT t.name_key, t.name, t.tok
+      FROM toks t
+      JOIN tok_n c ON c.tok = t.tok
+     WHERE c.n BETWEEN 2 AND 40
+  ), dups AS (
+    SELECT t.name_key,
+           (array_agg(DISTINCT o.name ORDER BY o.name))[1:8] AS possible_duplicates
+      FROM rare t
+      JOIN rare o ON o.tok = t.tok AND o.name_key <> t.name_key
+     GROUP BY t.name_key
   )
   SELECT b.name_key, b.name, b.n, b.last_at, b.last_store, b.last_source,
          b.median_gap_days, b.default_days, b.default_basis, b.factor, b.interval_days,
          b.confident, b.probably_have, b.days_since, b.never_ask, b.snooze_until,
          (b.interval_days >= 1 AND b.days_since > GREATEST(3 * b.interval_days, 45)) AS stale,
-         (SELECT b2.name FROM base b2
-           WHERE b2.name_key <> b.name_key
-             AND list_hub.repurchase_similar(b.name, b2.name)
-             AND b2.last_at > b.last_at
-           ORDER BY b2.last_at DESC
-           LIMIT 1) AS similar_newer
-  FROM base b;
+         b.aliases,
+         coalesce(d.possible_duplicates, '{}'::text[]) AS possible_duplicates
+  FROM base b
+  LEFT JOIN dups d ON d.name_key = b.name_key;
 $$;
 
 CREATE OR REPLACE FUNCTION list_hub.repurchase_nudge_apply(p_group_id uuid, p_name text, p_action text)
@@ -1142,7 +1280,7 @@ SECURITY DEFINER
 SET search_path TO ''
 AS $$
 DECLARE
-  k text := list_hub.purchase_name_key(p_name);
+  k text := list_hub.canonical_name_key(p_group_id, p_name);
   act text := lower(trim(coalesce(p_action, '')));
   v_days numeric;
   v_until timestamptz;
@@ -1278,7 +1416,6 @@ BEGIN
         SELECT r.*,
                (r.confident AND r.interval_days >= 1 AND r.days_since >= r.interval_days
                 AND NOT coalesce(r.stale, false)
-                AND r.similar_newer IS NULL
                 AND NOT coalesce(r.never_ask, false)
                 AND (r.snooze_until IS NULL OR r.snooze_until <= now())) AS due,
                EXISTS (
@@ -1287,27 +1424,201 @@ BEGIN
                    JOIN list_hub.lists l ON l.id = it.list_id
                   WHERE l.group_id = p_group_id
                     AND it.status = 'needed'
-                    AND list_hub.purchase_name_key(it.name) = r.name_key
+                    AND list_hub.canonical_name_key(p_group_id, it.name) = r.name_key
                     AND (p_list_id IS NULL OR it.list_id = p_list_id)
                ) AS on_list
           FROM list_hub.repurchase_stats(p_group_id) r
          WHERE p_list_id IS NULL OR EXISTS (
            SELECT 1 FROM list_hub.items it
             WHERE it.list_id = p_list_id
-              AND list_hub.purchase_name_key(it.name) = r.name_key
+              AND list_hub.canonical_name_key(p_group_id, it.name) = r.name_key
          )
       ) x
   ), '[]'::json);
 END
 $$;
 
+CREATE OR REPLACE FUNCTION list_hub.item_alias_set(p_group_id uuid, p_from text, p_to text, p_by text DEFAULT NULL)
+RETURNS json
+LANGUAGE plpgsql SECURITY DEFINER
+SET search_path TO ''
+AS $$
+DECLARE
+  v_from_name text := left(trim(coalesce(p_from, '')), 200);
+  v_to_name text := left(trim(coalesce(p_to, '')), 200);
+  v_from text := list_hub.purchase_name_key(v_from_name);
+  v_to text := list_hub.canonical_name_key(p_group_id, v_to_name);
+  v_to_disp text;
+  r list_hub.item_aliases;
+BEGIN
+  IF p_group_id IS NULL THEN RAISE EXCEPTION 'not_allowed' USING ERRCODE = '42501'; END IF;
+  IF v_from = '' OR v_to = '' THEN
+    RETURN json_build_object('ok', false, 'error', 'bad_name');
+  END IF;
+  IF v_from = v_to THEN
+    RETURN json_build_object('ok', false, 'error', 'same_name', 'message', 'Those names already match.');
+  END IF;
+  IF list_hub.canonical_name_key(p_group_id, v_to) = v_from THEN
+    RETURN json_build_object('ok', false, 'error', 'alias_cycle', 'message', 'That would loop. Pick a different name.');
+  END IF;
+  SELECT s.name INTO v_to_disp FROM list_hub.repurchase_stats(p_group_id) s WHERE s.name_key = v_to LIMIT 1;
+  v_to_disp := left(coalesce(v_to_disp, nullif(trim(p_to), ''), v_to), 200);
+  INSERT INTO list_hub.item_aliases AS a
+    (group_id, from_key, to_key, from_name, to_name, created_at, created_by)
+  VALUES (p_group_id, v_from, v_to, v_from_name, v_to_disp, now(), left(coalesce(p_by, ''), 80))
+  ON CONFLICT (group_id, from_key) DO UPDATE
+    SET to_key = excluded.to_key, from_name = excluded.from_name, to_name = excluded.to_name,
+        created_at = now(), created_by = coalesce(nullif(excluded.created_by, ''), a.created_by)
+  RETURNING * INTO r;
+  RETURN json_build_object(
+    'ok', true, 'from', r.from_name, 'from_key', r.from_key,
+    'to', r.to_name, 'to_key', r.to_key);
+END
+$$;
+
+CREATE OR REPLACE FUNCTION public.lh_item_aliases() RETURNS json
+LANGUAGE plpgsql STABLE SECURITY DEFINER
+SET search_path TO ''
+AS $$
+DECLARE hh uuid;
+BEGIN
+  SELECT m.group_id INTO hh FROM list_hub.members m
+   WHERE m.user_id = auth.uid() OR lower(m.email) = lower(coalesce(auth.jwt() ->> 'email', '')) LIMIT 1;
+  IF hh IS NULL THEN RETURN '[]'::json; END IF;
+  RETURN coalesce((
+    SELECT json_agg(json_build_object(
+      'from', coalesce(nullif(a.from_name, ''), a.from_key),
+      'from_key', a.from_key,
+      'to', coalesce(nullif(a.to_name, ''), a.to_key),
+      'to_key', a.to_key,
+      'created_at', a.created_at
+    ) ORDER BY coalesce(nullif(a.from_name, ''), a.from_key))
+    FROM list_hub.item_aliases a WHERE a.group_id = hh
+  ), '[]'::json);
+END
+$$;
+
+CREATE OR REPLACE FUNCTION public.lh_set_item_alias(p_from text, p_to text) RETURNS json
+LANGUAGE plpgsql SECURITY DEFINER
+SET search_path TO ''
+AS $$
+DECLARE hh uuid;
+BEGIN
+  SELECT m.group_id INTO hh FROM list_hub.members m
+   WHERE m.user_id = auth.uid() OR lower(m.email) = lower(coalesce(auth.jwt() ->> 'email', '')) LIMIT 1;
+  IF hh IS NULL THEN RAISE EXCEPTION 'not_allowed' USING ERRCODE = '42501'; END IF;
+  RETURN list_hub.item_alias_set(hh, p_from, p_to, NULL);
+END
+$$;
+
+CREATE OR REPLACE FUNCTION public.lh_delete_item_alias(p_from text) RETURNS json
+LANGUAGE plpgsql SECURITY DEFINER
+SET search_path TO ''
+AS $$
+DECLARE hh uuid; k text := list_hub.purchase_name_key(p_from); n int;
+BEGIN
+  SELECT m.group_id INTO hh FROM list_hub.members m
+   WHERE m.user_id = auth.uid() OR lower(m.email) = lower(coalesce(auth.jwt() ->> 'email', '')) LIMIT 1;
+  IF hh IS NULL THEN RAISE EXCEPTION 'not_allowed' USING ERRCODE = '42501'; END IF;
+  IF k = '' THEN RETURN json_build_object('ok', false, 'error', 'bad_name'); END IF;
+  DELETE FROM list_hub.item_aliases WHERE group_id = hh AND from_key = k;
+  GET DIAGNOSTICS n = ROW_COUNT;
+  RETURN json_build_object('ok', true, 'deleted', n > 0, 'from_key', k);
+END
+$$;
+
+CREATE OR REPLACE FUNCTION public.lh_agent_item_aliases(p_group_id uuid) RETURNS json
+LANGUAGE plpgsql STABLE SECURITY DEFINER
+SET search_path TO ''
+AS $$
+BEGIN
+  IF p_group_id IS NULL OR NOT EXISTS (SELECT 1 FROM list_hub.groups g WHERE g.id = p_group_id) THEN
+    RAISE EXCEPTION 'not_found' USING ERRCODE = 'P0002';
+  END IF;
+  RETURN coalesce((
+    SELECT json_agg(json_build_object(
+      'from', coalesce(nullif(a.from_name, ''), a.from_key),
+      'from_key', a.from_key,
+      'to', coalesce(nullif(a.to_name, ''), a.to_key),
+      'to_key', a.to_key,
+      'created_at', a.created_at
+    ) ORDER BY coalesce(nullif(a.from_name, ''), a.from_key))
+    FROM list_hub.item_aliases a WHERE a.group_id = p_group_id
+  ), '[]'::json);
+END
+$$;
+
+CREATE OR REPLACE FUNCTION public.lh_agent_set_item_alias(p_group_id uuid, p_from text, p_to text, p_by text DEFAULT NULL) RETURNS json
+LANGUAGE plpgsql SECURITY DEFINER
+SET search_path TO ''
+AS $$
+BEGIN
+  IF p_group_id IS NULL OR NOT EXISTS (SELECT 1 FROM list_hub.groups g WHERE g.id = p_group_id) THEN
+    RAISE EXCEPTION 'not_found' USING ERRCODE = 'P0002';
+  END IF;
+  RETURN list_hub.item_alias_set(p_group_id, p_from, p_to, p_by);
+END
+$$;
+
+CREATE OR REPLACE FUNCTION public.lh_agent_delete_item_alias(p_group_id uuid, p_from text) RETURNS json
+LANGUAGE plpgsql SECURITY DEFINER
+SET search_path TO ''
+AS $$
+DECLARE k text := list_hub.purchase_name_key(p_from); n int;
+BEGIN
+  IF p_group_id IS NULL OR NOT EXISTS (SELECT 1 FROM list_hub.groups g WHERE g.id = p_group_id) THEN
+    RAISE EXCEPTION 'not_found' USING ERRCODE = 'P0002';
+  END IF;
+  IF k = '' THEN RETURN json_build_object('ok', false, 'error', 'bad_name'); END IF;
+  DELETE FROM list_hub.item_aliases WHERE group_id = p_group_id AND from_key = k;
+  GET DIAGNOSTICS n = ROW_COUNT;
+  RETURN json_build_object('ok', true, 'deleted', n > 0, 'from_key', k);
+END
+$$;
+
+CREATE OR REPLACE FUNCTION public.lh_agent_recents(p_group_id uuid, p_list_id uuid DEFAULT NULL, p_limit integer DEFAULT 40) RETURNS json
+LANGUAGE plpgsql STABLE SECURITY DEFINER
+SET search_path TO ''
+AS $$
+DECLARE
+  v_limit int := greatest(1, least(coalesce(p_limit, 40), 80));
+BEGIN
+  IF p_group_id IS NULL THEN RAISE EXCEPTION 'not_allowed' USING ERRCODE = '42501'; END IF;
+  RETURN coalesce((
+    SELECT json_agg(row_to_json(r) ORDER BY r.checked_at DESC)
+      FROM (
+        SELECT rec.id, rec.item_id, rec.trip_item_id, rec.name, rec.qty, rec.checked_at,
+               rec.trip_id, rec.store_id, rec.store_name, rec.list_id,
+               rec.item_id IS NULL AS one_off,
+               list_hub.purchase_name_key(rec.name) AS name_key,
+               list_hub.canonical_name_key(rec.group_id, rec.name) AS canonical_name_key,
+               t.status AS trip_status, t.created_at AS trip_created_at, t.completed_at AS trip_completed_at
+          FROM list_hub.recents rec
+          LEFT JOIN list_hub.trips t ON t.id = rec.trip_id
+         WHERE rec.group_id = p_group_id
+           AND (p_list_id IS NULL OR rec.list_id = p_list_id
+                OR (rec.item_id IS NOT NULL AND EXISTS (
+                      SELECT 1 FROM list_hub.items it WHERE it.id = rec.item_id AND it.list_id = p_list_id)))
+         ORDER BY rec.checked_at DESC
+         LIMIT v_limit
+      ) r
+  ), '[]'::json);
+END
+$$;
+
 GRANT ALL ON FUNCTION list_hub.parse_qty(text) TO authenticated, service_role;
 GRANT ALL ON FUNCTION list_hub.receipt_match_key(text) TO authenticated, service_role;
+GRANT ALL ON FUNCTION list_hub.canonical_name_key(uuid, text) TO authenticated, service_role;
 GRANT ALL ON FUNCTION list_hub.match_receipt_item(uuid, text, uuid, uuid) TO authenticated, service_role;
+GRANT ALL ON FUNCTION list_hub.import_collapse_rows(jsonb) TO authenticated, service_role;
 GRANT ALL ON FUNCTION list_hub.repurchase_tokens(text) TO authenticated, service_role;
 GRANT ALL ON FUNCTION list_hub.repurchase_similar(text, text) TO authenticated, service_role;
 GRANT ALL ON FUNCTION list_hub.repurchase_stats(uuid) TO authenticated, service_role;
-GRANT ALL ON FUNCTION list_hub.repurchase_nudge_apply(uuid, text, text) TO authenticated, service_role;
+GRANT ALL ON FUNCTION list_hub.item_alias_set(uuid, text, text, text) TO authenticated, service_role;
+REVOKE ALL ON FUNCTION list_hub.repurchase_nudge_apply(uuid, text, text) FROM PUBLIC;
+REVOKE ALL ON FUNCTION list_hub.repurchase_nudge_apply(uuid, text, text) FROM anon;
+REVOKE ALL ON FUNCTION list_hub.repurchase_nudge_apply(uuid, text, text) FROM authenticated;
+GRANT EXECUTE ON FUNCTION list_hub.repurchase_nudge_apply(uuid, text, text) TO service_role;
 
 -- 9. Member + agent grants / lockdown
 -- ---------------------------------------------------------------------------
@@ -1320,7 +1631,10 @@ BEGIN
     'public.lh_trip_detail(uuid)',
     'public.lh_repurchase()',
     'public.lh_repurchase_nudge(text,text)',
-    'public.lh_repurchase_muted()'
+    'public.lh_repurchase_muted()',
+    'public.lh_item_aliases()',
+    'public.lh_set_item_alias(text,text)',
+    'public.lh_delete_item_alias(text)'
   ]
   LOOP
     EXECUTE format('REVOKE ALL ON FUNCTION %s FROM PUBLIC', fn);
@@ -1360,5 +1674,11 @@ GRANT SELECT, INSERT, DELETE, UPDATE ON TABLE public.lh_trips TO authenticated;
 GRANT SELECT, INSERT, DELETE, UPDATE ON TABLE public.lh_trips TO service_role;
 GRANT SELECT, INSERT, DELETE, UPDATE ON TABLE public.lh_trip_items TO authenticated;
 GRANT SELECT, INSERT, DELETE, UPDATE ON TABLE public.lh_trip_items TO service_role;
+
+REVOKE ALL ON FUNCTION list_hub.repurchase_nudge_apply(uuid, text, text) FROM PUBLIC;
+REVOKE ALL ON FUNCTION list_hub.repurchase_nudge_apply(uuid, text, text) FROM anon;
+REVOKE ALL ON FUNCTION list_hub.repurchase_nudge_apply(uuid, text, text) FROM authenticated;
+GRANT EXECUTE ON FUNCTION list_hub.repurchase_nudge_apply(uuid, text, text) TO postgres;
+GRANT EXECUTE ON FUNCTION list_hub.repurchase_nudge_apply(uuid, text, text) TO service_role;
 
 NOTIFY pgrst, 'reload schema';

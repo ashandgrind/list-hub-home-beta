@@ -77,6 +77,8 @@ else if (!/GET \/recents/.test(snip)) results.push(["app.js copy AI instructions
 else if (!/one-off snag/.test(snip) || !/POST \/trips\/\{id\}\/items/.test(snip)) results.push(["app.js copy AI instructions one-off", "FAIL", "missing one-off trip items"]);
 else if (!/POST \/purchases\/import/.test(snip) || !/GET \/trips/.test(snip) || !/GET \/stores\/\{id\}\/aisles/.test(snip)) {
   results.push(["app.js copy AI instructions import trips aisles", "FAIL", "missing import/trips/aisles"]);
+} else if (!/POST \/aliases/.test(snip) || !/possible_duplicates/.test(snip)) {
+  results.push(["app.js copy AI instructions aliases", "FAIL", "missing aliases or possible_duplicates"]);
 } else results.push(["app.js copy AI instructions recents, one-off, 7 rules", "PASS", ""]);
 
 const readme = readFileSync(join(repo, "README.md"), "utf8");
@@ -95,6 +97,9 @@ if (!agentDocs.includes("/purchases/import") || !agentDocs.includes("Retry-After
 if (!agentDocs.includes("dry_run") || !agentDocs.includes("qty_num") || !/skip/.test(agentDocs) || !agentDocs.includes("/repurchase/{item}/snooze") || !agentDocs.includes("3 purchases")) {
   results.push(["docs/AGENT_API.md import match and nudges", "FAIL", "missing dry_run, qty_num, skip, snooze, or 3-purchase rule"]);
 } else results.push(["docs/AGENT_API.md import match and nudges", "PASS", ""]);
+if (!agentDocs.includes("POST /aliases") || !agentDocs.includes("possible_duplicates") || /similar_newer/.test(agentDocs)) {
+  results.push(["docs/AGENT_API.md aliases", "FAIL", "missing aliases/possible_duplicates or still has similar_newer"]);
+} else results.push(["docs/AGENT_API.md aliases", "PASS", ""]);
 if (!handoff.includes("20261210140000_list_hub_agent_fixes.sql")) {
   results.push(["docs/HANDOFF.md agent-fixes migration", "FAIL", "missing 20261210140000_list_hub_agent_fixes.sql"]);
 } else results.push(["docs/HANDOFF.md agent-fixes migration", "PASS", ""]);

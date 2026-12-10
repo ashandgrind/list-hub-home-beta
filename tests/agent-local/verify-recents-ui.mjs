@@ -82,9 +82,15 @@ async function run(engine, tag, viewport, touch) {
           { item: "H due pasta", store: "Publix", purchased_at: "2026-11-05T12:00:00Z", order_ref: "ui-pasta-3" },
           { item: "shredded lettuce", store: "Publix", purchased_at: "2026-10-08T12:00:00Z", order_ref: "ui-lett-1" },
           { item: "shredded lettuce", store: "Publix", purchased_at: "2026-10-13T12:00:00Z", order_ref: "ui-lett-2" },
+          { item: "Salad", store: "Publix", purchased_at: "2026-09-01T12:00:00Z", order_ref: "ui-salad-1" },
+          { item: "Salad", store: "Publix", purchased_at: "2026-10-01T12:00:00Z", order_ref: "ui-salad-2" },
+          { item: "Salad", store: "Publix", purchased_at: "2026-11-05T12:00:00Z", order_ref: "ui-salad-3" },
         ],
       }),
     });
+    s.sql(`insert into list_hub.item_aliases (group_id, from_key, to_key, from_name, to_name)
+           values ('${IDS.group}', 'shredded lettuce', 'salad', 'shredded lettuce', 'Salad')
+           on conflict do nothing`);
 
     const context = await browser.newContext({ viewport, hasTouch: touch, isMobile: touch, deviceScaleFactor: touch ? 3 : 1 });
     const jwt = memberJwt("chris");
@@ -216,8 +222,29 @@ async function run(engine, tag, viewport, touch) {
     await page.waitForSelector("#running-low", { timeout: 10000 }).catch(() => {});
     const lowText = (await page.locator("#running-low").textContent().catch(() => "")) || "";
     record(`${tag}: Running low shows Not now and Never ask`, /Not now/.test(lowText) && /Never ask/.test(lowText), lowText.slice(0, 160));
+    record(`${tag}: Running low shows Same as`, /Same as/i.test(lowText), lowText.slice(0, 160));
     record(`${tag}: 2-buy shredded lettuce is not a Running low nudge`, !/shredded lettuce/i.test(lowText), lowText.slice(0, 160));
     record(`${tag}: 3-buy pasta is a Running low nudge`, /pasta/i.test(lowText), lowText.slice(0, 160));
+    const neverAbove = await page.evaluate(() => {
+      const pasta = [...document.querySelectorAll("#running-low .item")].find((el) => /pasta/i.test(el.textContent || ""));
+      const btn = (pasta && pasta.querySelector("[data-nudge-never]")) || document.querySelector("#running-low [data-nudge-never]");
+      const bar = document.querySelector("#plan-bar");
+      const scroller = document.scrollingElement || document.documentElement;
+      if (!btn || !bar) return { ok: false, why: "missing" };
+      btn.scrollIntoView({ block: "end", inline: "nearest" });
+      for (let i = 0; i < 16; i++) {
+        const gap = bar.getBoundingClientRect().top - btn.getBoundingClientRect().bottom;
+        if (gap >= 2) break;
+        const before = scroller.scrollTop;
+        scroller.scrollTop = before + Math.max(12, Math.ceil(2 - gap));
+        document.body.scrollTop = scroller.scrollTop;
+        if (Math.abs(scroller.scrollTop - before) < 1) break;
+      }
+      const br = btn.getBoundingClientRect();
+      const barR = bar.getBoundingClientRect();
+      return { ok: br.bottom <= barR.top + 1, btnBottom: Math.round(br.bottom), barTop: Math.round(barR.top) };
+    });
+    record(`${tag}: Never ask sits above the Trip list bar`, !!neverAbove.ok, `btnBottom=${neverAbove.btnBottom} barTop=${neverAbove.barTop} ${neverAbove.why || ""}`.trim());
     await page.locator("#running-low").scrollIntoViewIfNeeded().catch(() => {});
     await page.screenshot({ path: join(OUT, `${tag}-04-nudge.png`) });
 
@@ -318,7 +345,8 @@ async function run(engine, tag, viewport, touch) {
     if (await closeMenu.count()) await tapOrClick(page, closeMenu, touch);
     await page.waitForTimeout(300);
     await page.evaluate(() => {
-      const b = document.querySelector("#running-low [data-nudge-never]");
+      const art = [...document.querySelectorAll("#running-low .item")].find((el) => /pasta/i.test(el.textContent || ""));
+      const b = art && art.querySelector("[data-nudge-never]");
       if (b) {
         b.scrollIntoView({ block: "center" });
         b.click();
@@ -333,6 +361,7 @@ async function run(engine, tag, viewport, touch) {
     await page.locator("#nudge-sec").scrollIntoViewIfNeeded().catch(() => {});
     const muted = (await page.locator("#nudge-sec").textContent().catch(() => "")) || "";
     record(`${tag}: Menu lists never-ask items to undo`, /Ask again/.test(muted) && /pasta|Restock nudges/i.test(muted), muted.slice(0, 160));
+    record(`${tag}: Menu lists item aliases to undo`, /Undo/.test(muted) && /shredded lettuce|Same as/i.test(muted), muted.slice(0, 200));
     await page.screenshot({ path: join(OUT, `${tag}-05-nudge-menu.png`) });
     record(`${tag}: no page errors`, pageErrors.length === 0, pageErrors.join(" | ").slice(0, 200));
     await context.close();

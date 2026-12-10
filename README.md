@@ -47,13 +47,14 @@ Start with `GET /me`. Then:
 | `GET /store-list?store=Publix` | Walk order for a store |
 | `GET /trips` | Active trips (`?include=cancelled` to show cancelled) |
 | `GET /recents` | Recent check-offs (list and trip) |
-| `GET /repurchase` | Last bought / usually lasts (`purchased_at`). Nudge needs 3 purchases; stale and similar names are rolled up |
+| `GET /repurchase` | Last bought / usually lasts (`purchased_at`). Nudge needs 3 purchases; stale cutoff is max(3× interval, 45 days). `possible_duplicates` is a hint |
+| `POST /aliases` | Treat one name as another (`{ from, to }`). `GET` / `DELETE /aliases/{from}` |
 | `POST /repurchase/{item}/snooze` | Hide a nudge for one interval (min 7 days). `DELETE` undoes |
 | `POST /repurchase/{item}/never` | Stop nudging that name. `DELETE` undoes |
 | `GET /stores/{id}/aisles` | Walk order (`id`, name, or slug). `DELETE` resets to learned/default |
 | `POST /purchases/import` | Backdated history without checking items off the list. Receipt qty, dry_run, skip, match report |
 
-OpenAPI: `GET {base}/openapi.json` (version 1.7.0). Full list: [docs/AGENT_API.md](docs/AGENT_API.md).
+OpenAPI: `GET {base}/openapi.json` (version 1.8.0). Full list: [docs/AGENT_API.md](docs/AGENT_API.md).
 
 ## Config
 
