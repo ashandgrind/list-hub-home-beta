@@ -33,6 +33,7 @@ const TABLES = [
   "find_requests",
   "trips",
   "trip_items",
+  "recents",
   "purchases",
   "repurchase_overrides",
 ];

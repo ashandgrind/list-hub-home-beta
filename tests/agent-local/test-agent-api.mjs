@@ -1,6 +1,6 @@
 // Agent API + migration checks against the local stack (never production).
 // Run: node tests/agent-local/test-agent-api.mjs   (exit 1 if any check fails)
-import { startStack, TOKEN, IDS, SERVICE_JWT, memberJwt } from "./stack.mjs";
+import { startStack, TOKEN, IDS, SERVICE_JWT, ANON_JWT, memberJwt } from "./stack.mjs";
 
 const results = [];
 async function check(name, fn) {
@@ -123,9 +123,35 @@ try {
     assert(r.json[0].created_by === "Shopping Buddy" && r.json[0].added_by_kind === "assistant", `row ${JSON.stringify(r.json[0])}`);
   });
 
+  await check("lockdown: anon and authenticated cannot execute lh_agent_* (except token_labels for members)", async () => {
+    const rows = one(`select p.proname
+         || '|' || CASE WHEN has_function_privilege('anon', p.oid, 'execute') THEN 't' ELSE 'f' END
+         || '|' || CASE WHEN has_function_privilege('authenticated', p.oid, 'execute') THEN 't' ELSE 'f' END
+         from pg_proc p join pg_namespace n on n.oid = p.pronamespace
+        where n.nspname = 'public' and p.proname like 'lh\\_agent\\_%'
+        order by p.proname`).split("\n").filter(Boolean);
+    assert(rows.length >= 3, `expected agent fns, got ${rows.length}`);
+    for (const row of rows) {
+      const [name, anonOk, authOk] = row.split("|");
+      assert(anonOk === "f", `${name} executable by anon (${anonOk})`);
+      if (name === "lh_agent_token_labels") assert(authOk === "t", `${name} should stay executable by authenticated (${authOk})`);
+      else assert(authOk === "f", `${name} executable by authenticated (${authOk})`);
+    }
+    const serviceOk = one(`select CASE WHEN bool_and(has_function_privilege('service_role', p.oid, 'execute')) THEN 't' ELSE 'f' END
+         from pg_proc p join pg_namespace n on n.oid = p.pronamespace
+        where n.nspname = 'public' and p.proname like 'lh\\_agent\\_%'`);
+    assert(serviceOk === "t", `service_role missing execute (${serviceOk})`);
+    const anonRpc = await rest("/rpc/lh_agent_repurchase", { method: "POST", body: { p_group_id: IDS.group }, jwt: ANON_JWT });
+    assert(anonRpc.status >= 400, `anon RPC ${anonRpc.status} ${JSON.stringify(anonRpc.json)}`);
+    const memberRpc = await rest("/rpc/lh_agent_repurchase", { method: "POST", body: { p_group_id: IDS.group }, jwt: memberJwt("chris") });
+    assert(memberRpc.status >= 400, `authenticated RPC ${memberRpc.status} ${JSON.stringify(memberRpc.json)}`);
+    const labels = await rest("/rpc/lh_agent_token_labels", { method: "POST", body: {}, jwt: memberJwt("chris") });
+    assert(labels.status === 200, `token_labels ${labels.status} ${JSON.stringify(labels.json)}`);
+  });
+
   await check("openapi: version bumped and add body documents quantity/store/note", async () => {
     const r = await fetch(`${s.apiBase}/openapi.json`).then((x) => x.json());
-    assert(r.info.version === "1.4.0", `version ${r.info.version}`);
+    assert(r.info.version === "1.5.0", `version ${r.info.version}`);
     const props = Object.keys(r.components.schemas.AddBody.properties);
     assert(["name", "quantity", "store", "note"].every((k) => props.includes(k)), `AddBody has ${props}`);
     assert(!/Pollock/.test(JSON.stringify(r)), "spec still says Pollock");

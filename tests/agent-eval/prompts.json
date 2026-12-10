@@ -85,6 +85,32 @@
         { "method": "GET", "path": "/history" }
       ],
       "notes": "Match the item and the store. Answer with that date and store. Never guess a date."
+    },
+    {
+      "id": "just-checked-off",
+      "user": "what did we just check off",
+      "expected_calls": [
+        { "method": "GET", "path": "/recents" }
+      ],
+      "notes": "GET /recents is the check-off log (time, trip, store). It survives Clear. Do not use GET /history unless they asked when they last bought something."
+    },
+    {
+      "id": "snag-batteries",
+      "user": "add batteries to the Publix trip, it is not on the list",
+      "expected_calls": [
+        { "method": "GET", "path": "/trips" },
+        { "method": "POST", "path": "/trips/{id}/items", "body": { "name": "batteries" } }
+      ],
+      "notes": "One-off snag. POST /trips/{id}/items with name, not a list item_id. Pick the active Publix trip from GET /trips. If none, POST /trips first."
+    },
+    {
+      "id": "aisle-order",
+      "user": "what is the aisle order at Publix",
+      "expected_calls": [
+        { "method": "GET", "path": "/stores" },
+        { "method": "GET", "path": "/stores/{id}/aisles" }
+      ],
+      "notes": "Use the store id from GET /stores. Report source: manual, learned, or default. GET /store-list?store=Publix is also fine if they want the items in that order."
     }
   ]
 }
