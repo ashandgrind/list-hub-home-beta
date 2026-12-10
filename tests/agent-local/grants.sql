@@ -7,6 +7,12 @@ REVOKE ALL ON list_hub.household_invites FROM PUBLIC, anon, authenticated;
 GRANT SELECT, INSERT, UPDATE, DELETE ON list_hub.group_invites TO service_role;
 GRANT EXECUTE ON ALL FUNCTIONS IN SCHEMA list_hub TO authenticated, service_role;
 -- Keep explicit REVOKEs from migrations (e.g. service-role-only RPCs) intact.
+-- Only this migration's SECURITY DEFINER helpers that take a caller-supplied
+-- group id. Do not revoke member helpers such as is_member(p_household).
+REVOKE ALL ON FUNCTION list_hub.item_alias_set(uuid, text, text, text) FROM PUBLIC, anon, authenticated;
+GRANT EXECUTE ON FUNCTION list_hub.item_alias_set(uuid, text, text, text) TO service_role;
+REVOKE ALL ON FUNCTION list_hub.repurchase_nudge_apply(uuid, text, text) FROM PUBLIC, anon, authenticated;
+GRANT EXECUTE ON FUNCTION list_hub.repurchase_nudge_apply(uuid, text, text) TO service_role;
 DO $$
 DECLARE f record;
 BEGIN

@@ -75,7 +75,34 @@ if (!snip) results.push(["app.js copy AI instructions", "FAIL", "agentInstructio
 else if (missingRule) results.push(["app.js copy AI instructions 7 rules", "FAIL", `missing ${missingRule}`]);
 else if (!/GET \/recents/.test(snip)) results.push(["app.js copy AI instructions recents", "FAIL", "missing GET /recents"]);
 else if (!/one-off snag/.test(snip) || !/POST \/trips\/\{id\}\/items/.test(snip)) results.push(["app.js copy AI instructions one-off", "FAIL", "missing one-off trip items"]);
-else results.push(["app.js copy AI instructions recents, one-off, 7 rules", "PASS", ""]);
+else if (!/POST \/purchases\/import/.test(snip) || !/GET \/trips/.test(snip) || !/GET \/stores\/\{id\}\/aisles/.test(snip)) {
+  results.push(["app.js copy AI instructions import trips aisles", "FAIL", "missing import/trips/aisles"]);
+} else if (!/POST \/aliases/.test(snip) || !/possible_duplicates/.test(snip)) {
+  results.push(["app.js copy AI instructions aliases", "FAIL", "missing aliases or possible_duplicates"]);
+} else results.push(["app.js copy AI instructions recents, one-off, 7 rules", "PASS", ""]);
+
+const readme = readFileSync(join(repo, "README.md"), "utf8");
+if (!readme.includes(`https://${liveRef}.supabase.co/functions/v1/lh-agent-api`)) {
+  results.push(["README.md production agent base", "FAIL", "missing production lh-agent-api base"]);
+} else if (!/GET \/me/.test(readme) || !/GET \/trips/.test(readme) || !/GET \/recents/.test(readme) || !/GET \/repurchase/.test(readme) || !/aisles/.test(readme) || !/purchases\/import/.test(readme)) {
+  results.push(["README.md agent endpoints", "FAIL", "must cover /me, trips, recents, repurchase, aisles, import"]);
+} else results.push(["README.md production agent base", "PASS", ""]);
+
+if (/Do not deploy `lh-agent-api` until the owner says yes/.test(agentDocs)) {
+  results.push(["docs/AGENT_API.md stale do-not-deploy", "FAIL", "step 1 still says do not deploy until the owner says yes"]);
+} else results.push(["docs/AGENT_API.md stale do-not-deploy", "PASS", ""]);
+if (!agentDocs.includes("/purchases/import") || !agentDocs.includes("Retry-After") || !agentDocs.includes("include=cancelled") || !agentDocs.includes("existing: true")) {
+  results.push(["docs/AGENT_API.md real-agent fixes", "FAIL", "missing import, Retry-After, cancelled trips, or duplicate-store existing:true"]);
+} else results.push(["docs/AGENT_API.md real-agent fixes", "PASS", ""]);
+if (!agentDocs.includes("dry_run") || !agentDocs.includes("qty_num") || !/skip/.test(agentDocs) || !agentDocs.includes("/repurchase/{item}/snooze") || !agentDocs.includes("3 purchases")) {
+  results.push(["docs/AGENT_API.md import match and nudges", "FAIL", "missing dry_run, qty_num, skip, snooze, or 3-purchase rule"]);
+} else results.push(["docs/AGENT_API.md import match and nudges", "PASS", ""]);
+if (!agentDocs.includes("POST /aliases") || !agentDocs.includes("possible_duplicates") || /similar_newer/.test(agentDocs) || !agentDocs.includes("List-scoped `GET /aliases`")) {
+  results.push(["docs/AGENT_API.md aliases", "FAIL", "missing aliases/possible_duplicates/list-scoped GET or still has similar_newer"]);
+} else results.push(["docs/AGENT_API.md aliases", "PASS", ""]);
+if (!handoff.includes("20261210140000_list_hub_agent_fixes.sql")) {
+  results.push(["docs/HANDOFF.md agent-fixes migration", "FAIL", "missing 20261210140000_list_hub_agent_fixes.sql"]);
+} else results.push(["docs/HANDOFF.md agent-fixes migration", "PASS", ""]);
 
 const evalPath = join(repo, "tests/agent-eval/prompts.json");
 try {

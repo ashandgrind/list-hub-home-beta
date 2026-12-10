@@ -84,6 +84,24 @@ function lhAuthRedirect() {
         return titleCaseLabel(t)
     }
 
+    function shortActorLabel(label) {
+        var t = String(label || "").trim();
+        if (!t) return "";
+        if (/shopping\s*buddy/i.test(t) || /^assistant$/i.test(t)) return "Shopping Buddy";
+        var words = t.split(/\s+/);
+        if (t.length > 22 && words.length > 2) t = words.slice(0, 2).join(" ");
+        return titleCaseLabel(t)
+    }
+
+    function actorPhrase(e) {
+        var label = adderLabel(e);
+        if (!label) return "";
+        if (e && (e.added_by_token_id || e.added_by_kind === "assistant" || /shopping\s*buddy/i.test(label))) {
+            return "via " + shortActorLabel(label)
+        }
+        return label
+    }
+
     function money(e) {
         var t = Number(e);
         return isFinite(t) ? String(Math.round(100 * t) / 100) : ""
@@ -322,7 +340,7 @@ function lhAuthRedirect() {
             }),
             n = bestFind(e.id),
             i = Y(e.preferred_store_id),
-            o = adderLabel(e),
+            o = actorPhrase(e),
             s = e.created_at ? new Date(e.created_at) : null,
             c = s && !isNaN(s) ? s.toLocaleDateString(undefined, {
                 year: "numeric",
@@ -1015,7 +1033,23 @@ function lhAuthRedirect() {
 
     function U(e) {
         var t = l("#sheet");
-        l("#sheet-card").innerHTML = e, t.classList.remove("hidden"), t.setAttribute("aria-hidden", "false"), u("#sheet [data-close]").forEach(function(e) {
+        var card = l("#sheet-card");
+        card.innerHTML = e;
+        var foot = card.querySelector(".sheet-foot");
+        card.classList.toggle("has-sheet-foot", !!foot);
+        if (foot) {
+            var body = document.createElement("div");
+            body.className = "sheet-body";
+            while (card.firstChild && card.firstChild !== foot) body.appendChild(card.firstChild);
+            card.insertBefore(body, foot);
+            requestAnimationFrame(function() {
+                var h = foot.getBoundingClientRect().height;
+                card.style.setProperty("--sheet-foot-h", Math.ceil(h) + "px");
+            });
+        } else {
+            card.style.removeProperty("--sheet-foot-h");
+        }
+        t.classList.remove("hidden"), t.setAttribute("aria-hidden", "false"), u("#sheet [data-close]").forEach(function(e) {
             e.onclick = N
         })
     }
@@ -1408,7 +1442,7 @@ function lhAuthRedirect() {
 
     function oe(e) {
         var t = Y(e.preferred_store_id),
-            n = adderLabel(e),
+            n = actorPhrase(e),
             i = bestFind(e.id),
             o = "wish" === w.kind,
             q = currentRequest(e.id),
@@ -1506,7 +1540,8 @@ function lhAuthRedirect() {
             var tips = "wish" === w.kind ? "" : aiTipHtml("home-store-apps", "<strong>AI pro tip.</strong> Sign in to your grocery sites, pull aisle numbers, compare prices, and build the in-store app list from your trip list.", '<button type="button" class="btn sm" data-open-ai>Copy AI instructions</button>');
             var lowHtml = low.length ? '<section class="group" id="running-low"><div class="group-title"><span>Running low? · ' + low.length + "</span></div>" + low.map(function(x) {
                 var when = x.last_purchased_at ? new Date(x.last_purchased_at).toLocaleDateString(void 0, { month: "short", day: "numeric" }) : "";
-                return '<article class="item nudge"><div class="item-body"><div class="item-name">' + h(x.name) + '</div><div class="item-last">' + h((when ? "Last bought " + when : "") + (x.last_store ? " at " + x.last_store : "")) + '</div></div><button class="btn sm" type="button" data-nudge-add="' + h(x.name) + '">Add</button></article>'
+                var key = x.name_key || x.name;
+                return '<article class="item nudge" data-nudge-key="' + h(key) + '"><div class="item-body"><div class="nudge-head"><div class="item-name">' + h(x.name) + '</div><button class="btn sm nudge-add" type="button" data-nudge-add="' + h(x.name) + '">Add</button></div><div class="item-last">' + h((when ? "Last bought " + when : "") + (x.last_store ? " at " + x.last_store : "")) + '</div><div class="nudge-more"><button class="btn ghost sm" type="button" data-nudge-snooze="' + h(x.name) + '">Not now</button><button class="btn ghost sm" type="button" data-nudge-never="' + h(x.name) + '">Never ask</button><button class="btn ghost sm" type="button" data-nudge-same="' + h(x.name) + '">Same as…</button></div></div></article>'
             }).join("") + "</section>" : "";
             var d = l("#items");
             if (n.length || low.length || tips) {
@@ -1612,6 +1647,15 @@ function lhAuthRedirect() {
                         var name = btn.getAttribute("data-nudge-add");
                         name && ne([{ name: name }])
                     }
+                });
+                u("#items [data-nudge-snooze]").forEach(function(btn) {
+                    btn.onclick = function() { nudgeDismiss(btn.getAttribute("data-nudge-snooze"), "snooze") }
+                });
+                u("#items [data-nudge-never]").forEach(function(btn) {
+                    btn.onclick = function() { nudgeDismiss(btn.getAttribute("data-nudge-never"), "never") }
+                });
+                u("#items [data-nudge-same]").forEach(function(btn) {
+                    btn.onclick = function() { openSameAs(btn.getAttribute("data-nudge-same")) }
                 });
                 bindAiTips();
                 var m = l("#clear-done");
@@ -1901,23 +1945,46 @@ function lhAuthRedirect() {
             if (r.error || !Array.isArray(r.data)) return;
             var m = {};
             r.data.forEach(function(x) {
-                var k = x && rcNorm(x.name_key || x.name);
-                k && (!m[k] || m[k].last_purchased_at < x.last_purchased_at) && (m[k] = x)
+                if (!x) return;
+                var keys = [x.name_key, x.name].concat(Array.isArray(x.aliases) ? x.aliases : []);
+                keys.forEach(function(raw) {
+                    var k = p(raw);
+                    if (k) m[k] = x
+                });
             });
-            rpMap = m, window.__lh.repurchase = m, w.member && se()
+            rpMap = m, window.__lh.repurchase = m;
+            try {
+                var muted = await _().rpc("lh_repurchase_muted");
+                w.mutedNudges = !muted.error && Array.isArray(muted.data) ? muted.data : []
+            } catch (err) {
+                w.mutedNudges = w.mutedNudges || []
+            }
+            try {
+                var aliases = await _().rpc("lh_item_aliases");
+                w.itemAliases = !aliases.error && Array.isArray(aliases.data) ? aliases.data : []
+            } catch (err) {
+                w.itemAliases = w.itemAliases || []
+            }
+            w.member && se()
         } catch (e) {}
+    }
+
+    async function nudgeDismiss(name, action) {
+        if (!name) return;
+        try {
+            var r = await _().rpc("lh_repurchase_nudge", { p_name: name, p_action: action });
+            if (r.error) return g(r.error.message, !0);
+            f("never" === action ? "Won’t ask about “" + name + "”." : "Snoozed “" + name + "”.");
+            await loadRepurchase()
+        } catch (err) {
+            g(err && err.message, !0)
+        }
     }
 
     function rpFor(name) {
         if (!rpMap) return null;
-        var n = rcNorm(name);
-        if (!n) return null;
-        if (rpMap[n]) return rpMap[n];
-        var best = null;
-        Object.keys(rpMap).forEach(function(m) {
-            m.length >= 5 && (" " + n).slice(-(m.length + 1)) === " " + m && (!best || m.length > best.length) && (best = m)
-        });
-        return best ? rpMap[best] : null
+        var n = p(name);
+        return n && rpMap[n] ? rpMap[n] : null
     }
 
     function rpAgo(x) {
@@ -1969,16 +2036,84 @@ function lhAuthRedirect() {
         if (!rpMap || "wish" === w.kind) return [];
         var on = {};
         $("needs").forEach(function(e) { on[p(e.name)] = 1 });
+        var seen = {};
         var out = [];
         Object.keys(rpMap).forEach(function(k) {
             var x = rpMap[k];
-            if (!x || !x.last_purchased_at || !x.confident || !(+x.interval_days >= 1)) return;
-            if ((+x.days_since || 0) < +x.interval_days) return;
-            if (on[k] || on[p(x.name)]) return;
+            if (!x || seen[x.name_key || x.name]) return;
+            seen[x.name_key || x.name] = 1;
+            if (!x.last_purchased_at || !(+x.interval_days >= 1)) return;
+            var n = +x.purchase_count || 0;
+            if (n && n < 3) return;
+            if (!x.confident) return;
+            if (x.never_ask) return;
+            if (x.snooze_until && Date.parse(x.snooze_until) > Date.now()) return;
+            var days = +x.days_since || 0, iv = +x.interval_days || 0;
+            if (days < iv) return;
+            if (x.stale || (iv >= 1 && days > Math.max(3 * iv, 45))) return;
+            if (on[p(x.name_key)] || on[p(x.name)]) return;
             out.push(x)
         });
         out.sort(function(a, b) { return (+b.days_since || 0) - (+a.days_since || 0) });
         return out.slice(0, 12)
+    }
+
+    function sameAsChoices(fromName) {
+        var fromKey = p(fromName), fromRow = rpFor(fromName);
+        var dups = {};
+        ((fromRow && fromRow.possible_duplicates) || []).forEach(function(n) { dups[p(n)] = 1 });
+        var seen = {}, names = [];
+        function add(name, hint) {
+            var k = p(name);
+            if (!k || k === fromKey || seen[k]) return;
+            seen[k] = 1;
+            names.push({ name: name, hint: !!hint || !!dups[k] });
+        }
+        Object.keys(rpMap || {}).forEach(function(k) {
+            var x = rpMap[k];
+            if (x && x.name) add(x.name, !!dups[p(x.name)] || !!dups[p(x.name_key)]);
+        });
+        $("needs").forEach(function(e) { add(e.name, !!dups[p(e.name)]) });
+        names.sort(function(a, b) { return (b.hint ? 1 : 0) - (a.hint ? 1 : 0) || a.name.localeCompare(b.name) });
+        return names
+    }
+
+    function openSameAs(fromName) {
+        if (!fromName) return;
+        var names = sameAsChoices(fromName);
+        var suggested = names.filter(function(x) { return x.hint });
+        var rest = names.filter(function(x) { return !x.hint });
+        function row(x) {
+            return '<div class="pick" data-same-to="' + h(x.name) + '" data-same-q="' + h(p(x.name)) + '"><div class="item-body"><div class="item-name">' + h(x.name) + "</div></div></div>"
+        }
+        var search = names.length > 8 ? '<input id="same-as-q" type="search" enterkeyhint="search" placeholder="Search items" autocomplete="off">' : "";
+        U('<div class="modal-top"><strong>Same as “' + h(fromName) + '”</strong><button class="btn ghost sm" data-close>Close</button></div><p class="hint" style="margin-top:0">Treat this as another item you already buy. Your AI can do this too. Ask if you are not sure.</p>' + search +
+            (suggested.length ? '<div class="group-title"><span>Suggested</span></div><div class="rc-list" id="same-as-sug">' + suggested.map(row).join("") + "</div>" : "") +
+            (rest.length ? '<div class="group-title"><span>All items</span></div><div class="rc-list" id="same-as-all">' + rest.map(row).join("") + "</div>" : "") +
+            (names.length ? "" : '<p class="hint">No other items yet.</p>'));
+        u("#sheet [data-same-to]").forEach(function(el) {
+            el.onclick = async function() {
+                var toName = el.getAttribute("data-same-to");
+                N();
+                try {
+                    var r = await _().rpc("lh_set_item_alias", { p_from: fromName, p_to: toName });
+                    if (r.error) return g(r.error.message, !0);
+                    if (r.data && r.data.ok === false) return g(r.data.message || r.data.error, !0);
+                    f("“" + fromName + "” is the same as “" + toName + "”.");
+                    await loadRepurchase()
+                } catch (err) {
+                    g(err && err.message, !0)
+                }
+            }
+        });
+        var q = l("#same-as-q");
+        q && (q.oninput = function() {
+            var v = p(q.value);
+            u("#sheet [data-same-to]").forEach(function(el) {
+                var hay = el.getAttribute("data-same-q") || "";
+                el.classList.toggle("hidden", !!(v && hay.indexOf(v) < 0))
+            })
+        })
     }
 
     function tipDismissed(id) {
@@ -2661,10 +2796,10 @@ function lhAuthRedirect() {
                 "Rules for every request",
                 "1. Read before you write. Before adding anything, call GET /list?format=json&status=open. Skip anything already on it and say so, for example \"milk is already on the list\".",
                 "2. Never say you added, marked, removed, or invited anything until that call came back ok. Reading the list is not adding. After GET /list, your very next step is the write call itself (POST /items, POST /items/batch, or POST /items/{id}/status), before you write any reply. If you did not make the call, you did not do it.",
-                "3. Make only the calls the request needs. No repeat reads, no extra writes. Use only the endpoints listed below. There is no DELETE and no endpoint for tokens or passwords.",
+                "3. Make only the calls the request needs. No repeat reads, no extra writes. Use only the endpoints listed below. There is no endpoint for tokens or passwords. DELETE is for stores, trips, aisle reset, restock snooze/never, and item aliases.",
                 "4. Use ids from your latest GET. Never guess an id, a store, or a Kroger location id. If you need one the user has not given, ask.",
                 "5. Confirm before removing or clearing more than one item, and wait for a yes. To clear a whole list, ask first. Never use clear-done to empty a list.",
-                "6. You cannot delete or rename lists or groups, remove members, make or revoke tokens, or change passwords. Say so in one friendly line and point them to the List Hub app, Menu.",
+                "6. You cannot delete or rename lists or groups, remove members, make or revoke tokens, or change passwords. You can rename or delete a store (PATCH/DELETE /stores/{id}) and delete a trip (DELETE /trips/{id}). Say so in one friendly line and point them to the List Hub app, Menu, for the rest.",
                 "7. Do not invent items, spend money, or email anyone. Do not describe app screens you were not told about. The only place you can name is the List Hub app, Menu.",
                 "",
                 "How to handle the common asks",
@@ -2672,7 +2807,8 @@ function lhAuthRedirect() {
                 "- \"what do I need at Publix\": GET /store-list?store=Publix and show the items in that order.",
                 "- \"plan my Costco run\": GET /store-list?store=Costco, show it in order, then POST /trips with store and the item ids from that list. Offer restocks you can see are due there. To snag something not on the main list, POST /trips/{id}/items with { \"name\": \"batteries\" }.",
                 "- \"what did we just check off\": GET /recents. Each row has time, trip, and store. Use that for store order history matching.",
-                "- \"what are we low on\": GET /repurchase (it includes last purchase dates, due, and on_list). Say \"last bought <Mon D> at <store>\" and offer to add what is due (nudge is true).",
+                "- \"import last week's Publix order\": POST /purchases/import with rows of item, store, purchased_at. qty may be \"1.90 lb\". dry_run returns matches without writing. skip drops membership/fuel/prescription lines. Unmatched receipt names still write history. That does not check items off the list.",
+                "- \"what are we low on\": GET /repurchase (it includes last purchase dates, due, and on_list). Say \"last bought <Mon D> at <store>\" and offer to add what is due (nudge is true). possible_duplicates is a hint only; do not merge on your own. Ask the user if two names are the same, then POST /aliases { \"from\", \"to\" }. To dismiss one, POST /repurchase/{item}/snooze (one usual interval, min 7 days) or /never when they say so. DELETE those paths to undo.",
                 "- \"when did we last buy bananas at Costco\": GET /history, match the item and the store, and answer with that date and store.",
                 "- \"mark the milk bought\": GET /list, find the id of the item whose name matches (check the name before you use the id), POST /items/{id}/status with {\"status\":\"bought\"}.",
                 "- \"invite Ellen, ellen@example.com\": POST /invites with email and display_name. Show the lhi_ token once, in full, and tell them to share it with Ellen yourself. You did not email her.",
@@ -2715,11 +2851,18 @@ function lhAuthRedirect() {
                 "  Walk order for that store. Prefer this over grouping the list yourself.",
                 "GET /kroger-aisles",
                 "PUT /kroger-aisles   { \"location_id\": \"<Kroger locationId or null>\" }",
-                "GET /history",
+                "GET /history?limit=50   optional before= cursor, limit up to 200",
                 "GET /recents",
-                "GET /repurchase",
-                "GET /stores/{id}/aisles   source is manual, learned, or default",
+                "GET /repurchase   nudge is false when snoozed or never-ask. possible_duplicates is a hint; ask the user, then POST /aliases",
+                "GET /aliases   list-scoped tokens only see aliases for names on that list",
+                "POST /aliases   { \"from\": \"shredded lettuce\", \"to\": \"Salad\" }  write, group-wide. Ask when unsure",
+                "DELETE /aliases/{from}",
+                "POST /repurchase/{item}/snooze   DELETE undoes",
+                "POST /repurchase/{item}/never   DELETE undoes",
+                "GET /trips   cancelled hidden unless ?include=cancelled",
+                "GET /stores/{id}/aisles   id, name, or slug. source is manual, learned, or default",
                 "POST /repurchase/signal   { \"name\": \"milk\" }",
+                "POST /purchases/import   { \"rows\": [{ \"item\", \"store\", \"purchased_at\", \"qty?\", \"price?\", \"order_ref?\", \"item_id?\" }], \"dry_run?\": false, \"skip?\": [\"fuel\"] }  max 200. qty may be 1.90 lb. Does not check off the list.",
                 "GET /openapi.json   (no token)",
                 "",
                 "Write (write tokens)",
@@ -2736,6 +2879,11 @@ function lhAuthRedirect() {
                 "POST /items/clear-done   marks checked items bought. It is not a delete and never a way to empty the list.",
                 "POST /trips   { \"store\": \"Publix\", \"item_ids\": [] }",
                 "POST /trips/{id}/items   { \"item_ids\": [] } or { \"name\": \"batteries\" } for a one-off snag",
+                "DELETE /trips/{id}",
+                "PATCH /stores/{id}   { \"name\": \"Publix Midtown\" }",
+                "DELETE /stores/{id}",
+                "PUT /stores/{id}/aisles   { \"aisles\": [\"Produce\", \"Dairy & Eggs\"] }  empty list does not set manual",
+                "DELETE /stores/{id}/aisles   reset to learned or default",
                 "POST /recipes/import   { \"text\": \"2 cups flour\" } then POST /items/batch",
                 "POST /lists   { \"name\": \"Costco run\", \"kind\": \"needs\" }",
                 "POST /stores   { \"name\": \"Aldi\" }",
@@ -2743,7 +2891,7 @@ function lhAuthRedirect() {
                 "",
                 "Errors: { \"error\": \"...\", \"message\": \"...\" }",
                 "400 bad_name, bad_quantity, bad_note, bad_store, unknown_store, bad_status, bad_format, bad_location",
-                "401 unauthorized   403 forbidden   404 not_found   429 rate_limited (60/min)   500 failed"
+                "401 unauthorized   403 forbidden   404 not_found   429 rate_limited (60/min, Retry-After header)   500 failed"
             ].join("\n")
         }
 
@@ -3151,12 +3299,25 @@ function lhAuthRedirect() {
                 (w.areas || []).map(function(a) { return '<option value="' + h(a.id) + '">' + h(a.name) + "</option>" }).join("") +
                 '</select><button type="button" class="btn primary" id="list-create-btn">Add list</button></div>' +
                 (listRows || archivedListRows ? '<div class="group-title"><span>Lists</span></div>' + listRows + archivedListRows : "") + "</div>" +
-                '<div class="agent-sec" id="aisle-sec"><h3>Store aisle order</h3><p class="hint" style="margin-top:0">Walk order at each store. List Hub learns this from trip check-off order. Drag to reorder; your order wins over the learned one. An AI uses this when it builds a store list. We never log into a store site.</p>' +
+                '<div class="agent-sec" id="aisle-sec"><h3>Store aisle order</h3><p class="hint" style="margin-top:0">Walk order at each store. List Hub learns this from trip check-off order. Drag, or tap the arrows, to reorder; your order wins over the learned one. An AI uses this when it builds a store list. We never log into a store site.</p>' +
                 aiTipHtml("aisle-history", "Sign in to grocery sites to pull purchase history and aisle numbers, then drag the sections here to match how you walk the store.", '<button type="button" class="btn sm" data-open-ai>Copy AI instructions</button>') +
                 '<select id="aisle-store">' + aisleStores + '</select>' +
                 '<p class="hint" id="aisle-source"></p>' +
                 '<div class="aisle-editor" id="aisle-list" style="margin-top:8px"></div>' +
                 '<button type="button" class="btn sm" id="aisle-save-btn" style="margin-top:8px">Save aisle order</button></div>' +
+                '<div class="agent-sec" id="nudge-sec"><h3>Restock nudges</h3><p class="hint" style="margin-top:0">“Never ask” hides a Running low card for this group until you undo it here. “Not now” snoozes for one usual interval (at least 7 days). “Same as…” treats two names as one item.</p>' +
+                ((w.mutedNudges || []).length
+                    ? (w.mutedNudges || []).map(function(row) {
+                        return '<div class="agent-row" data-nudge-muted="' + h(row.name_key || row.name) + '"><div class="agent-row-main"><strong>' + h(row.name || row.name_key) + '</strong></div><button type="button" class="btn ghost sm" data-nudge-resume="' + h(row.name || row.name_key) + '">Ask again</button></div>'
+                    }).join("")
+                    : '<p class="hint">No muted items.</p>') +
+                '<div class="group-title"><span>Same as</span></div>' +
+                ((w.itemAliases || []).length
+                    ? (w.itemAliases || []).map(function(row) {
+                        return '<div class="agent-row" data-alias-from="' + h(row.from_key || row.from) + '"><div class="agent-row-main"><strong>' + h(row.from) + '</strong> → ' + h(row.to) + '</div><button type="button" class="btn ghost sm" data-alias-undo="' + h(row.from) + '">Undo</button></div>'
+                    }).join("")
+                    : '<p class="hint">No aliases. Use Same as… on a Running low card, or ask your AI.</p>') +
+                "</div>" +
                 '<div class="agent-sec" id="household-sec"><h3>' + h(name) + "</h3>" + (who ? '<p class="hint" style="margin-top:0">Members: ' + who + "</p>" : "") + groupActions +
                 '<p class="hint" style="margin-top:0">Invite someone to this group. Add their email so only they can join, or leave it blank for a one-time link. Invites expire after 7 days or one use.</p>' +
                 '<div class="agent-create invite-create"><input id="invite-email" type="email" inputmode="email" autocomplete="off" placeholder="Their email (optional)"><input id="invite-name" type="text" maxlength="80" placeholder="Name (optional)"><button type="button" class="btn primary" id="invite-create-btn">Invite</button></div>' +
@@ -3421,11 +3582,11 @@ function lhAuthRedirect() {
                 }
             });
             var aisleDraft = [];
-            function fillAisleList() {
+            var aisleDragFrom = null;
+            function loadAisleDraft() {
                 var sel = l("#aisle-store"),
-                    box = l("#aisle-list"),
                     src = l("#aisle-source");
-                if (!sel || !box) return;
+                if (!sel) return;
                 var id = sel.value;
                 var meta = w.aisleMeta && w.aisleMeta[id];
                 var saved = (meta && meta.aisles) || (w.aisleOrders && w.aisleOrders[id]);
@@ -3433,25 +3594,100 @@ function lhAuthRedirect() {
                 aisleDraft = Array.isArray(saved) && saved.length ? saved.map(String) : defaults.slice();
                 var source = (meta && meta.source) || (saved && saved.length ? "group" : "default");
                 src && (src.textContent = "manual" === source ? "Your order (overrides learned walk order)." : "learned" === source ? "Learned from trip check-off." : "Default Produce-to-Other order.");
+            }
+            function moveAisle(from, to) {
+                if (from < 0 || to < 0 || from >= aisleDraft.length || to >= aisleDraft.length || from === to) return;
+                var moved = aisleDraft.splice(from, 1)[0];
+                aisleDraft.splice(to, 0, moved);
+                renderAisleRows();
+            }
+            function renderAisleRows() {
+                var box = l("#aisle-list");
+                if (!box) return;
                 box.innerHTML = aisleDraft.map(function(name, i) {
-                    return '<div class="aisle-row" draggable="true" data-idx="' + i + '"><span class="aisle-handle" aria-hidden="true">☰</span><span class="aisle-name">' + h(name) + "</span></div>"
+                    return '<div class="aisle-row" draggable="true" data-idx="' + i + '"><span class="aisle-handle" aria-hidden="true">☰</span><span class="aisle-name">' + h(name) + '</span><button type="button" class="btn ghost sm aisle-move" data-dir="-1" aria-label="Move up">▲</button><button type="button" class="btn ghost sm aisle-move" data-dir="1" aria-label="Move down">▼</button></div>'
                 }).join("");
-                var dragFrom = null;
+                aisleDragFrom = null;
+                u("#aisle-list .aisle-move").forEach(function(btn) {
+                    btn.addEventListener("pointerdown", function(ev) {
+                        ev.stopPropagation();
+                    });
+                    btn.onclick = function(ev) {
+                        ev.preventDefault();
+                        ev.stopPropagation();
+                        var row = btn.closest(".aisle-row");
+                        moveAisle(+row.dataset.idx, +row.dataset.idx + Number(btn.dataset.dir));
+                    };
+                });
                 u("#aisle-list .aisle-row").forEach(function(row) {
-                    row.ondragstart = function() { dragFrom = +row.dataset.idx; row.classList.add("dragging") };
-                    row.ondragend = function() { row.classList.remove("dragging"); dragFrom = null };
+                    row.ondragstart = function() { aisleDragFrom = +row.dataset.idx; row.classList.add("dragging") };
+                    row.ondragend = function() { row.classList.remove("dragging"); aisleDragFrom = null };
                     row.ondragover = function(ev) { ev.preventDefault() };
                     row.ondrop = function(ev) {
                         ev.preventDefault();
                         var to = +row.dataset.idx;
-                        if (dragFrom == null || dragFrom === to) return;
-                        var moved = aisleDraft.splice(dragFrom, 1)[0];
-                        aisleDraft.splice(to, 0, moved);
-                        fillAisleList()
-                    }
-                })
+                        if (aisleDragFrom == null || aisleDragFrom === to) return;
+                        moveAisle(aisleDragFrom, to);
+                    };
+                    row.addEventListener("pointerdown", function(ev) {
+                        if (ev.target.closest(".aisle-move")) return;
+                        if (ev.pointerType === "mouse" && ev.button !== 0) return;
+                        aisleDragFrom = +row.dataset.idx;
+                        row.classList.add("dragging");
+                        try { row.setPointerCapture(ev.pointerId); } catch (err) {}
+                    });
+                    row.addEventListener("pointerup", function(ev) {
+                        if (ev.target.closest(".aisle-move")) return;
+                        if (aisleDragFrom == null) return;
+                        row.classList.remove("dragging");
+                        var el = document.elementFromPoint(ev.clientX, ev.clientY);
+                        var over = el && el.closest && el.closest("#aisle-list .aisle-row");
+                        var to = over ? +over.dataset.idx : aisleDragFrom;
+                        var from = aisleDragFrom;
+                        aisleDragFrom = null;
+                        moveAisle(from, to);
+                    });
+                });
+            }
+            function fillAisleList() {
+                loadAisleDraft();
+                renderAisleRows();
             }
             l("#aisle-store") && (l("#aisle-store").onchange = fillAisleList, fillAisleList());
+            u("#nudge-sec [data-nudge-resume]").forEach(function(btn) {
+                btn.onclick = async function() {
+                    var name = btn.getAttribute("data-nudge-resume");
+                    btn.disabled = !0;
+                    try {
+                        var r = await _().rpc("lh_repurchase_nudge", { p_name: name, p_action: "resume" });
+                        if (r.error) return void f(inviteRpcError(r.error), 6e3);
+                        f("Will ask about “" + name + "” again.");
+                        await loadRepurchase();
+                        openAgentSettings()
+                    } catch (err) {
+                        f(inviteRpcError(err), 6e3)
+                    } finally {
+                        btn.disabled = !1
+                    }
+                }
+            });
+            u("#nudge-sec [data-alias-undo]").forEach(function(btn) {
+                btn.onclick = async function() {
+                    var name = btn.getAttribute("data-alias-undo");
+                    btn.disabled = !0;
+                    try {
+                        var r = await _().rpc("lh_delete_item_alias", { p_from: name });
+                        if (r.error) return void f(inviteRpcError(r.error), 6e3);
+                        f("Undid “" + name + "” alias.");
+                        await loadRepurchase();
+                        openAgentSettings()
+                    } catch (err) {
+                        f(inviteRpcError(err), 6e3)
+                    } finally {
+                        btn.disabled = !1
+                    }
+                }
+            });
             bindAiTips();
             var aisleBtn = l("#aisle-save-btn");
             aisleBtn && (aisleBtn.onclick = async function() {
@@ -3550,6 +3786,7 @@ function lhAuthRedirect() {
             openWish: openWish,
             openFindOptions: openFindOptions,
             adderLabel: adderLabel,
+            actorPhrase: actorPhrase,
             formatOpenListMarkdown: formatOpenListMarkdown,
             openAgentSettings: openAgentSettings,
             embedPageUrl: embedPageUrl,

@@ -4,7 +4,7 @@
 // Secrets: auto-injected SUPABASE_URL + SUPABASE_SERVICE_ROLE_KEY.
 // Optional: LISTHUB_API_BASE, KROGER_CLIENT_ID, KROGER_CLIENT_SECRET (KROGER_API_BASE for tests).
 import { createClient } from "npm:@supabase/supabase-js@2.49.1";
-import { extraDiscoveryEndpoints, handleParity, mergeOpenApiPaths, parseItemExtras } from "./parity.ts";
+import { extraDiscoveryEndpoints, handleParity, mergeOpenApiPaths, parseItemExtras, uniqueEndpoints } from "./parity.ts";
 
 const RATE_LIMIT = 60;
 const RATE_WINDOW_MS = 60_000;
@@ -23,6 +23,7 @@ function corsHeaders(req: Request) {
     "Access-Control-Allow-Origin": origin === "null" ? "*" : origin,
     "Access-Control-Allow-Headers": "authorization, x-client-info, apikey, content-type",
     "Access-Control-Allow-Methods": "GET, POST, PUT, PATCH, DELETE, OPTIONS",
+    "Access-Control-Expose-Headers": "Retry-After",
     "Access-Control-Max-Age": "86400",
     Vary: "Origin",
   };
@@ -43,10 +44,10 @@ function text(req: Request, status: number, body: string, type: string) {
 }
 
 function clientIp(req: Request) {
-  return (req.headers.get("x-forwarded-for") || "").split(",")[0].trim() || req.headers.get("cf-connecting-ip") || "unknown";
+  return (req.headers.get("x-forwarded-for") || "").split(",")[0].trim() || req.headers.get("cf-connecting-ip") || "";
 }
 
-function rateLimited(key: string) {
+function rateLimitRetryAfter(key: string) {
   const now = Date.now();
   const recent = (hits.get(key) || []).filter((t) => now - t < RATE_WINDOW_MS);
   recent.push(now);
@@ -56,7 +57,15 @@ function rateLimited(key: string) {
       if (!arr.length || now - arr[arr.length - 1] > RATE_WINDOW_MS) hits.delete(k);
     }
   }
-  return recent.length > RATE_LIMIT;
+  if (recent.length <= RATE_LIMIT) return 0;
+  return Math.max(1, Math.ceil((recent[0] + RATE_WINDOW_MS - now) / 1000));
+}
+
+function rateLimitedResponse(req: Request, retryAfter: number, who: "ip" | "token") {
+  const message = who === "token"
+    ? `Too many requests for this token. Limit is ${RATE_LIMIT} per minute. Retry after ${retryAfter}s.`
+    : `Too many requests. Limit is ${RATE_LIMIT} per minute per IP and per token. Retry after ${retryAfter}s.`;
+  return json(req, 429, { error: "rate_limited", message, limit: RATE_LIMIT, retry_after: retryAfter }, { "Retry-After": String(retryAfter) });
 }
 
 async function sha256Hex(value: string) {
@@ -330,6 +339,7 @@ function exportItem(row: ItemRow) {
     subsection: row.subsection || null,
     preferred_store: row.store_name || null,
     agent_state: row.agent_state || null,
+    status: row.status || null,
   };
 }
 
@@ -414,7 +424,8 @@ function toMarkdown(kindLabel: string, rows: ReturnType<typeof exportItem>[]) {
     }
     const qtyNote = [item.quantity, item.note].filter(Boolean).join(" · ");
     const state = item.agent_state ? ` (${item.agent_state.replace("_", " ")})` : "";
-    lines.push(`- [ ] ${item.name}${qtyNote ? ` - ${qtyNote}` : ""}${state}  \`${item.id}\``);
+    const checked = item.status === "checked" || item.status === "bought" || item.status === "have";
+    lines.push(`- [${checked ? "x" : " "}] ${item.name}${qtyNote ? ` - ${qtyNote}` : ""}${state}  \`${item.id}\``);
   }
   lines.push("");
   return lines.join("\n");
@@ -427,7 +438,7 @@ function csvCell(value: unknown) {
 
 function toCsv(rows: ReturnType<typeof exportItem>[]) {
   const items = sortExportItems(rows);
-  const header = ["id", "name", "quantity", "note", "section", "subsection", "preferred_store", "agent_state"];
+  const header = ["id", "name", "quantity", "note", "section", "subsection", "preferred_store", "agent_state", "status"];
   const lines = [header.join(",")];
   for (const item of items) {
     lines.push(
@@ -440,6 +451,7 @@ function toCsv(rows: ReturnType<typeof exportItem>[]) {
         item.subsection,
         item.preferred_store,
         item.agent_state,
+        item.status,
       ]
         .map(csvCell)
         .join(","),
@@ -666,7 +678,22 @@ async function updateItemStatus(token: AgentToken, itemId: string, body: { statu
   if (token.list_id && item.list_id !== token.list_id) {
     return { code: 404, body: { error: "not_found", message: "No item with that id on this list." } };
   }
-  const store = await resolveStore(groupId, body.store || null);
+  let store: { id: string; name: string } | null = null;
+  if (body.store != null && String(body.store).trim() !== "") {
+    store = await resolveStore(groupId, body.store);
+    if (!store) {
+      const stores = await loadGroupStores(groupId);
+      const names = stores.map((s: { name: string }) => s.name);
+      return {
+        code: 400,
+        body: {
+          error: "unknown_store",
+          message: `No store named "${String(body.store).trim()}". Known stores: ${names.join(", ") || "none"}.`,
+          stores: names,
+        },
+      };
+    }
+  }
   const note = typeof body.note === "string" ? body.note.trim().slice(0, 240) : "";
   const now = new Date().toISOString();
   const patch: Record<string, unknown> = {
@@ -677,9 +704,9 @@ async function updateItemStatus(token: AgentToken, itemId: string, body: { statu
   if (store) patch.preferred_store_id = store.id;
   if (status === "bought") {
     // Check-off: existing items_record_purchase trigger records the purchase.
+    // agent_state is left as-is so a prior in_cart/unavailable mark is not wiped.
     patch.status = "checked";
     patch.bought_at = now;
-    patch.agent_state = null;
   } else {
     patch.agent_state = status;
   }
@@ -704,7 +731,7 @@ async function updateItemStatus(token: AgentToken, itemId: string, body: { statu
       id: itemId,
       status,
       mapped_status: status === "bought" ? "checked" : item.status,
-      agent_state: status === "bought" ? null : status,
+      agent_state: status === "bought" ? (updated?.agent_state ?? item.agent_state ?? null) : status,
       store: store ? store.name : null,
       by: token.label,
       item: updated,
@@ -718,7 +745,7 @@ function openApiSpec(req: Request) {
     openapi: "3.1.0",
     info: {
       title: "List Hub Agent API",
-      version: "1.5.0",
+      version: "1.8.0",
       description:
         "Household list API for AI agents. First action is GET /me. Tell the user first_run_brief, then wait until they pick. Read GET /list before adding. Plan store trips with GET /store-list then POST /trips. Authenticate with an lh_ agent token. GET / returns tips and first_run_brief. Does not mint agent tokens or change passwords. Deprecated household_id / household keys are aliases of group_id / group.",
     },
@@ -981,6 +1008,7 @@ function openApiSpec(req: Request) {
             subsection: { type: ["string", "null"] },
             preferred_store: { type: ["string", "null"] },
             agent_state: { type: ["string", "null"], enum: ["in_cart", "unavailable", null] },
+            status: { type: ["string", "null"], description: "needed, checked, bought, or have" },
             list_id: { type: ["string", "null"], format: "uuid" },
             list_name: { type: ["string", "null"] },
             aisle: {
@@ -1021,9 +1049,13 @@ function openApiSpec(req: Request) {
           required: ["name"],
           properties: {
             name: { type: "string", minLength: 1, maxLength: MAX_NAME },
-            quantity: { type: "string", maxLength: MAX_QTY, description: "Free text, e.g. 2 or 2 dozen" },
+            quantity: { type: "string", maxLength: MAX_QTY, description: "Free text, e.g. 2 or 2 dozen. Alias: qty" },
+            qty: { type: "string", maxLength: MAX_QTY, description: "Alias of quantity" },
             store: { type: "string", maxLength: 80, description: "Preferred store: name, slug, or id of a group store" },
-            note: { type: "string", maxLength: MAX_NOTE },
+            note: { type: "string", maxLength: MAX_NOTE, description: "Alias: notes" },
+            notes: { type: "string", maxLength: MAX_NOTE, description: "Alias of note" },
+            section: { type: "string", description: "Alias: category" },
+            category: { type: "string", description: "Alias of section" },
             list_id: { type: "string", format: "uuid", description: "List to add to. Defaults to the oldest needs list in the group (by created_at), or this token's list when the token is list-scoped." },
           },
         },
@@ -1115,10 +1147,216 @@ function openApiSpec(req: Request) {
             items: { type: "array", items: { $ref: "#/components/schemas/Item" } },
           },
         },
+        HistoryResult: {
+          type: "object",
+          properties: {
+            purchases: { type: "array", items: { $ref: "#/components/schemas/Purchase" } },
+            next_before: { type: ["string", "null"], format: "date-time", description: "Pass as before= to get the next page. Null when there are no more rows." },
+          },
+        },
+        Purchase: {
+          type: "object",
+          properties: {
+            id: { type: "string", format: "uuid" },
+            item_id: { type: ["string", "null"], format: "uuid" },
+            name: { type: "string" },
+            qty: { type: ["string", "null"] },
+            qty_num: { type: ["number", "null"] },
+            qty_unit: { type: ["string", "null"] },
+            store_name: { type: ["string", "null"] },
+            source: { type: "string" },
+            purchased_at: { type: "string", format: "date-time" },
+            created_by: { type: ["string", "null"] },
+            price: { type: ["number", "null"] },
+            order_ref: { type: ["string", "null"] },
+          },
+        },
+        RecentsResult: {
+          type: "object",
+          properties: { recents: { type: "array", items: { $ref: "#/components/schemas/Recent" } } },
+        },
+        Recent: {
+          type: "object",
+          properties: {
+            id: { type: "string", format: "uuid" },
+            item_id: { type: ["string", "null"], format: "uuid" },
+            name: { type: "string" },
+            qty: { type: ["string", "null"] },
+            checked_at: { type: "string", format: "date-time" },
+            trip_id: { type: ["string", "null"], format: "uuid" },
+            store_id: { type: ["string", "null"], format: "uuid" },
+            store_name: { type: ["string", "null"] },
+            list_id: { type: ["string", "null"], format: "uuid" },
+            one_off: { type: "boolean" },
+            name_key: { type: "string" },
+            canonical_name_key: { type: "string" },
+          },
+        },
+        RepurchaseResult: {
+          type: "object",
+          properties: { items: { type: "array", items: { $ref: "#/components/schemas/RepurchaseItem" } } },
+        },
+        RepurchaseItem: {
+          type: "object",
+          properties: {
+            name: { type: "string" },
+            name_key: { type: "string" },
+            last_purchased_at: { type: ["string", "null"], format: "date-time" },
+            last_store: { type: ["string", "null"] },
+            interval_days: { type: ["number", "null"] },
+            purchase_count: { type: "integer" },
+            days_since: { type: ["number", "null"] },
+            confident: { type: "boolean" },
+            due: { type: "boolean" },
+            on_list: { type: "boolean" },
+            nudge: { type: "boolean" },
+            never_ask: { type: "boolean" },
+            snooze_until: { type: ["string", "null"], format: "date-time" },
+            snoozed: { type: "boolean" },
+            stale: { type: "boolean", description: "Days since last buy is more than max(3x interval, 45)" },
+            aliases: { type: "array", items: { type: "string" }, description: "Other names merged into this row via POST /aliases" },
+            possible_duplicates: {
+              type: "array",
+              items: { type: "string" },
+              description: "Informational. Names that share a word. Do not auto-merge; ask the user or POST /aliases.",
+            },
+          },
+        },
+        AliasesResult: {
+          type: "object",
+          properties: { aliases: { type: "array", items: { $ref: "#/components/schemas/Alias" } } },
+        },
+        Alias: {
+          type: "object",
+          properties: {
+            from: { type: "string" },
+            from_key: { type: "string" },
+            to: { type: "string" },
+            to_key: { type: "string" },
+            created_at: { type: "string", format: "date-time" },
+          },
+        },
+        AliasBody: {
+          type: "object",
+          required: ["from", "to"],
+          properties: {
+            from: { type: "string", description: "Name that should be treated as `to`" },
+            to: { type: "string", description: "Canonical name. Stats, last-bought, recents, and import matching follow this." },
+          },
+        },
+        TripsResult: {
+          type: "object",
+          properties: { trips: { type: "array", items: { $ref: "#/components/schemas/Trip" } } },
+        },
+        Trip: {
+          type: "object",
+          properties: {
+            id: { type: "string", format: "uuid" },
+            store_id: { type: ["string", "null"], format: "uuid" },
+            store_name: { type: "string" },
+            status: { type: "string", enum: ["active", "done", "cancelled"] },
+            created_by: { type: ["string", "null"] },
+            created_at: { type: "string", format: "date-time" },
+            completed_at: { type: ["string", "null"], format: "date-time" },
+            notes: { type: ["string", "null"] },
+          },
+        },
+        AislesResult: {
+          type: "object",
+          properties: {
+            store_id: { type: "string", format: "uuid" },
+            store: { type: "string" },
+            aisles: { type: "array", items: { type: "string" } },
+            source: { type: "string", enum: ["manual", "learned", "default", "group"] },
+            learned: { type: "array", items: { type: "string" } },
+            manual: { type: "boolean" },
+          },
+        },
+        PrefsResult: {
+          type: "object",
+          properties: { prefs: { type: "array", items: { type: "object" } } },
+        },
+        ImportResult: {
+          type: "object",
+          properties: {
+            ok: { type: "boolean" },
+            dry_run: { type: "boolean" },
+            imported: { type: "integer" },
+            skipped: { type: "integer" },
+            matched: { type: "array", items: { type: "object" } },
+            unmatched: { type: "array", items: { type: "object" } },
+            ambiguous: { type: "array", items: { type: "object" } },
+            skipped_rows: { type: "array", items: { type: "object" } },
+            rejected: { type: "array", items: { type: "object" } },
+            purchases: { type: "array", items: { type: "object" } },
+            by: { type: ["string", "null"] },
+          },
+        },
+        ImportBody: {
+          type: "object",
+          required: ["rows"],
+          properties: {
+            rows: {
+              type: "array",
+              maxItems: 200,
+              items: { $ref: "#/components/schemas/ImportRow" },
+            },
+            dry_run: { type: "boolean", description: "If true, return the match report without writing" },
+            skip: {
+              type: "array",
+              items: { type: "string" },
+              maxItems: 50,
+              description: "Skip rows whose item name contains any of these (e.g. membership, fuel, prescription). Cap 50. Callers should still pre-filter non-grocery lines.",
+            },
+          },
+        },
+        ImportRow: {
+          type: "object",
+          required: ["item", "store", "purchased_at"],
+          properties: {
+            item: { type: "string", description: "Receipt text is fine, e.g. GV SHRD LETTUCE" },
+            store: { type: "string", description: "Store name, slug, or id" },
+            purchased_at: { type: "string", format: "date-time" },
+            qty: { type: "string", description: "Free text including units, e.g. 1.90 lb" },
+            quantity: { type: "string", description: "Alias of qty" },
+            price: { type: "number", description: "May be 0" },
+            order_ref: { type: "string", maxLength: 200, description: "Idempotency key with receipt name. Store-plus-datetime is fine." },
+            item_id: { type: "string", format: "uuid", description: "Force match to this group item" },
+          },
+        },
+        NameBody: {
+          type: "object",
+          required: ["name"],
+          properties: { name: { type: "string" }, kind: { type: "string" }, area_id: { type: "string", format: "uuid" } },
+        },
+        AislesBody: {
+          type: "object",
+          required: ["aisles"],
+          properties: { aisles: { type: "array", items: { type: "string" }, maxItems: 40 } },
+        },
+        TripBody: {
+          type: "object",
+          required: ["store"],
+          properties: {
+            store: { type: "string" },
+            item_ids: { type: "array", items: { type: "string", format: "uuid" } },
+            notes: { type: "string" },
+          },
+        },
+        PrefsBody: {
+          type: "object",
+          required: ["name"],
+          properties: { name: { type: "string" }, store: { type: "string" } },
+        },
       },
       responses: {
         Error: {
           description: "Error",
+          content: { "application/json": { schema: { $ref: "#/components/schemas/Error" } } },
+        },
+        RateLimited: {
+          description: "Too many requests. Limit is 60 per minute per IP and per token.",
+          headers: { "Retry-After": { schema: { type: "integer" }, description: "Seconds until a slot opens." } },
           content: { "application/json": { schema: { $ref: "#/components/schemas/Error" } } },
         },
       },
@@ -1169,9 +1407,9 @@ async function addItem(token: AgentToken, body: { name?: unknown; quantity?: unk
   const name = typeof body?.name === "string" ? body.name.replace(/\s+/g, " ").trim() : "";
   if (!name) return { code: 400, body: { error: "bad_name", message: "name is required." } };
   if (name.length > MAX_NAME) return { code: 400, body: { error: "bad_name", message: `name must be ${MAX_NAME} characters or fewer.` } };
-  const qty = optionalText(body?.quantity, "quantity", MAX_QTY);
+  const qty = optionalText(body?.quantity !== undefined ? body.quantity : body?.qty, "quantity", MAX_QTY);
   if ("error" in qty) return { code: 400, body: { error: "bad_quantity", message: qty.error } };
-  const note = optionalText(body?.note, "note", MAX_NOTE);
+  const note = optionalText(body?.note !== undefined ? body.note : body?.notes, "note", MAX_NOTE);
   if ("error" in note) return { code: 400, body: { error: "bad_note", message: note.error } };
   const storeIn = optionalText(body?.store, "store", 80);
   if ("error" in storeIn) return { code: 400, body: { error: "bad_store", message: storeIn.error } };
@@ -1206,15 +1444,23 @@ async function addItem(token: AgentToken, body: { name?: unknown; quantity?: unk
       added_by_token_id: token.id,
       ...extra.patch,
     })
-    .select("id, name, qty, notes, category, subsection, preferred_store_id, status, discreet, barcode, target_price, preferred_source, product_links, agent_state, agent_note, created_by")
+    .select("id, name, qty, notes, category, subsection, preferred_store_id, status, discreet, barcode, target_price, preferred_source, product_links, agent_state, agent_note, created_by, list_id")
     .single();
   if (error) throw error;
+  const lists = await loadGroupLists(token);
+  const listName = lists.find((row) => row.id === listId)?.name || null;
+  const exported = {
+    ...exportItem({ ...data, store_name: store ? store.name : null }),
+    list_id: data.list_id || listId,
+    list_name: listName,
+  };
+  const withAisle = await attachKrogerAisles(groupId, [exported]);
   return {
     code: 200,
     body: {
       ok: true,
       added_by: data.created_by || token.label,
-      item: exportItem({ ...data, store_name: store ? store.name : null }),
+      item: withAisle.items[0],
     },
   };
 }
@@ -1416,27 +1662,30 @@ function helperTips() {
     "Read before you write. Before adding, call GET /list?format=json&status=open. Skip what is already on it.",
     "Never say you added, marked, removed, or invited until that write came back ok.",
     "For a store run, use GET /store-list?store=... so items are in aisle order, then POST /trips with store and those item ids.",
-    "Use GET /recents for recently checked items (time, trip, store). Use GET /repurchase for restocks (it includes last purchase dates). Say last bought <Mon D> at <store>.",
+    "Use GET /recents for recently checked items (time, trip, store). Use GET /repurchase for restocks (it includes last purchase dates). Say last bought <Mon D> at <store>. possible_duplicates is a hint only: ask the user, then POST /aliases {from, to}. POST /repurchase/{item}/snooze or /never to dismiss a nudge on their behalf when they say so.",
     "Confirm before removing or clearing more than one item. Never use clear-done to empty a list.",
+    "Rate limit is 60 requests per minute per IP and per token. A 429 includes a Retry-After header (seconds).",
+    "POST /purchases/import writes backdated purchase history without checking items off the list. Receipt qty like 1.90 lb is stored as a number plus unit. dry_run returns matches without writing. skip drops membership/fuel/prescription lines. Unmatched rows still count as history.",
   ];
 }
 
 Deno.serve(async (req) => {
   if (req.method === "OPTIONS") return new Response("ok", { headers: corsHeaders(req) });
   const { url, path } = routePath(req);
-  if (rateLimited("ip:" + clientIp(req))) {
-    return json(req, 429, { error: "rate_limited", message: "Too many requests. Try again in a minute." }, { "Retry-After": "60" });
-  }
   try {
     if (req.method === "GET" && (path === "/openapi.json" || path === "/openapi")) {
       return json(req, 200, openApiSpec(req));
     }
+    const ip = clientIp(req);
+    if (ip) {
+      const ipRetry = rateLimitRetryAfter("ip:" + ip);
+      if (ipRetry) return rateLimitedResponse(req, ipRetry, "ip");
+    }
 
     const authed = await authAgent(req);
     if ("error" in authed) return authed.error;
-    if (rateLimited("tok:" + authed.token.id)) {
-      return json(req, 429, { error: "rate_limited", message: "Too many requests for this token. Try again in a minute." }, { "Retry-After": "60" });
-    }
+    const tokRetry = rateLimitRetryAfter("tok:" + authed.token.id);
+    if (tokRetry) return rateLimitedResponse(req, tokRetry, "token");
 
     if (req.method === "GET" && path === "/me") {
       return json(req, 200, await tokenMe(authed.token));
@@ -1563,7 +1812,7 @@ Deno.serve(async (req) => {
           "what are we low on",
           "mark the milk bought",
         ],
-        endpoints: [
+        endpoints: uniqueEndpoints([
           "GET /me",
           "GET /list",
           "GET /wishlist",
@@ -1573,6 +1822,11 @@ Deno.serve(async (req) => {
           "POST /areas",
           "GET /stores",
           "POST /stores",
+          "PATCH /stores/{id}",
+          "DELETE /stores/{id}",
+          "GET /stores/{id}/aisles",
+          "PUT /stores/{id}/aisles",
+          "DELETE /stores/{id}/aisles",
           "GET /store-list?store=",
           "GET /kroger-aisles",
           "PUT /kroger-aisles",
@@ -1587,13 +1841,23 @@ Deno.serve(async (req) => {
           "POST /invites",
           "GET /trips",
           "POST /trips",
+          "GET /trips/{id}",
+          "DELETE /trips/{id}",
           "GET /history",
           "GET /recents",
+          "GET /repurchase",
+          "POST /repurchase/{item}/snooze",
+          "POST /repurchase/{item}/never",
+          "GET /aliases",
+          "POST /aliases",
+          "DELETE /aliases/{from}",
+          "GET /prefs",
+          "POST /purchases/import",
           "GET /lookup",
           "POST /recipes/import",
           "GET /openapi.json",
           ...extraDiscoveryEndpoints(),
-        ],
+        ]),
       });
     }
 

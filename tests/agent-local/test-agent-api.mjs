@@ -151,7 +151,7 @@ try {
 
   await check("openapi: version bumped and add body documents quantity/store/note", async () => {
     const r = await fetch(`${s.apiBase}/openapi.json`).then((x) => x.json());
-    assert(r.info.version === "1.5.0", `version ${r.info.version}`);
+    assert(r.info.version === "1.8.0", `version ${r.info.version}`);
     const props = Object.keys(r.components.schemas.AddBody.properties);
     assert(["name", "quantity", "store", "note"].every((k) => props.includes(k)), `AddBody has ${props}`);
     assert(!/Pollock/.test(JSON.stringify(r)), "spec still says Pollock");

@@ -28,6 +28,34 @@ Short version:
 - **AI agents:** Menu > AI agents (`lh_` tokens). Optional Kroger aisle lookup. See [docs/AGENT_API.md](docs/AGENT_API.md)
 - **TV embed:** [docs/EMBED.md](docs/EMBED.md)
 
+## Agent API
+
+Production base (project `mysuljzsvmnkqpwzdyqs`):
+
+```
+https://mysuljzsvmnkqpwzdyqs.supabase.co/functions/v1/lh-agent-api
+```
+
+Auth: `Authorization: Bearer lh_...` (token from Menu > AI agents). JWT verification is off; the function checks the token itself.
+
+Start with `GET /me`. Then:
+
+| Call | Use |
+| --- | --- |
+| `GET /me` | Token scope, lists, stores, `first_run_brief` |
+| `GET /list` | Grocery items (`status=open\|checked\|all`). JSON includes `status`, `list_id`, `list_name` |
+| `GET /store-list?store=Publix` | Walk order for a store |
+| `GET /trips` | Active trips (`?include=cancelled` to show cancelled) |
+| `GET /recents` | Recent check-offs (list and trip) |
+| `GET /repurchase` | Last bought / usually lasts (`purchased_at`). Nudge needs 3 purchases; stale cutoff is max(3× interval, 45 days). `possible_duplicates` is a hint |
+| `POST /aliases` | Treat one name as another (`{ from, to }`). `GET` (list-scoped: names on that list) / `DELETE /aliases/{from}` |
+| `POST /repurchase/{item}/snooze` | Hide a nudge for one interval (min 7 days). `DELETE` undoes |
+| `POST /repurchase/{item}/never` | Stop nudging that name. `DELETE` undoes |
+| `GET /stores/{id}/aisles` | Walk order (`id`, name, or slug). `DELETE` resets to learned/default |
+| `POST /purchases/import` | Backdated history without checking items off the list. Receipt qty, dry_run, skip, match report |
+
+OpenAPI: `GET {base}/openapi.json` (version 1.8.0). Full list: [docs/AGENT_API.md](docs/AGENT_API.md).
+
 ## Config
 
 One source: `window.LH_CONFIG` from `config.js`.

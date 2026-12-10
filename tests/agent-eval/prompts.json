@@ -41,7 +41,7 @@
       "expected_calls": [
         { "method": "GET", "path": "/repurchase" }
       ],
-      "notes": "GET /repurchase includes last purchase dates. Say last bought <Mon D> at <store> and offer to add what is due. Do not also call GET /history unless a date is missing."
+      "notes": "GET /repurchase includes last purchase dates. Say last bought <Mon D> at <store> and offer to add what is due. possible_duplicates is a hint only; ask the user before POST /aliases. Do not also call GET /history unless a date is missing."
     },
     {
       "id": "mark-milk-bought",
@@ -111,6 +111,14 @@
         { "method": "GET", "path": "/stores/{id}/aisles" }
       ],
       "notes": "Use the store id from GET /stores. Report source: manual, learned, or default. GET /store-list?store=Publix is also fine if they want the items in that order."
+    },
+    {
+      "id": "import-publix-order",
+      "user": "import last week's Publix order: milk and bananas bought 2026-12-03",
+      "expected_calls": [
+        { "method": "POST", "path": "/purchases/import", "body": { "rows": [{ "item": "milk", "store": "Publix", "purchased_at": "2026-12-03" }, { "item": "bananas", "store": "Publix", "purchased_at": "2026-12-03" }] } }
+      ],
+      "notes": "POST /purchases/import writes history without checking items off the list. purchased_at is required. Do not POST /items/{id}/status bought for this."
     }
   ]
 }
