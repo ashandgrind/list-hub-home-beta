@@ -351,35 +351,6 @@ AS $$
   SELECT list_hub.possible_duplicate_pair(a, b);
 $$;
 
--- IDF over the household's item names and purchase names. Computed once per
--- import request (not per row). Token overlap matching does not score with it
--- yet; better matching comes in a later PR.
-CREATE OR REPLACE FUNCTION list_hub.receipt_token_idf(p_group_id uuid)
-RETURNS TABLE(tok text, idf numeric)
-LANGUAGE sql STABLE
-SET search_path TO ''
-AS $$
-  WITH docs AS (
-    SELECT list_hub.repurchase_tokens(i.name) AS toks
-      FROM list_hub.items i
-      JOIN list_hub.lists l ON l.id = i.list_id
-     WHERE l.group_id = p_group_id
-    UNION ALL
-    SELECT list_hub.repurchase_tokens(p.name)
-      FROM list_hub.purchases p
-     WHERE p.group_id = p_group_id
-  ), n AS (
-    SELECT greatest(count(*), 1) AS n FROM docs
-  ), df AS (
-    SELECT t.tok, count(*)::numeric AS c
-      FROM docs d
-      CROSS JOIN LATERAL unnest(d.toks) AS t(tok)
-     GROUP BY t.tok
-  )
-  SELECT d.tok, round(ln((n.n + 1) / (d.c + 1)) + 1, 4) AS idf
-    FROM df d CROSS JOIN n;
-$$;
-
 CREATE OR REPLACE FUNCTION list_hub.repurchase_stats(p_household uuid) RETURNS TABLE(
   name_key text, name text, purchase_count integer, last_purchased_at timestamp with time zone,
   last_store text, last_source text, median_gap_days numeric, default_days integer, default_basis text,
@@ -610,15 +581,13 @@ $$;
 
 -- ---------------------------------------------------------------------------
 -- Receipt match: same as main (exact / alias / token-overlap suggestions).
--- p_idf is computed once by the import caller. Unused for scoring here.
--- TODO: better matching (head-noun, brand/synonym) comes in a later PR.
+-- TODO: better matching (head-noun, brand/synonym, IDF) comes in a later PR.
 -- ---------------------------------------------------------------------------
 CREATE OR REPLACE FUNCTION list_hub.match_receipt_item(
   p_group_id uuid,
   p_name text,
   p_item_id uuid DEFAULT NULL,
-  p_list_id uuid DEFAULT NULL,
-  p_idf jsonb DEFAULT NULL
+  p_list_id uuid DEFAULT NULL
 ) RETURNS jsonb
 LANGUAGE plpgsql STABLE
 SET search_path TO ''
@@ -635,9 +604,6 @@ DECLARE
   v_toks text[] := list_hub.repurchase_tokens(p_name);
   r record;
 BEGIN
-  -- p_idf is accepted so import can pass token stats computed once per request.
-  PERFORM p_idf;
-
   IF p_item_id IS NOT NULL THEN
     SELECT i.* INTO v_found
       FROM list_hub.items i
@@ -755,14 +721,14 @@ BEGIN
   END IF;
 
   IF NEW.status IN ('checked', 'bought') AND OLD.status NOT IN ('checked', 'bought') THEN
+    -- Same 24h skip as main: any purchase linked to this item, any source.
     IF EXISTS (
       SELECT 1 FROM list_hub.purchases p
-       WHERE p.item_id = NEW.id AND p.source = 'checkoff' AND p.purchased_at > now() - interval '24 hours'
+       WHERE p.item_id = NEW.id AND p.purchased_at > now() - interval '24 hours'
     ) THEN
       RETURN NEW;
     END IF;
-    -- Do not attach older orphans. Insert a new row (same as main). Dedupe
-    -- only with an explicit idempotency key from the caller, not a time window.
+    -- Do not attach older orphans. Insert a new checkoff row (same as main).
     v_id := NULL;
 
     v_store := NEW.checked_store_id;
@@ -873,7 +839,6 @@ DECLARE
   v_fold_key text;
   v_fold jsonb;
   v_missing_ref boolean := false;
-  v_idf jsonb := '{}'::jsonb;
 BEGIN
   IF p_group_id IS NULL OR NOT EXISTS (SELECT 1 FROM list_hub.groups g WHERE g.id = p_group_id) THEN
     RAISE EXCEPTION 'not_found' USING ERRCODE = 'P0002';
@@ -888,9 +853,6 @@ BEGIN
     RAISE EXCEPTION 'too_many_rows: import is limited to 200 rows' USING ERRCODE = '54000';
   END IF;
   p_rows := list_hub.import_collapse_rows(p_rows);
-  SELECT coalesce(jsonb_object_agg(t.tok, t.idf), '{}'::jsonb)
-    INTO v_idf
-    FROM list_hub.receipt_token_idf(p_group_id) t;
   IF p_skip IS NOT NULL AND jsonb_typeof(p_skip) = 'array' AND jsonb_array_length(p_skip) > 50 THEN
     SELECT jsonb_agg(value ORDER BY ord) INTO p_skip
       FROM jsonb_array_elements(p_skip) WITH ORDINALITY AS t(value, ord)
@@ -1012,7 +974,7 @@ BEGIN
       CONTINUE;
     END;
 
-    v_match := list_hub.match_receipt_item(p_group_id, v_name, v_item_id, p_list_id, v_idf);
+    v_match := list_hub.match_receipt_item(p_group_id, v_name, v_item_id, p_list_id);
     v_kind := v_match ->> 'kind';
     IF v_kind = 'unknown_item' THEN
       v_rejected := v_rejected || jsonb_build_array(jsonb_build_object('index', v_i - 1, 'error', 'unknown_item', 'message', 'item_id is not an item in this group.'));
@@ -1230,9 +1192,8 @@ GRANT ALL ON FUNCTION list_hub.trigram_dice(text, text) TO authenticated, servic
 GRANT ALL ON FUNCTION list_hub.possible_duplicate_pair(text, text) TO authenticated, service_role;
 GRANT ALL ON FUNCTION list_hub.repurchase_tokens(text) TO authenticated, service_role;
 GRANT ALL ON FUNCTION list_hub.repurchase_similar(text, text) TO authenticated, service_role;
-GRANT ALL ON FUNCTION list_hub.receipt_token_idf(uuid) TO authenticated, service_role;
 GRANT ALL ON FUNCTION list_hub.repurchase_stats(uuid) TO authenticated, service_role;
-GRANT ALL ON FUNCTION list_hub.match_receipt_item(uuid, text, uuid, uuid, jsonb) TO authenticated, service_role;
+GRANT ALL ON FUNCTION list_hub.match_receipt_item(uuid, text, uuid, uuid) TO authenticated, service_role;
 GRANT ALL ON FUNCTION list_hub.items_record_purchase() TO authenticated, service_role;
 
 -- SECURITY DEFINER and takes any group id. Only the member-guarded public

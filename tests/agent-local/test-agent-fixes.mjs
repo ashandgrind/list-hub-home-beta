@@ -572,17 +572,12 @@ try {
     const mainMs = Date.now() - tMain;
     const tNewSql = Date.now();
     one(`
-      with idf as (
-        select coalesce(jsonb_object_agg(t.tok, t.idf), '{}'::jsonb) as j
-          from list_hub.receipt_token_idf('${IDS.group}') t
-      )
       select count(*) from generate_series(0, 550) g
-      cross join idf
       cross join lateral (select ${namesArr} as t) w
       cross join lateral list_hub.match_receipt_item(
         '${IDS.group}',
         trim(w.t[1 + (g % cardinality(w.t))] || ' ' || (g / cardinality(w.t))),
-        null, null, idf.j
+        null, null
       )`);
     const newSqlMs = Date.now() - tNewSql;
     console.log(`    551-row CSV: ${suggestedRows} unmatched rows with suggestions, ${suggestionHits} suggestion hits`);
@@ -889,6 +884,28 @@ try {
     const later = one(`select count(*)::text || '|' || count(*) filter (where id='${orphan}')::text || '|' || count(*) filter (where item_id='${id}')::text
          from list_hub.purchases where name_key='twin soda' and source='checkoff'`);
     assert(later === "2|1|1", `minutes later still records ${later}`);
+  });
+
+  await check("check-off after import linked to same item within 24h adds no row", async () => {
+    const add = await api("/items", { method: "POST", body: { name: "Imported then check milk", store: "Publix" }, token: EXTRA });
+    const id = add.json.item.id;
+    const importId = one(`insert into list_hub.purchases (group_id, name, name_key, purchased_at, source, store_id, store_name, item_id)
+         values ('${IDS.group}', 'Imported then check milk', 'imported then check milk', now() - interval '1 hour', 'import', '${IDS.publix}', 'Publix', '${id}')
+         returning id`);
+    assert(importId, `import id ${importId}`);
+    const bought = await api(`/items/${id}/check`, { method: "POST", token: EXTRA });
+    assert(bought.status === 200, `check ${JSON.stringify(bought.json)}`);
+    const after = one(`select count(*)::text || '|' || count(*) filter (where source='checkoff')::text || '|' || count(*) filter (where id='${importId}')::text
+         from list_hub.purchases where item_id='${id}'`);
+    assert(after === "1|0|1", `must not add a checkoff row, same as main ${after}`);
+    const ptr = one(`select coalesce(last_checkoff_purchase_id::text, '') from list_hub.items where id='${id}'`);
+    assert(ptr === "", `pointer must stay null when no row is inserted ${ptr}`);
+    const unchecked = await api(`/items/${id}/check`, { method: "POST", token: EXTRA });
+    assert(unchecked.status === 200, `uncheck ${JSON.stringify(unchecked.json)}`);
+    const left = one(`select count(*) from list_hub.purchases where id='${importId}'`);
+    assert(left === "1", `uncheck must not delete the import row ${left}`);
+    const ptrAfter = one(`select coalesce(last_checkoff_purchase_id::text, '') from list_hub.items where id='${id}'`);
+    assert(ptrAfter === "" || ptrAfter !== importId, `pointer must not point at the import row ${ptrAfter}`);
   });
 
   await check("uncheck with null last_checkoff_purchase_id falls back to main 24h delete", async () => {

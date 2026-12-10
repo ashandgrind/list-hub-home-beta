@@ -123,6 +123,17 @@ if (/GRANT ALL ON FUNCTION list_hub\.possible_duplicates_for\(uuid, text, uuid\)
 if (/interval '5 seconds'/.test(safetySql)) {
   results.push(["150000 no 5-second insert skip", "FAIL", "check-off insert must not skip on a 5s name window"]);
 } else results.push(["150000 no 5-second insert skip", "PASS", ""]);
+if (/p\.item_id = NEW\.id AND p\.source = 'checkoff' AND p\.purchased_at/.test(safetySql)) {
+  results.push(["150000 24h insert skip any source", "FAIL", "insert skip must count purchases of any source, same as main"]);
+} else if (!/p\.item_id = NEW\.id AND p\.purchased_at > now\(\) - interval '24 hours'/.test(safetySql)) {
+  results.push(["150000 24h insert skip any source", "FAIL", "missing any-source 24h insert skip"]);
+} else results.push(["150000 24h insert skip any source", "PASS", ""]);
+if (/CREATE OR REPLACE FUNCTION list_hub\.receipt_token_idf/.test(safetySql)) {
+  results.push(["150000 no unused receipt_token_idf", "FAIL", "unused IDF helper must not be recreated"]);
+} else results.push(["150000 no unused receipt_token_idf", "PASS", ""]);
+if (agentDocs.includes("Token IDF is computed once") || /Token IDF is computed once/.test(snip)) {
+  results.push(["docs no unused Token IDF claim", "FAIL", "docs must not claim IDF is computed once per import"]);
+} else results.push(["docs no unused Token IDF claim", "PASS", ""]);
 if (!agentDocs.includes("1.9.0") || !agentDocs.includes("needs_confirm") || !agentDocs.includes("OpenAPI 2.0") || !agentDocs.includes("confirm=true")) {
   results.push(["docs/AGENT_API.md 1.9.0 safety", "FAIL", "missing 1.9.0, needs_confirm, household_id removal, or confirm=true"]);
 } else results.push(["docs/AGENT_API.md 1.9.0 safety", "PASS", ""]);
