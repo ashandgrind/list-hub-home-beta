@@ -113,6 +113,16 @@ const safetySql = readFileSync(join(repo, "supabase/migrations/20261210150000_li
 if (/GRANT EXECUTE ON ALL FUNCTIONS IN SCHEMA extensions/i.test(safetySql)) {
   results.push(["150000 no blanket extensions execute", "FAIL", "must not GRANT EXECUTE on all extensions functions"]);
 } else results.push(["150000 no blanket extensions execute", "PASS", ""]);
+if (!/DROP FUNCTION IF EXISTS list_hub\.match_receipt_item\(uuid, text, uuid, uuid\)/.test(safetySql)
+    || !/DROP FUNCTION IF EXISTS list_hub\.match_receipt_item\(uuid, text, uuid, uuid, jsonb\)/.test(safetySql)) {
+  results.push(["150000 drops both match_receipt_item signatures", "FAIL", "must DROP 4-arg and 5-arg before create"]);
+} else results.push(["150000 drops both match_receipt_item signatures", "PASS", ""]);
+if (/GRANT ALL ON FUNCTION list_hub\.possible_duplicates_for\(uuid, text, uuid\) TO authenticated/.test(safetySql)) {
+  results.push(["150000 possible_duplicates_for not granted to authenticated", "FAIL", "authenticated must not execute possible_duplicates_for"]);
+} else results.push(["150000 possible_duplicates_for not granted to authenticated", "PASS", ""]);
+if (/interval '5 seconds'/.test(safetySql)) {
+  results.push(["150000 no 5-second insert skip", "FAIL", "check-off insert must not skip on a 5s name window"]);
+} else results.push(["150000 no 5-second insert skip", "PASS", ""]);
 if (!agentDocs.includes("1.9.0") || !agentDocs.includes("needs_confirm") || !agentDocs.includes("OpenAPI 2.0") || !agentDocs.includes("confirm=true")) {
   results.push(["docs/AGENT_API.md 1.9.0 safety", "FAIL", "missing 1.9.0, needs_confirm, household_id removal, or confirm=true"]);
 } else results.push(["docs/AGENT_API.md 1.9.0 safety", "PASS", ""]);

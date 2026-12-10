@@ -13,6 +13,8 @@ REVOKE ALL ON FUNCTION list_hub.item_alias_set(uuid, text, text, text) FROM PUBL
 GRANT EXECUTE ON FUNCTION list_hub.item_alias_set(uuid, text, text, text) TO service_role;
 REVOKE ALL ON FUNCTION list_hub.repurchase_nudge_apply(uuid, text, text) FROM PUBLIC, anon, authenticated;
 GRANT EXECUTE ON FUNCTION list_hub.repurchase_nudge_apply(uuid, text, text) TO service_role;
+REVOKE ALL ON FUNCTION list_hub.possible_duplicates_for(uuid, text, uuid) FROM PUBLIC, anon, authenticated;
+GRANT EXECUTE ON FUNCTION list_hub.possible_duplicates_for(uuid, text, uuid) TO service_role;
 DO $$
 DECLARE f record;
 BEGIN

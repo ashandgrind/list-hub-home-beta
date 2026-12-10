@@ -29,6 +29,50 @@ BEGIN
 END
 $$;
 
+-- Drop every signature this file creates or replaces so a second apply is a
+-- no-op. Do not DROP items_record_purchase: the items trigger depends on it
+-- (CREATE OR REPLACE keeps the trigger). Also drop leftover signatures from
+-- earlier drafts of this file (5-arg matcher, head-noun / synonym helpers).
+DROP FUNCTION IF EXISTS public.lh_agent_possible_duplicates(uuid, text, uuid);
+DROP FUNCTION IF EXISTS public.lh_possible_duplicates(text);
+DROP FUNCTION IF EXISTS public.lh_agent_delete_store(uuid, uuid);
+DROP FUNCTION IF EXISTS public.lh_agent_delete_store(uuid, uuid, boolean);
+DROP FUNCTION IF EXISTS public.lh_agent_repurchase(uuid, uuid);
+DROP FUNCTION IF EXISTS public.lh_agent_repurchase(uuid);
+DROP FUNCTION IF EXISTS public.lh_repurchase();
+DROP FUNCTION IF EXISTS public.lh_repurchase_nudge(text, text);
+DROP FUNCTION IF EXISTS public.lh_repurchase_muted();
+DROP FUNCTION IF EXISTS public.lh_item_aliases();
+DROP FUNCTION IF EXISTS public.lh_set_item_alias(text, text);
+DROP FUNCTION IF EXISTS public.lh_delete_item_alias(text);
+DROP FUNCTION IF EXISTS public.lh_repurchase_signal(text, text);
+DROP FUNCTION IF EXISTS public.lh_agent_import_purchases(uuid, jsonb, text, uuid, boolean, jsonb);
+DROP FUNCTION IF EXISTS public.lh_agent_import_purchases(uuid, jsonb, text, uuid);
+DROP FUNCTION IF EXISTS list_hub.possible_duplicates_for(uuid, text, uuid);
+DROP FUNCTION IF EXISTS list_hub.repurchase_with_duplicates(uuid);
+DROP FUNCTION IF EXISTS list_hub.repurchase_stats(uuid);
+DROP FUNCTION IF EXISTS list_hub.match_receipt_item(uuid, text, uuid, uuid, jsonb);
+DROP FUNCTION IF EXISTS list_hub.match_receipt_item(uuid, text, uuid, uuid);
+DROP FUNCTION IF EXISTS list_hub.receipt_suggest(text, text, jsonb);
+DROP FUNCTION IF EXISTS list_hub.receipt_token_idf(uuid);
+DROP FUNCTION IF EXISTS list_hub.receipt_head_noun(text);
+DROP FUNCTION IF EXISTS list_hub.receipt_head_skip();
+DROP FUNCTION IF EXISTS list_hub.receipt_content_tokens(text);
+DROP FUNCTION IF EXISTS list_hub.receipt_tokens(text);
+DROP FUNCTION IF EXISTS list_hub.receipt_size_tokens();
+DROP FUNCTION IF EXISTS list_hub.receipt_prepare(text);
+DROP FUNCTION IF EXISTS list_hub.receipt_expand(text);
+DROP FUNCTION IF EXISTS list_hub.token_forms(text);
+DROP FUNCTION IF EXISTS list_hub.canon_token(text);
+DROP FUNCTION IF EXISTS list_hub.store_delete_preview(uuid, uuid);
+DROP FUNCTION IF EXISTS list_hub.norm_item_name(text);
+DROP FUNCTION IF EXISTS list_hub.repurchase_generic_tokens();
+DROP FUNCTION IF EXISTS list_hub.item_content_tokens(text);
+DROP FUNCTION IF EXISTS list_hub.trigram_dice(text, text);
+DROP FUNCTION IF EXISTS list_hub.possible_duplicate_pair(text, text);
+DROP FUNCTION IF EXISTS list_hub.repurchase_similar(text, text);
+DROP FUNCTION IF EXISTS list_hub.repurchase_tokens(text);
+
 -- ---------------------------------------------------------------------------
 -- 1. Store delete: preview + confirm. Never delete purchases.
 -- ---------------------------------------------------------------------------
@@ -87,9 +131,7 @@ BEGIN
 END
 $$;
 
-DROP FUNCTION IF EXISTS public.lh_agent_delete_store(uuid, uuid);
-DROP FUNCTION IF EXISTS public.lh_agent_delete_store(uuid, uuid, boolean);
-CREATE FUNCTION public.lh_agent_delete_store(p_group_id uuid, p_store_id uuid, p_confirm boolean DEFAULT false)
+CREATE OR REPLACE FUNCTION public.lh_agent_delete_store(p_group_id uuid, p_store_id uuid, p_confirm boolean DEFAULT false)
 RETURNS json
 LANGUAGE plpgsql SECURITY DEFINER
 SET search_path TO ''
@@ -166,18 +208,6 @@ BEGIN
     FROM list_hub.repurchase_overrides o
     WHERE o.group_id = m.group_id AND o.never_ask
   ), '[]'::json);
-END
-$$;
-
-CREATE OR REPLACE FUNCTION public.lh_repurchase() RETURNS json
-LANGUAGE plpgsql STABLE SECURITY DEFINER
-SET search_path TO ''
-AS $$
-DECLARE m list_hub.members;
-BEGIN
-  SELECT * INTO m FROM list_hub.current_member_row();
-  IF m.group_id IS NULL THEN RETURN '[]'::json; END IF;
-  RETURN coalesce((SELECT json_agg(r) FROM list_hub.repurchase_stats(m.group_id) r), '[]'::json);
 END
 $$;
 
@@ -309,9 +339,9 @@ LANGUAGE sql IMMUTABLE
 SET search_path TO ''
 AS $$
   SELECT coalesce(array_agg(DISTINCT w), '{}'::text[])
-    FROM unnest(list_hub.item_content_tokens(p)) AS w
-   WHERE length(w) >= 3
-     AND NOT (w = ANY (list_hub.repurchase_generic_tokens()));
+  FROM unnest(regexp_split_to_array(list_hub.purchase_name_key(p), '\s+')) AS w
+  WHERE length(w) >= 4
+    AND w NOT IN ('with','from','fresh','organic','shredded','chopped','diced','sliced','baby','leaf','leaves');
 $$;
 
 CREATE OR REPLACE FUNCTION list_hub.repurchase_similar(a text, b text) RETURNS boolean
@@ -321,165 +351,21 @@ AS $$
   SELECT list_hub.possible_duplicate_pair(a, b);
 $$;
 
-CREATE OR REPLACE FUNCTION list_hub.canon_token(w text) RETURNS text
-LANGUAGE sql IMMUTABLE
-SET search_path TO ''
-AS $$
-  SELECT v FROM (
-    SELECT *
-      FROM (
-        VALUES
-          (CASE WHEN length(w) > 5 AND w LIKE '%ches' THEN left(w, length(w) - 2) END),
-          (CASE WHEN length(w) > 5 AND w LIKE '%shes' THEN left(w, length(w) - 2) END),
-          (CASE WHEN length(w) > 4 AND w LIKE '%ies' THEN left(w, length(w) - 3) || 'y' END),
-          (CASE WHEN length(w) > 3 AND w LIKE '%s' AND w NOT LIKE '%ss' THEN left(w, length(w) - 1) END),
-          (w)
-      ) AS s(v)
-    WHERE v IS NOT NULL AND length(v) >= 3
-    ORDER BY length(v), v
-    LIMIT 1
-  ) q;
-$$;
-
-CREATE OR REPLACE FUNCTION list_hub.token_forms(p text) RETURNS text[]
-LANGUAGE sql IMMUTABLE
-SET search_path TO ''
-AS $$
-  SELECT coalesce(array_agg(DISTINCT list_hub.canon_token(w)), '{}'::text[])
-    FROM unnest(regexp_split_to_array(list_hub.norm_item_name(p), '\s+')) AS w
-   WHERE length(w) >= 3;
-$$;
-
--- Receipt abbreviations seen on Publix-style lines (pch, 4-pk, org, ...).
-CREATE OR REPLACE FUNCTION list_hub.receipt_expand(p text) RETURNS text
-LANGUAGE sql IMMUTABLE
-SET search_path TO ''
-AS $$
-  SELECT list_hub.norm_item_name(
-    regexp_replace(
-    regexp_replace(
-    regexp_replace(
-    regexp_replace(
-    regexp_replace(
-    regexp_replace(
-    regexp_replace(
-    regexp_replace(
-    regexp_replace(
-    regexp_replace(
-      lower(coalesce(p, '')),
-      '([0-9]+)oz\y', '\1 ounce', 'g'),
-      '([0-9]+)-?pks?\y', '\1 pack', 'g'),
-      '\ypch\y', 'pouch', 'g'),
-      '\ypks?\y', 'pack', 'g'),
-      '\yorg\y', 'organic', 'g'),
-      '\ywhls?\y', 'whole', 'g'),
-      '\yshrd\y', 'shredded', 'g'),
-      '\ybtl\y', 'bottle', 'g'),
-      '\yoz\y', 'ounce', 'g'),
-      '\ycts?\y', 'count', 'g'));
-$$;
-
--- Brand + synonym folding before tokenization (coca-cola->coke, arils->seeds).
-CREATE OR REPLACE FUNCTION list_hub.receipt_prepare(p text) RETURNS text
-LANGUAGE sql IMMUTABLE
-SET search_path TO ''
-AS $$
-  SELECT list_hub.receipt_expand(
-    regexp_replace(
-    regexp_replace(
-    regexp_replace(
-    regexp_replace(
-    regexp_replace(
-    regexp_replace(
-    regexp_replace(
-      lower(coalesce(p, '')),
-      '[''’]', '', 'g'),
-      'coca[\s-]*cola', 'coke', 'g'),
-      '\yarils\y', 'seeds', 'g'),
-      'club soda', 'soda water', 'g'),
-      'breakfast essentials', 'breakfast', 'g'),
-      'members? mark', ' ', 'g'),
-      '\ycarnation\y', ' ', 'g'));
-$$;
-
-CREATE OR REPLACE FUNCTION list_hub.receipt_size_tokens() RETURNS text[]
-LANGUAGE sql IMMUTABLE
-SET search_path TO ''
-AS $$
-  SELECT ARRAY['pack','count','ounce','oz','lb','pound','gal','gallon','ml','gram','ea','each','ct','pk','fl'];
-$$;
-
-CREATE OR REPLACE FUNCTION list_hub.receipt_head_skip() RETURNS text[]
-LANGUAGE sql IMMUTABLE
-SET search_path TO ''
-AS $$
-  SELECT ARRAY[
-    'zero','fresh','dried','organic','whole','nonfat','plain','flavored','flavour','instant',
-    'essential','essentials','original','classic','diet','sugar','family','extra','large',
-    'small','mini','reduced','unsweetened','shredded','chopped','diced','sliced','baby',
-    'natural','premium','store','brand','value','select','great','low','fat','free',
-    'frozen','canned','ground','white','brown','pure','real','new','best','choice',
-    'gallon','half','skim','member','members','mark','gobbler','kids','paper',
-    'with','from','the','and','for','of','in','leaf','leaves'
-  ];
-$$;
-
-CREATE OR REPLACE FUNCTION list_hub.receipt_tokens(p text) RETURNS text[]
-LANGUAGE sql IMMUTABLE
-SET search_path TO ''
-AS $$
-  SELECT coalesce(array_agg(DISTINCT t), '{}'::text[])
-    FROM unnest(list_hub.token_forms(list_hub.receipt_prepare(p))) AS t
-   WHERE NOT (t = ANY (list_hub.receipt_size_tokens()));
-$$;
-
-CREATE OR REPLACE FUNCTION list_hub.receipt_content_tokens(p text) RETURNS text[]
-LANGUAGE sql IMMUTABLE
-SET search_path TO ''
-AS $$
-  SELECT coalesce(array_agg(DISTINCT t), '{}'::text[])
-    FROM unnest(list_hub.receipt_tokens(p)) AS t
-   WHERE NOT (t = ANY (list_hub.repurchase_generic_tokens()));
-$$;
-
--- Last product noun in original order (not DISTINCT). Skip sizes and modifiers
--- so "popcorn chicken" is chicken and "apple juice" is juice.
-CREATE OR REPLACE FUNCTION list_hub.receipt_head_noun(p text) RETURNS text
-LANGUAGE sql IMMUTABLE
-SET search_path TO ''
-AS $$
-  WITH raw AS (
-    SELECT list_hub.canon_token(w) AS t, n
-      FROM unnest(regexp_split_to_array(
-             list_hub.norm_item_name(list_hub.receipt_prepare(p)), '\s+'))
-           WITH ORDINALITY AS x(w, n)
-     WHERE length(coalesce(list_hub.canon_token(w), '')) >= 3
-  ), toks AS (
-    SELECT t, n FROM raw
-     WHERE NOT (t = ANY (list_hub.receipt_size_tokens()))
-  ), product AS (
-    SELECT t, n FROM toks
-     WHERE NOT (t = ANY (list_hub.receipt_head_skip()))
-  )
-  SELECT coalesce(
-    (SELECT t FROM product ORDER BY n DESC LIMIT 1),
-    (SELECT t FROM toks ORDER BY n DESC LIMIT 1)
-  );
-$$;
-
--- IDF over the household's item names and purchase receipt names.
+-- IDF over the household's item names and purchase names. Computed once per
+-- import request (not per row). Token overlap matching does not score with it
+-- yet; better matching comes in a later PR.
 CREATE OR REPLACE FUNCTION list_hub.receipt_token_idf(p_group_id uuid)
 RETURNS TABLE(tok text, idf numeric)
 LANGUAGE sql STABLE
 SET search_path TO ''
 AS $$
   WITH docs AS (
-    SELECT list_hub.receipt_tokens(i.name) AS toks
+    SELECT list_hub.repurchase_tokens(i.name) AS toks
       FROM list_hub.items i
       JOIN list_hub.lists l ON l.id = i.list_id
      WHERE l.group_id = p_group_id
     UNION ALL
-    SELECT list_hub.receipt_tokens(p.name)
+    SELECT list_hub.repurchase_tokens(p.name)
       FROM list_hub.purchases p
      WHERE p.group_id = p_group_id
   ), n AS (
@@ -494,49 +380,7 @@ AS $$
     FROM df d CROSS JOIN n;
 $$;
 
--- Looser receipt -> item suggestion. Never used to auto-match.
--- Require the item's head noun to equal the receipt's head noun (last product
--- noun). IDF is only a tiebreaker. Do not require the item's tokens ⊆ receipt.
-CREATE OR REPLACE FUNCTION list_hub.receipt_suggest(p_receipt text, p_item text, p_idf jsonb DEFAULT '{}'::jsonb)
-RETURNS TABLE(score numeric, reason text)
-LANGUAGE plpgsql STABLE
-SET search_path TO ''
-AS $$
-DECLARE
-  rt text[] := list_hub.receipt_tokens(p_receipt);
-  it text[] := list_hub.receipt_tokens(p_item);
-  head_r text := list_hub.receipt_head_noun(p_receipt);
-  head_i text := list_hub.receipt_head_noun(p_item);
-  shared int := 0;
-  idf_sum numeric := 0;
-  t text;
-  w numeric;
-BEGIN
-  IF coalesce(array_length(rt, 1), 0) = 0 OR coalesce(array_length(it, 1), 0) = 0 THEN RETURN; END IF;
-  IF head_r IS NULL OR head_i IS NULL OR head_r <> head_i THEN RETURN; END IF;
-  IF ('fresh' = ANY (rt) AND 'dried' = ANY (it)) OR ('dried' = ANY (rt) AND 'fresh' = ANY (it)) THEN RETURN; END IF;
-  FOREACH t IN ARRAY it LOOP
-    IF t = ANY (rt) THEN
-      shared := shared + 1;
-      w := coalesce((p_idf ->> t)::numeric, 1);
-      idf_sum := idf_sum + w;
-    END IF;
-  END LOOP;
-  score := round(shared + least(idf_sum, 20) * 0.001, 4);
-  reason := CASE
-    WHEN list_hub.receipt_prepare(p_receipt) = list_hub.receipt_prepare(p_item) THEN 'exact'
-    WHEN head_r = head_i THEN 'head_noun'
-    ELSE 'token_overlap'
-  END;
-  RETURN NEXT;
-END
-$$;
-
-DROP FUNCTION IF EXISTS public.lh_agent_repurchase(uuid, uuid);
-DROP FUNCTION IF EXISTS public.lh_agent_repurchase(uuid);
-DROP FUNCTION IF EXISTS public.lh_repurchase();
-DROP FUNCTION IF EXISTS list_hub.repurchase_stats(uuid);
-CREATE FUNCTION list_hub.repurchase_stats(p_household uuid) RETURNS TABLE(
+CREATE OR REPLACE FUNCTION list_hub.repurchase_stats(p_household uuid) RETURNS TABLE(
   name_key text, name text, purchase_count integer, last_purchased_at timestamp with time zone,
   last_store text, last_source text, median_gap_days numeric, default_days integer, default_basis text,
   factor numeric, interval_days numeric, confident boolean, probably_have boolean, days_since numeric,
@@ -610,6 +454,9 @@ DROP FUNCTION IF EXISTS list_hub.repurchase_with_duplicates(uuid);
 
 -- One name against the group's names. Used by GET /possible-duplicates and
 -- public.lh_possible_duplicates. Not called from repurchase_stats.
+-- SECURITY DEFINER and takes any group id: EXECUTE is revoked from public,
+-- anon, and authenticated. Only the member-guarded wrapper and service_role
+-- agent wrapper may call it.
 CREATE OR REPLACE FUNCTION list_hub.possible_duplicates_for(
   p_household uuid,
   p_name text,
@@ -762,11 +609,11 @@ END
 $$;
 
 -- ---------------------------------------------------------------------------
--- Receipt match: suggestions, never auto-match. Pass p_idf from the import
--- loop so IDF is computed once per request, not per row.
+-- Receipt match: same as main (exact / alias / token-overlap suggestions).
+-- p_idf is computed once by the import caller. Unused for scoring here.
+-- TODO: better matching (head-noun, brand/synonym) comes in a later PR.
 -- ---------------------------------------------------------------------------
-DROP FUNCTION IF EXISTS list_hub.match_receipt_item(uuid, text, uuid, uuid);
-CREATE FUNCTION list_hub.match_receipt_item(
+CREATE OR REPLACE FUNCTION list_hub.match_receipt_item(
   p_group_id uuid,
   p_name text,
   p_item_id uuid DEFAULT NULL,
@@ -785,11 +632,12 @@ DECLARE
   v_sugg jsonb := '[]'::jsonb;
   v_n int := 0;
   v_alias boolean := false;
-  v_idf jsonb := coalesce(p_idf, '{}'::jsonb);
-  v_head text := list_hub.receipt_head_noun(p_name);
-  v_rt text[] := list_hub.receipt_tokens(p_name);
+  v_toks text[] := list_hub.repurchase_tokens(p_name);
   r record;
 BEGIN
+  -- p_idf is accepted so import can pass token stats computed once per request.
+  PERFORM p_idf;
+
   IF p_item_id IS NOT NULL THEN
     SELECT i.* INTO v_found
       FROM list_hub.items i
@@ -836,35 +684,19 @@ BEGIN
     END IF;
   END LOOP;
 
-  IF p_idf IS NULL THEN
-    SELECT coalesce(jsonb_object_agg(t.tok, t.idf), '{}'::jsonb)
-      INTO v_idf
-      FROM list_hub.receipt_token_idf(p_group_id) t;
-  END IF;
-
-  SELECT coalesce(jsonb_agg(jsonb_build_object(
-           'id', s.id, 'name', s.name, 'score', s.score, 'reason', s.reason
-         ) ORDER BY s.score DESC, s.name), '[]'::jsonb)
+  SELECT coalesce(jsonb_agg(jsonb_build_object('id', s.id, 'name', s.name) ORDER BY s.name), '[]'::jsonb)
     INTO v_sugg
     FROM (
-      SELECT d.id, d.name, d.score, d.reason
-        FROM (
-          SELECT DISTINCT ON (lower(i.name))
-                 i.id, i.name, sug.score, sug.reason
-            FROM list_hub.items i
-            JOIN list_hub.lists l ON l.id = i.list_id
-            JOIN LATERAL list_hub.receipt_suggest(p_name, i.name, v_idf) AS sug ON true
-           WHERE l.group_id = p_group_id
-             AND (p_list_id IS NULL OR i.list_id = p_list_id)
-             AND (v_n = 0 OR i.id <> v_found.id)
-             AND v_head IS NOT NULL
-             AND list_hub.receipt_head_noun(i.name) = v_head
-             AND list_hub.receipt_tokens(i.name) && v_rt
-             AND sug.score > 0
-           ORDER BY lower(i.name), sug.score DESC, i.name
-        ) d
-       ORDER BY d.score DESC, d.name
-       LIMIT 3
+      SELECT i.id, i.name
+        FROM list_hub.items i
+        JOIN list_hub.lists l ON l.id = i.list_id
+       WHERE l.group_id = p_group_id
+         AND (p_list_id IS NULL OR i.list_id = p_list_id)
+         AND (v_n = 0 OR i.id <> v_found.id)
+         AND v_toks <> '{}'::text[]
+         AND list_hub.repurchase_tokens(i.name) && v_toks
+       ORDER BY i.name
+       LIMIT 5
     ) s;
 
   IF v_n = 0 THEN
@@ -929,21 +761,9 @@ BEGIN
     ) THEN
       RETURN NEW;
     END IF;
-    -- Do not attach older orphans. Skip a new row if the same user already
-    -- recorded this normalized name in this group in the last 5 seconds.
+    -- Do not attach older orphans. Insert a new row (same as main). Dedupe
+    -- only with an explicit idempotency key from the caller, not a time window.
     v_id := NULL;
-    IF EXISTS (
-      SELECT 1 FROM list_hub.purchases p
-       WHERE p.group_id = v_hh
-         AND p.name_key = list_hub.purchase_name_key(NEW.name)
-         AND p.purchased_at > now() - interval '5 seconds'
-         AND (
-           coalesce(auth.jwt() ->> 'email', 'system') = 'system'
-           OR coalesce(p.created_by, '') = coalesce(auth.jwt() ->> 'email', 'system')
-         )
-    ) THEN
-      RETURN NEW;
-    END IF;
 
     v_store := NEW.checked_store_id;
     v_store_name := nullif(trim(coalesce(NEW.checked_store_name, '')), '');
@@ -1410,21 +1230,15 @@ GRANT ALL ON FUNCTION list_hub.trigram_dice(text, text) TO authenticated, servic
 GRANT ALL ON FUNCTION list_hub.possible_duplicate_pair(text, text) TO authenticated, service_role;
 GRANT ALL ON FUNCTION list_hub.repurchase_tokens(text) TO authenticated, service_role;
 GRANT ALL ON FUNCTION list_hub.repurchase_similar(text, text) TO authenticated, service_role;
-GRANT ALL ON FUNCTION list_hub.canon_token(text) TO authenticated, service_role;
-GRANT ALL ON FUNCTION list_hub.token_forms(text) TO authenticated, service_role;
-GRANT ALL ON FUNCTION list_hub.receipt_expand(text) TO authenticated, service_role;
-GRANT ALL ON FUNCTION list_hub.receipt_prepare(text) TO authenticated, service_role;
-GRANT ALL ON FUNCTION list_hub.receipt_size_tokens() TO authenticated, service_role;
-GRANT ALL ON FUNCTION list_hub.receipt_head_skip() TO authenticated, service_role;
-GRANT ALL ON FUNCTION list_hub.receipt_tokens(text) TO authenticated, service_role;
-GRANT ALL ON FUNCTION list_hub.receipt_content_tokens(text) TO authenticated, service_role;
-GRANT ALL ON FUNCTION list_hub.receipt_head_noun(text) TO authenticated, service_role;
 GRANT ALL ON FUNCTION list_hub.receipt_token_idf(uuid) TO authenticated, service_role;
-GRANT ALL ON FUNCTION list_hub.receipt_suggest(text, text, jsonb) TO authenticated, service_role;
 GRANT ALL ON FUNCTION list_hub.repurchase_stats(uuid) TO authenticated, service_role;
-GRANT ALL ON FUNCTION list_hub.possible_duplicates_for(uuid, text, uuid) TO authenticated, service_role;
 GRANT ALL ON FUNCTION list_hub.match_receipt_item(uuid, text, uuid, uuid, jsonb) TO authenticated, service_role;
 GRANT ALL ON FUNCTION list_hub.items_record_purchase() TO authenticated, service_role;
+
+-- SECURITY DEFINER and takes any group id. Only the member-guarded public
+-- wrapper (lh_possible_duplicates) and the service_role agent wrapper may call it.
+REVOKE ALL ON FUNCTION list_hub.possible_duplicates_for(uuid, text, uuid) FROM PUBLIC, anon, authenticated;
+GRANT EXECUTE ON FUNCTION list_hub.possible_duplicates_for(uuid, text, uuid) TO postgres, service_role;
 
 DO $$
 DECLARE fn text;
