@@ -103,6 +103,15 @@ if (!agentDocs.includes("POST /aliases") || !agentDocs.includes("possible_duplic
 if (!handoff.includes("20261210140000_list_hub_agent_fixes.sql")) {
   results.push(["docs/HANDOFF.md agent-fixes migration", "FAIL", "missing 20261210140000_list_hub_agent_fixes.sql"]);
 } else results.push(["docs/HANDOFF.md agent-fixes migration", "PASS", ""]);
+if (!handoff.includes("20261210150000_list_hub_agent_safety.sql")) {
+  results.push(["docs/HANDOFF.md safety migration", "FAIL", "missing 20261210150000_list_hub_agent_safety.sql"]);
+} else results.push(["docs/HANDOFF.md safety migration", "PASS", ""]);
+if (!agentDocs.includes("1.9.0") || !agentDocs.includes("needs_confirm") || !agentDocs.includes("OpenAPI 2.0") || !agentDocs.includes("confirm=true")) {
+  results.push(["docs/AGENT_API.md 1.9.0 safety", "FAIL", "missing 1.9.0, needs_confirm, household_id removal, or confirm=true"]);
+} else results.push(["docs/AGENT_API.md 1.9.0 safety", "PASS", ""]);
+if (!/confirm=true/.test(snip) || !/Store deletes/.test(snip) && !/store deletes/.test(snip)) {
+  results.push(["app.js copy AI instructions store delete confirm", "FAIL", "rule 5 missing store delete confirmation"]);
+} else results.push(["app.js copy AI instructions store delete confirm", "PASS", ""]);
 
 const evalPath = join(repo, "tests/agent-eval/prompts.json");
 try {

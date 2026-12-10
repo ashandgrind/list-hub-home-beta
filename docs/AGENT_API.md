@@ -14,9 +14,9 @@ Your first action is always `GET /me`. Tell the user `first_run_brief` from that
 
 - Read before you write. Before adding, call `GET /list?format=json&status=open`. Skip what is already on it.
 - Never say you added, marked, removed, or invited until that write came back ok. After `GET /list`, the next step is the write itself.
-- Confirm before removing or clearing more than one item. Never use `clear-done` to empty a list.
+- Confirm before removing or clearing more than one item, and before store deletes, list deletes, or other destructive actions. Store delete: call `DELETE /stores/{id}` without confirm, show the preview, then `?confirm=true` only after they say yes. Never use `clear-done` to empty a list.
 - For a store run, `GET /store-list?store=...` then `POST /trips` with `store` and those item ids.
-- Restocks: `GET /repurchase` (it includes last purchase dates). Say `last bought <Mon D> at <store>`. `possible_duplicates` is a hint only. Ask the user if two names are the same, then `POST /aliases`. Snooze or never-ask on their behalf when they say so.
+- Restocks: `GET /repurchase` (it includes last purchase dates). Say `last bought <Mon D> at <store>`. `possible_duplicates` is a hint only (whole-name similarity plus a generic-token stoplist). Ask the user if two names are the same, then `POST /aliases`. Snooze or never-ask on their behalf when they say so (group-wide write token; list-scoped tokens get `403`).
 - Invites: `POST /invites` returns an `lhi_` token once. Show it. Do not email anyone.
 
 Things they can say: add milk and eggs; what do I need at Publix; plan my Costco run; what are we low on.
@@ -27,15 +27,15 @@ Eval fixture for how models follow this: [`tests/agent-eval/prompts.json`](../te
 
 Tokens are created in the app: **Menu > AI agents**. The plaintext token is shown **once**. Only a SHA-256 hash is stored. Each token has a **label** (defaults to its name). Items the token adds show that label as who added them, and a group member can tap the label in Menu > AI agents to rename it. Renaming relabels items the token already added, because the app shows the token's current label.
 
-Tables live in schema `list_hub`. OpenAPI version: `1.8.0`. Setup from zero: [HANDOFF.md](HANDOFF.md).
+Tables live in schema `list_hub`. OpenAPI version: `1.9.0`. Setup from zero: [HANDOFF.md](HANDOFF.md).
 
-Phase one adds invite-only signup (self-serve is behind a flag, default off), several groups per person, list areas, a store walk-list endpoint, scoped tokens (read vs write, whole group vs one list), and optional Kroger aisle lookup. Existing `lh_` tokens stay group-wide write. JSON still includes deprecated `household_id` / `household` aliases. Later a remote MCP server with OAuth can mint the same token rows.
+Phase one adds invite-only signup (self-serve is behind a flag, default off), several groups per person, list areas, a store walk-list endpoint, scoped tokens (read vs write, whole group vs one list), and optional Kroger aisle lookup. Existing `lh_` tokens stay group-wide write. JSON still includes deprecated `household_id` / `household` aliases (still returned; removal in OpenAPI 2.0). Later a remote MCP server with OAuth can mint the same token rows.
 
 ## Deploy (backend first, then the app)
 
 Merging to `main` deploys the front end only (Vercel). Migrations and edge functions are `supabase` CLI on the dedicated project.
 
-1. Apply `supabase/migrations/` (`supabase db push`) on the empty project. That set is complete, including `20261210140000_list_hub_agent_fixes.sql`. Apply it before deploying the matching app and `lh-agent-api`. There is no degrade path if the schema is missing.
+1. Apply `supabase/migrations/` (`supabase db push`) on the empty project. That set is complete, including `20261210140000_list_hub_agent_fixes.sql` (live in production with `lh-agent-api` v5). `20261210150000_list_hub_agent_safety.sql` is the next file (OpenAPI 1.9.0); it is not applied on the live project yet. Apply the matching app and `lh-agent-api` together with the schema they need. There is no degrade path if the schema is missing.
 
 2. Deploy the edge function with **JWT verification OFF**. Auth is the `lh_` bearer token, checked with the service role.
 
@@ -79,6 +79,7 @@ JSON errors are `{ "error": "<code>", "message": "..." }`.
 | 401 | `unauthorized` |
 | 403 | `forbidden` |
 | 404 | `not_found` |
+| 409 | `needs_confirm` (store delete preview; send `?confirm=true` or `{confirm:true}` after the user agrees) |
 | 429 | `rate_limited` (body includes `limit` and `retry_after`; header `Retry-After`) |
 | 500 | `failed`, `lookup_failed` |
 
@@ -92,7 +93,7 @@ Needs a token. Returns `{ name, docs, tips, examples, first_run_brief, endpoints
 
 ### `GET /me`
 
-No query string. Returns the token (id, label, capability, scope, list_id, group_id, and deprecated household_id), the group (and deprecated household) name, `kroger_aisles` (`enabled`, `location_id`, `credentials_configured`), the lists this token can see, the group stores, and `first_run_brief`. First action of a conversation. Tell the user `first_run_brief` and wait until they pick. Then use this to know whether the token is read-only or locked to one list, and whether aisle info is set up.
+No query string. Returns the token (id, label, capability, scope, list_id, group_id, and deprecated `household_id`), the group (and deprecated `household`) name, `kroger_aisles` (`enabled`, `location_id`, `credentials_configured`), the lists this token can see, the group stores, and `first_run_brief`. `household_id` / `household` are still returned for compatibility and will be removed in OpenAPI 2.0; new clients must use `group_id` / `group`. First action of a conversation. Tell the user `first_run_brief` and wait until they pick. Then use this to know whether the token is read-only or locked to one list, and whether aisle info is set up.
 
 ### `GET /stores`
 
@@ -174,7 +175,7 @@ Hard-deletes that row (List or Wishlist), the same write as the app remove butto
 | `unavailable` | Sets `agent_state = unavailable`. Item stays **needed**. |
 | `bought` | Sets `status = checked` (same as tapping the check). The purchase trigger records a checkoff. |
 
-Every status call sets `items.agent_by_token_id` to the calling token. For `bought`, the purchase row's `created_by` is changed from `system` to the token's label. Checking an item does **not** clear `agent_state`. `store` may be a store name, slug, or id; when it matches, `preferred_store_id` is updated. Unknown store is `400 unknown_store` with `stores` (the known names), same as `POST /items` and `GET /store-list`. The response includes `by` (the token label).
+Every status call sets `items.agent_by_token_id` to the calling token. For `bought`, the purchase row's `created_by` is changed from `system` to the token's label, and the purchase records the trip's store if the item was checked on a trip, else the item's preferred store. Checking an item does **not** clear `agent_state`. `store` may be a store name, slug, or id; when it matches, `preferred_store_id` is updated. Unknown store is `400 unknown_store` with `stores` (the known names), same as `POST /items` and `GET /store-list`. The response includes `by` (the token label) and `item` with the same field names as `GET /list` (`quantity`, `note`, `section`). Legacy `qty` / `notes` / `category` are request aliases only and are not returned on this item.
 
 ### `GET /items/{id}` / `PATCH /items/{id}` / `POST /items/{id}/check`
 
@@ -187,6 +188,10 @@ Batch add is `{ "items": [ { "name": "flour" } ], "list_id": "..." }` (max 40). 
 ### `POST /lists` / `GET|POST /areas` / `POST /stores` / `PATCH|DELETE /stores/{id}` / `GET|PUT|DELETE /stores/{id}/aisles`
 
 Group-wide write tokens only (list-scoped tokens get `403`). Limits: 30 lists, 20 areas, 40 stores, 40 aisle names. Creating a list or store credits the token label on the response. A duplicate store name (case-insensitive) is refused: `POST /stores` returns **200** with the existing store and `existing: true`. `{id}` on store and aisle paths may be the store id, name, or slug.
+
+`PATCH /stores/{id}` `{ "name": "Publix Midtown" }` renames the store and **recomputes its slug** from the new name. If that slug is already taken in the group, the previous slug is kept. Denormalized `store_name` on trips, purchases, recents, and items is updated.
+
+`DELETE /stores/{id}` without `confirm=true` (query) or `{ "confirm": true }` (body) returns **409** `needs_confirm` plus a preview of items, prefs, purchases, trips, recents, and aisle order. After the user agrees, send `?confirm=true`. Purchases are **never deleted**: `store_id` is nulled and `store_name` is kept. Trips, recents, item preferred/checked store, and prefs are nulled. Aisle order for this store is removed with the store.
 
 Aisle order is the walk order `GET /store-list` uses. `GET /stores/{id}/aisles` returns `aisles` plus `source` (`manual`, `learned`, or `default`). A PUT with a non-empty list is a manual override. `PUT` with an empty `aisles` list does **not** set `manual` true; PUT and GET `source` agree. `DELETE /stores/{id}/aisles` resets to learned or default.
 
@@ -206,9 +211,9 @@ Recently checked items (time, trip, store). Includes list check-offs, not only t
 
 - `GET|POST /items/{id}/finds`, `POST /items/{id}/finds/{fid}/remove`
 - `GET|POST /items/{id}/find-request`, pause/resume/cancel
-- `GET /history?limit=50`, `GET /repurchase`, `POST /repurchase/signal`, `POST|DELETE /repurchase/{item}/snooze`, `POST|DELETE /repurchase/{item}/never`. History `limit` is up to 200; pass `before=` (`next_before` from the previous page) for the next page. Repurchase rows include `due`, `on_list`, `nudge`, `never_ask`, `stale`, `aliases`, and `possible_duplicates`. A nudge needs at least 3 purchases (2 gaps). It stops when days since last buy is more than about 3× the interval or 45 days, whichever is larger. Shared-word `possible_duplicates` is informational only; do not auto-merge. Ask the user, then `POST /aliases { "from", "to" }`. Last bought and "usually lasts" use `purchased_at`, not insert time. List-scoped tokens only see names on that list. History is purchases whose `item_id` is on that list.
+- `GET /history?limit=50`, `GET /repurchase`, `POST /repurchase/signal`, `POST|DELETE /repurchase/{item}/snooze`, `POST|DELETE /repurchase/{item}/never`. History `limit` is up to 200; pass `before=` (`next_before` from the previous page) for the next page. Repurchase rows include `due`, `on_list`, `nudge`, `never_ask`, `stale`, `aliases`, and `possible_duplicates`. A nudge needs at least 3 purchases (2 gaps). It stops when days since last buy is more than about 3× the interval or 45 days, whichever is larger. `possible_duplicates` uses whole-name similarity plus a generic-token stoplist (`kids`, `paper`, `organic`, `whole`, ...). A strict superset with a distinguishing head noun or brand is not suggested (Kids Motrin vs Kids Tylenol, butter vs Peanut butter, Paper towels vs Toilet paper, Chicken vs Chicken feed). Hyphen and word-order twins are (`Pull ups` vs `Pull-ups`, `Greek yogurt nonfat plain` vs `Nonfat plain Greek yogurt`). Informational only; never auto-merge. Ask the user, then `POST /aliases { "from", "to" }`. Last bought and "usually lasts" use `purchased_at`, not insert time. List-scoped tokens only see names on that list. History is purchases whose `item_id` is on that list. Snooze and never-ask are **group-wide write** (same as aliases); a one-list token gets `403`.
 - `GET /aliases`, `POST /aliases` `{ "from", "to" }` (write, group-wide; list-scoped tokens get `403` on POST/DELETE), `DELETE /aliases/{from}`. Aliases map one name key to a canonical name. Repurchase stats, last-bought, recents, and import matching follow them. List-scoped `GET /aliases` only returns aliases whose from or to name is on that list.
-- `POST /purchases/import` `{ "rows": [{ "item", "store", "purchased_at", "qty?", "price?", "order_ref?", "item_id?" }], "dry_run?", "skip?" }` (max 200). Write, group-wide only (`403` for list-scoped tokens). `qty` may be a string with a unit (`1.90 lb`) and is stored as `qty_num` plus `qty_unit`. `price` may be `0`. `order_ref` may be a store-plus-datetime string (max 200). A bare date `YYYY-MM-DD` is noon in `America/Chicago`. Auto-match is an exact normalized key or an alias only; otherwise pass `item_id`. Contains/fuzzy is not used to auto-match. Unmatched rows still write purchase history (no list item, no `item_prefs` row) and include `suggestions`. Duplicate lines of the same item in one order are summed. Per-row errors go in `rejected`; valid rows still write unless `dry_run`. `skip` is capped at 50. Does not overwrite `preferred_store_id` on existing prefs. Idempotent on `(group, order_ref, receipt name)` for a re-run of the same receipt. Does **not** check items off the current list.
+- `POST /purchases/import` `{ "rows": [{ "item", "store", "purchased_at", "qty?", "price?", "order_ref?", "item_id?" }], "dry_run?", "skip?" }` (max 200). Write, group-wide only (`403` for list-scoped tokens). `qty` may be a string with a unit (`1.90 lb`, `2 ct`) and is stored as `qty_num` plus `qty_unit`. When a row maps to an item, the purchase copies that item's `category` / `subsection`. `price` may be `0`. `order_ref` may be a store-plus-datetime string (max 200). A bare date `YYYY-MM-DD` is noon in `America/Chicago`. Auto-match is an exact normalized key or an alias only; otherwise pass `item_id`. Contains/fuzzy is not used to auto-match. Unmatched rows still write purchase history (no list item, no `item_prefs` row) and include `suggestions`. **Idempotency:** `(group, order_ref, receipt_key)` where `receipt_key` is the normalized receipt name. The same `order_ref` + item again skips, even if `purchased_at` differs. Duplicate lines of the same receipt name in one order are summed before insert. Different receipt names that map to the same `item_id` in one order become **one purchase with summed qty/price** (unmatched names stay separate rows). Re-sending those folded names also skips. Per-row errors go in `rejected`; valid rows still write unless `dry_run`. `skip` is capped at 50. Does not overwrite `preferred_store_id` on existing prefs. Does **not** check items off the current list.
 - `GET /prefs`, `PUT /prefs` `{ "name": "milk", "store": "Publix" }`
 - `GET /lookup?code=` (8-14 digits; UPCitemdb then Open Food Facts; does not add the item)
 - `POST /recipes/import` `{ "text" }` or `{ "url" }` returns ingredients; add them with `POST /items/batch`

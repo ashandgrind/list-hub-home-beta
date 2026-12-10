@@ -54,8 +54,12 @@ try {
          values ('f0000000-0000-4000-8000-000000000091', '${IDS.group}', 'list-only', 'list-only', list_hub.agent_token_hash('${tok}'), 'write', '${IDS.needs}')`);
     const denied = await api(`/stores/${created.json.id}`, { method: "DELETE", token: tok });
     assert(denied.status === 403, `list delete store ${denied.status} ${JSON.stringify(denied.json)}`);
-    const gone = await api(`/stores/${created.json.id}`, { method: "DELETE" });
-    assert(gone.status === 200 && gone.json.deleted === true, `delete ${JSON.stringify(gone.json)}`);
+    const preview = await api(`/stores/${created.json.id}`, { method: "DELETE" });
+    assert(preview.status === 409 && preview.json.error === "needs_confirm" && preview.json.preview, `preview ${preview.status} ${JSON.stringify(preview.json)}`);
+    const still = one(`select count(*) from list_hub.stores where id='${created.json.id}'`);
+    assert(still === "1", `deleted without confirm ${still}`);
+    const gone = await api(`/stores/${created.json.id}?confirm=true`, { method: "DELETE" });
+    assert(gone.status === 200 && gone.json.deleted === true && gone.json.purchases_deleted === 0, `delete ${JSON.stringify(gone.json)}`);
   });
 
   await check("A: DELETE /trips, hide cancelled, list-scoped 403 on delete", async () => {
@@ -193,19 +197,28 @@ try {
     assert(new Set(eps).size === eps.length, `duplicates ${eps.filter((e, i) => eps.indexOf(e) !== i)}`);
   });
 
-  await check("D: OpenAPI 1.8.0 has response and request schemas", async () => {
+  await check("D: OpenAPI 1.9.0 has response and request schemas", async () => {
     const spec = await fetch(`${s.apiBase}/openapi.json`).then((r) => r.json());
-    assert(spec.info.version === "1.8.0", `version ${spec.info.version}`);
-    for (const key of ["HistoryResult", "RecentsResult", "RepurchaseResult", "RepurchaseItem", "TripsResult", "AislesResult", "PrefsResult", "ImportResult", "ImportBody", "AddBody", "AislesBody", "TripBody", "AliasBody", "AliasesResult"]) {
+    assert(spec.info.version === "1.9.0", `version ${spec.info.version}`);
+    for (const key of ["HistoryResult", "RecentsResult", "RepurchaseResult", "RepurchaseItem", "TripsResult", "AislesResult", "PrefsResult", "ImportResult", "ImportBody", "AddBody", "AislesBody", "TripBody", "AliasBody", "AliasesResult", "StoreRenameResult", "StoreDeletePreview", "StoreDeleteResult", "StoreDeleteNeedsConfirm", "AliasResult", "AliasDeleteResult", "NudgeResult"]) {
       assert(spec.components.schemas[key], `missing schema ${key}`);
     }
     assert(spec.components.schemas.RepurchaseItem.properties.possible_duplicates, "possible_duplicates");
     assert(!spec.components.schemas.RepurchaseItem.properties.similar_newer, "similar_newer should be gone");
     assert(spec.paths["/purchases/import"]?.post?.requestBody, "import requestBody");
     assert(spec.paths["/purchases/import"].post.requestBody.content["application/json"].schema.$ref.includes("ImportBody"), "import body ref");
+    assert(spec.paths["/purchases/import"].post.responses["200"].content["application/json"].schema.$ref.includes("ImportResult"), "import response");
     assert(spec.paths["/aliases"]?.get && spec.paths["/aliases"]?.post, "aliases paths");
+    assert(spec.paths["/aliases"].post.responses["200"].content["application/json"].schema.$ref.includes("AliasResult"), "alias create response");
     assert(spec.paths["/aliases/{from}"]?.delete, "delete alias path");
+    assert(spec.paths["/aliases/{from}"].delete.responses["200"].content["application/json"].schema.$ref.includes("AliasDeleteResult"), "alias delete response");
     assert(spec.paths["/repurchase/{item}/snooze"]?.post, "snooze path");
+    assert(spec.paths["/repurchase/{item}/snooze"].post.responses["200"].content["application/json"].schema.$ref.includes("NudgeResult"), "snooze response");
+    assert(spec.paths["/stores/{id}"].delete.responses["409"], "store delete 409");
+    assert(spec.paths["/stores/{id}"].patch.responses["200"].content["application/json"].schema.$ref.includes("StoreRenameResult"), "rename response");
+    assert(spec.components.schemas.StatusResult.properties.item.$ref.includes("Item"), "StatusResult.item");
+    assert(spec.components.schemas.Me.properties.token.properties.household_id.deprecated === true, "household_id deprecated");
+    assert(/OpenAPI 2\.0/.test(spec.components.schemas.Me.properties.token.properties.household_id.description || ""), "household_id removal note");
     assert(spec.paths["/history"].get.responses["200"].content["application/json"].schema.$ref.includes("HistoryResult"), "history schema ref");
     assert(spec.components.responses.RateLimited, "RateLimited response");
   });
@@ -260,7 +273,7 @@ try {
     const soupRow = (soup.json.unmatched || []).find((m) => /progresso/i.test(m.item));
     assert(soupRow, `soup unmatched ${JSON.stringify(soup.json)}`);
     assert(!(soup.json.matched || []).some((m) => /progresso|yogurt|butter cups|coffee filters/i.test(m.item)), `false match ${JSON.stringify(soup.json.matched)}`);
-    assert((soupRow.suggestions || []).some((s) => /chicken/i.test(s.name || "")), `soup suggestions ${JSON.stringify(soupRow.suggestions)}`);
+    assert(!(soupRow.suggestions || []).some((s) => /^chicken$/i.test(s.name || "")), `soup should not suggest Chicken ${JSON.stringify(soupRow.suggestions)}`);
   });
 
   await check("G: snooze and never-ask hide nudges; DELETE undoes", async () => {
@@ -275,6 +288,11 @@ try {
     assert(days >= 7, `snooze days ${days}`);
     const undid = await api("/repurchase/imported%20milk/never", { method: "DELETE" });
     assert(undid.status === 200 && undid.json.never_ask === false, `resume ${JSON.stringify(undid.json)}`);
+    const tok = "lh_listscopedtoken_fixes_0123456789abcd";
+    const denySnooze = await api("/repurchase/lemon%20juice/snooze", { method: "POST", token: tok });
+    assert(denySnooze.status === 403, `list-scoped snooze ${denySnooze.status} ${JSON.stringify(denySnooze.json)}`);
+    const denyNever = await api("/repurchase/lemon%20juice/never", { method: "POST", token: tok });
+    assert(denyNever.status === 403, `list-scoped never ${denyNever.status} ${JSON.stringify(denyNever.json)}`);
   });
 
   await check("H: shredded lettuce 2 check-offs Oct 8 and Oct 13 is not a nudge after 58 days", async () => {
@@ -344,22 +362,57 @@ try {
     assert((wide.json.aliases || []).some((a) => /camping/i.test(a.from || "")), `group-wide missing wish ${JSON.stringify(wide.json)}`);
   });
 
-  await check("H: possible_duplicates is informational shared-word, not auto-suppressed", async () => {
-    const imp = await api("/purchases/import", { method: "POST", token: EXTRA, body: { rows: [
-      { item: "greek yogurt", store: "Publix", purchased_at: "2026-09-01T12:00:00Z", order_ref: "yog-1" },
-      { item: "greek yogurt", store: "Publix", purchased_at: "2026-10-01T12:00:00Z", order_ref: "yog-2" },
-      { item: "greek yogurt", store: "Publix", purchased_at: "2026-11-01T12:00:00Z", order_ref: "yog-3" },
-      { item: "vanilla yogurt", store: "Publix", purchased_at: "2026-09-08T12:00:00Z", order_ref: "vyog-1" },
-      { item: "vanilla yogurt", store: "Publix", purchased_at: "2026-10-08T12:00:00Z", order_ref: "vyog-2" },
-      { item: "vanilla yogurt", store: "Publix", purchased_at: "2026-11-08T12:00:00Z", order_ref: "vyog-3" },
-    ] } });
-    assert(imp.status === 200 && imp.json.imported === 6, `yogurt ${JSON.stringify(imp.json)}`);
+  await check("H: possible_duplicates is informational, never auto-merged; tight fixtures", async () => {
+    const pair = (a, b) => one(`select list_hub.possible_duplicate_pair(${JSON.stringify(a)}, ${JSON.stringify(b)})`);
+    assert(pair("Kids Motrin", "Kids Tylenol") === "f", "Kids Motrin vs Kids Tylenol");
+    assert(pair("butter", "Peanut butter") === "f", "butter vs Peanut butter");
+    assert(pair("Paper towels", "Toilet paper") === "f", "Paper towels vs Toilet paper");
+    assert(pair("Chicken", "Chicken feed") === "f", "Chicken vs Chicken feed");
+    assert(pair("Pull ups", "Pull-ups") === "t", "Pull ups vs Pull-ups");
+    assert(pair("Greek yogurt nonfat plain", "Nonfat plain Greek yogurt") === "t", "Greek yogurt word order");
+    const dates = ["2026-09-01", "2026-10-01", "2026-11-01"];
+    const rows = [];
+    for (const [name, prefix] of [
+      ["Kids Motrin", "km"],
+      ["Kids Tylenol", "kt"],
+      ["butter", "but"],
+      ["Peanut butter", "pb"],
+      ["Paper towels", "pt"],
+      ["Toilet paper", "tp"],
+      ["Chicken", "ck"],
+      ["Chicken feed", "cf"],
+      ["Pull ups", "pu"],
+      ["Pull-ups", "ph"],
+      ["Greek yogurt nonfat plain", "gy"],
+      ["Nonfat plain Greek yogurt", "ng"],
+    ]) {
+      dates.forEach((d, i) => rows.push({ item: name, store: "Publix", purchased_at: `${d}T12:00:00Z`, order_ref: `${prefix}-${i}` }));
+    }
+    const imp = await api("/purchases/import", { method: "POST", token: EXTRA, body: { rows } });
+    assert(imp.status === 200 && imp.json.imported === rows.length, `dup fixtures ${JSON.stringify(imp.json).slice(0, 200)}`);
     const rp = await api("/repurchase", { token: EXTRA });
-    const greek = (rp.json.items || []).find((i) => /greek yogurt/i.test(i.name || ""));
-    const vanilla = (rp.json.items || []).find((i) => /vanilla yogurt/i.test(i.name || ""));
-    assert(greek && vanilla, `rows ${JSON.stringify((rp.json.items || []).map((i) => i.name))}`);
-    assert((greek.possible_duplicates || []).some((n) => /vanilla yogurt/i.test(n)), `dups ${JSON.stringify(greek.possible_duplicates)}`);
-    assert(greek.purchase_count === 3 && vanilla.purchase_count === 3, `not merged ${greek.purchase_count} ${vanilla.purchase_count}`);
+    const find = (re) => (rp.json.items || []).find((i) => re.test(i.name || ""));
+    const motrin = find(/^Kids Motrin$/i);
+    const tylenol = find(/^Kids Tylenol$/i);
+    const butter = find(/^butter$/i);
+    const peanut = find(/^Peanut butter$/i);
+    const towels = find(/^Paper towels$/i);
+    const toilet = find(/^Toilet paper$/i);
+    const chicken = find(/^Chicken$/i);
+    const feed = find(/^Chicken feed$/i);
+    const pull = find(/^Pull ups$/i);
+    const pullh = find(/^Pull-ups$/i);
+    const greek = find(/Greek yogurt nonfat plain/i);
+    const greek2 = find(/Nonfat plain Greek yogurt/i);
+    assert(motrin && tylenol && butter && peanut && towels && toilet && chicken && feed && pull && pullh && greek && greek2, `rows ${JSON.stringify((rp.json.items || []).map((i) => i.name))}`);
+    const has = (row, re) => (row.possible_duplicates || []).some((n) => re.test(n));
+    assert(!has(motrin, /tylenol/i), `motrin dups ${JSON.stringify(motrin.possible_duplicates)}`);
+    assert(!has(butter, /peanut/i), `butter dups ${JSON.stringify(butter.possible_duplicates)}`);
+    assert(!has(towels, /toilet/i), `towels dups ${JSON.stringify(towels.possible_duplicates)}`);
+    assert(!has(chicken, /feed/i), `chicken dups ${JSON.stringify(chicken.possible_duplicates)}`);
+    assert(has(pull, /pull-ups/i) || has(pullh, /pull ups/i), `pull dups ${JSON.stringify(pull.possible_duplicates)} ${JSON.stringify(pullh.possible_duplicates)}`);
+    assert(has(greek, /nonfat plain greek yogurt/i) || has(greek2, /greek yogurt nonfat plain/i), `greek dups ${JSON.stringify(greek.possible_duplicates)} ${JSON.stringify(greek2.possible_duplicates)}`);
+    assert(motrin.purchase_count === 3 && tylenol.purchase_count === 3, `not auto-merged ${motrin.purchase_count} ${tylenol.purchase_count}`);
   });
 
   await check("B: import list-scoped 403; prefs; sum dups; bare date; skip cap", async () => {
@@ -408,6 +461,103 @@ try {
     const ms = Date.now() - t0;
     assert(Number(n) >= 800, `count ${n}`);
     assert(ms < 300, `repurchase_stats ${ms}ms for ${n} names`);
+  });
+
+  await check("store delete keeps purchases and needs confirm", async () => {
+    const st = await api("/stores", { method: "POST", body: { name: "Confirm Mart" } });
+    assert(st.status === 200 && st.json.id, `store ${JSON.stringify(st.json)}`);
+    const add = await api("/items", { method: "POST", body: { name: "confirm mart milk", store: "Confirm Mart" } });
+    assert(add.status === 200 && add.json.item.id, `item ${JSON.stringify(add.json)}`);
+    const bought = await api(`/items/${add.json.item.id}/status`, { method: "POST", body: { status: "bought" } });
+    assert(bought.status === 200, `bought ${JSON.stringify(bought.json)}`);
+    const before = one(`select count(*)||'|'||coalesce(store_id::text,'') from list_hub.purchases where item_id='${add.json.item.id}'`);
+    assert(before.startsWith("1|"), `purchase ${before}`);
+    const preview = await api(`/stores/${st.json.id}`, { method: "DELETE", body: { confirm: false } });
+    assert(preview.status === 409 && preview.json.preview && preview.json.preview.purchases >= 1, `preview ${JSON.stringify(preview.json)}`);
+    const gone = await api(`/stores/${st.json.id}`, { method: "DELETE", body: { confirm: true } });
+    assert(gone.status === 200 && gone.json.deleted === true && gone.json.purchases_deleted === 0, `delete ${JSON.stringify(gone.json)}`);
+    const after = one(`select count(*)||'|'||coalesce(store_id::text,'null')||'|'||coalesce(store_name,'') from list_hub.purchases where item_id='${add.json.item.id}'`);
+    assert(/^1\|null\|Confirm Mart$/.test(after), `purchase after delete ${after}`);
+  });
+
+  await check("check-off records trip store else preferred store", async () => {
+    const add = await api("/items", { method: "POST", body: { name: "preferred store bread", store: "Costco" } });
+    assert(add.status === 200, `add ${JSON.stringify(add.json)}`);
+    const bought = await api(`/items/${add.json.item.id}/check`, { method: "POST" });
+    assert(bought.status === 200, `check ${JSON.stringify(bought.json)}`);
+    const store = one(`select coalesce(store_name,'')||'|'||coalesce(store_id::text,'') from list_hub.purchases where item_id='${add.json.item.id}' and source='checkoff' order by purchased_at desc limit 1`);
+    assert(store.startsWith("Costco|"), `preferred store on purchase ${store}`);
+    const tripItem = await api("/items", { method: "POST", body: { name: "trip store apples", store: "Costco" } });
+    one(`update list_hub.trips set status='cancelled' where group_id='${IDS.group}' and status='active'`);
+    const trip = await api("/trips", { method: "POST", body: { store: "Publix", item_ids: [tripItem.json.item.id] } });
+    assert(trip.status === 200 && trip.json.trip.id && (trip.json.items || []).length >= 1, `trip ${JSON.stringify(trip.json)}`);
+    const tid = trip.json.items[0].id;
+    const checked = await api(`/trips/${trip.json.trip.id}/items/${tid}/check`, { method: "POST" });
+    assert(checked.status === 200, `trip check ${JSON.stringify(checked.json)}`);
+    const done = await api(`/trips/${trip.json.trip.id}/complete`, { method: "POST" });
+    assert(done.status === 200, `complete ${JSON.stringify(done.json)}`);
+    const tripStore = one(`select coalesce(store_name,'') from list_hub.purchases where item_id='${tripItem.json.item.id}' and source='checkoff' order by purchased_at desc limit 1`);
+    assert(tripStore === "Publix", `trip store on purchase ${tripStore}`);
+  });
+
+  await check("check-off re-add after delete attaches null item_id twin", async () => {
+    const add = await api("/items", { method: "POST", body: { name: "Rotisserie chicken" } });
+    const id1 = add.json.item.id;
+    const bought = await api(`/items/${id1}/status`, { method: "POST", body: { status: "bought" } });
+    assert(bought.status === 200, `bought ${JSON.stringify(bought.json)}`);
+    one(`delete from list_hub.items where id='${id1}'`);
+    const orphan = one(`select item_id is null from list_hub.purchases where name_key='rotisserie chicken' and source='checkoff' order by purchased_at desc limit 1`);
+    assert(/^(t|true)$/.test(orphan), `orphan ${orphan}`);
+    const add2 = await api("/items", { method: "POST", body: { name: "Rotisserie chicken" } });
+    const id2 = add2.json.item.id;
+    const bought2 = await api(`/items/${id2}/status`, { method: "POST", body: { status: "bought" } });
+    assert(bought2.status === 200, `recheck ${JSON.stringify(bought2.json)}`);
+    const twins = one(`select count(*)||'|'||count(*) filter (where item_id is null)||'|'||count(*) filter (where item_id='${id2}') from list_hub.purchases where source='checkoff' and name_key='rotisserie chicken' and purchased_at > now() - interval '10 minutes'`);
+    assert(twins === "1|0|1", `twins ${twins}`);
+  });
+
+  await check("import copies category, parses 2 ct, folds same item_id, stays idempotent", async () => {
+    const item = await api("/items", { method: "POST", body: { name: "fold milk", quantity: "1", store: "Publix" } });
+    assert(item.status === 200 && item.json.item.id, `item ${JSON.stringify(item.json)}`);
+    const patched = await api(`/items/${item.json.item.id}`, { method: "PATCH", body: { section: "Food", subsection: "Dairy & Eggs" } });
+    assert(patched.status === 200, `patch ${JSON.stringify(patched.json)}`);
+    const body = { rows: [
+      { item: "GV FOLD MILK", store: "Publix", purchased_at: "2026-11-18T12:00:00Z", qty: "1.90 lb", price: 2, order_ref: "fold-order", item_id: item.json.item.id },
+      { item: "PUBLIX FOLD MILK", store: "Publix", purchased_at: "2026-11-18T12:00:01Z", qty: "2 ct", price: 3, order_ref: "fold-order", item_id: item.json.item.id },
+    ] };
+    const first = await api("/purchases/import", { method: "POST", body });
+    assert(first.status === 200, `first ${JSON.stringify(first.json)}`);
+    assert(first.json.imported === 1 && first.json.merged === 1, `imported/merged ${JSON.stringify(first.json)}`);
+    const row = one(`select count(*)||'|'||coalesce(category,'')||'|'||coalesce(subsection,'')||'|'||coalesce(qty_num::text,'')||'|'||coalesce(price::text,'') from list_hub.purchases where order_ref='fold-order'`);
+    assert(/^1\|Food\|Dairy & Eggs\|/.test(row), `row ${row}`);
+    const again = await api("/purchases/import", { method: "POST", body });
+    assert(again.status === 200 && again.json.imported === 0 && again.json.skipped >= 2, `rerun ${JSON.stringify(again.json)}`);
+    const count = one(`select count(*) from list_hub.purchases where order_ref='fold-order'`);
+    assert(count === "1", `dup rows ${count}`);
+    const ct = await api("/purchases/import", { method: "POST", body: { rows: [{ item: "ct only", store: "Publix", purchased_at: "2026-11-18T13:00:00Z", qty: "2 ct", order_ref: "ct-order" }] } });
+    assert(ct.status === 200 && ct.json.imported === 1, `ct ${JSON.stringify(ct.json)}`);
+    const parsed = one(`select coalesce(qty_num::text,'')||'|'||coalesce(qty_unit,'') from list_hub.purchases where order_ref='ct-order'`);
+    assert(/^2\|ct$/.test(parsed), `2 ct ${parsed}`);
+  });
+
+  await check("multi-group member wrappers use current_member_row", async () => {
+    one(`insert into list_hub.members (group_id, email, display_name, role, user_id)
+         values ('${IDS.otherGroup}', 'chris@example.test', 'Chris', 'member', '${IDS.chris}')
+         on conflict do nothing`);
+    one(`insert into list_hub.user_state (user_id, active_group_id) values ('${IDS.chris}', '${IDS.otherGroup}')
+         on conflict (user_id) do update set active_group_id = excluded.active_group_id`);
+    const out = one(`
+      begin;
+      select set_config('request.jwt.claims', '{"role":"authenticated","sub":"${IDS.chris}","email":"chris@example.test"}', true);
+      set local role authenticated;
+      select public.lh_repurchase_nudge('multi group milk', 'never');
+      commit;
+    `);
+    assert(/never_ask|ok/i.test(out), `nudge ${out}`);
+    const gid = one(`select group_id from list_hub.repurchase_overrides where name_key='multi group milk'`);
+    assert(gid === IDS.otherGroup, `override group ${gid}`);
+    const home = one(`select count(*) from list_hub.repurchase_overrides where group_id='${IDS.group}' and name_key='multi group milk'`);
+    assert(home === "0", `leaked to home ${home}`);
   });
 
   await check("p20-1: list-scoped token can GET a trip it created with no items", async () => {

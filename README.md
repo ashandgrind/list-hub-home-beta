@@ -48,13 +48,16 @@ Start with `GET /me`. Then:
 | `GET /trips` | Active trips (`?include=cancelled` to show cancelled) |
 | `GET /recents` | Recent check-offs (list and trip) |
 | `GET /repurchase` | Last bought / usually lasts (`purchased_at`). Nudge needs 3 purchases; stale cutoff is max(3× interval, 45 days). `possible_duplicates` is a hint |
-| `POST /aliases` | Treat one name as another (`{ from, to }`). `GET` (list-scoped: names on that list) / `DELETE /aliases/{from}` |
-| `POST /repurchase/{item}/snooze` | Hide a nudge for one interval (min 7 days). `DELETE` undoes |
-| `POST /repurchase/{item}/never` | Stop nudging that name. `DELETE` undoes |
+| `POST /aliases` | Treat one name as another (`{ from, to }`). `GET` (list-scoped: names on that list) / `DELETE /aliases/{from}` (write is group-wide) |
+| `POST /repurchase/{item}/snooze` | Hide a nudge for one interval (min 7 days). Group-wide write. `DELETE` undoes |
+| `POST /repurchase/{item}/never` | Stop nudging that name. Group-wide write. `DELETE` undoes |
+| `PATCH /stores/{id}` | Rename a store (slug follows the new name) |
+| `DELETE /stores/{id}` | Preview unless `?confirm=true`. Purchases are kept |
+| `DELETE /trips/{id}` | Delete a trip (group-wide write) |
 | `GET /stores/{id}/aisles` | Walk order (`id`, name, or slug). `DELETE` resets to learned/default |
-| `POST /purchases/import` | Backdated history without checking items off the list. Receipt qty, dry_run, skip, match report |
+| `POST /purchases/import` | Backdated history without checking items off the list. Receipt qty (`1.90 lb`, `2 ct`), dry_run, skip, match report. Same `order_ref` + item skips |
 
-OpenAPI: `GET {base}/openapi.json` (version 1.8.0). Full list: [docs/AGENT_API.md](docs/AGENT_API.md).
+OpenAPI: `GET {base}/openapi.json` (version 1.9.0). Full list: [docs/AGENT_API.md](docs/AGENT_API.md).
 
 ## Config
 
