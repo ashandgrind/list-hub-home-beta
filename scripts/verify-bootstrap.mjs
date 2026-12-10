@@ -162,7 +162,11 @@ async function run(browserType, name) {
   const consoleErrors = [];
   page.on("pageerror", (e) => consoleErrors.push(String(e)));
   page.on("console", (msg) => {
-    if (msg.type() === "error") consoleErrors.push(msg.text());
+    if (msg.type() === "error") {
+      const t = msg.text();
+      if (/Failed to preconnect to https:\/\/example\.supabase\.co/i.test(t)) return;
+      consoleErrors.push(t);
+    }
   });
   await page.addInitScript(function () {
     try {
@@ -283,6 +287,32 @@ async function run(browserType, name) {
   if (!/Set a password/i.test(menu.text)) fail("narrow menu missing Set a password");
   if (!/lh-agent-api/.test(menu.url)) fail("API base URL missing: " + menu.url);
   if (menu.overflow) fail("AI agents sheet overflows horizontally at 390px");
+
+  const instructions = await page.locator("#agent-instructions").inputValue().catch(() => "");
+  if (!instructions) fail("Copy-instructions textarea is empty");
+  if (!/GET \/me/.test(instructions)) fail("instructions missing GET /me");
+  if (!/GET \/lists/.test(instructions)) fail("instructions missing GET /lists");
+  if (!/^How to be a great List Hub helper/.test(instructions)) fail("instructions missing helper section");
+  if (!/First connect/.test(instructions)) fail("instructions missing First connect near the top");
+  if (!/Add things the moment you mention them/.test(instructions) || !/Invite family so everyone shares one list/.test(instructions)) fail("instructions missing first-run bullets");
+  if (!/first_run_brief/.test(instructions)) fail("instructions missing first_run_brief");
+  if (!/Read before you write/.test(instructions)) fail("instructions missing read-before-write");
+  if (!/Never use clear-done to empty a list/.test(instructions)) fail("instructions missing clear-done rule");
+  if (!/lhi_ token/.test(instructions)) fail("instructions missing lhi_ token");
+  if (!/add milk and eggs/.test(instructions) || !/plan my Costco run/.test(instructions)) fail("instructions missing example phrases");
+  if ((instructions.match(/https?:\/\/\S+\/lh-agent-api/g) || []).length !== 1) fail("instructions should write the base URL once");
+  if (!/oldest needs list/i.test(instructions)) fail("instructions missing oldest needs list default");
+  if (!/"list_id"/.test(instructions)) fail("instructions missing list_id");
+  if (!/in_cart/.test(instructions) || !/bought/.test(instructions) || !/unavailable/.test(instructions)) {
+    fail("instructions missing status meanings");
+  }
+  if (!/401/.test(instructions) || !/403/.test(instructions) || !/404/.test(instructions) || !/429/.test(instructions)) {
+    fail("instructions missing error codes");
+  }
+  if (/\bvoice\b|speech-to-text|transcri/i.test(instructions)) fail("instructions still mention voice/transcription");
+  if (/\u2014|\u2013/.test(instructions)) fail("instructions contain em or en dashes");
+  await page.locator("#agent-instructions").scrollIntoViewIfNeeded();
+  await page.screenshot({ path: join(outDir, "copy-instructions-" + name + ".png") });
 
   const addList = await page.evaluate(function () {
     var wrap = document.querySelector("#list-create-btn") && document.querySelector("#list-create-btn").closest(".agent-create");

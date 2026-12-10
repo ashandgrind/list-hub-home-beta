@@ -4,6 +4,7 @@
 // Secrets: auto-injected SUPABASE_URL + SUPABASE_SERVICE_ROLE_KEY.
 // Optional: LISTHUB_API_BASE, KROGER_CLIENT_ID, KROGER_CLIENT_SECRET (KROGER_API_BASE for tests).
 import { createClient } from "npm:@supabase/supabase-js@2.49.1";
+import { extraDiscoveryEndpoints, handleParity, mergeOpenApiPaths, parseItemExtras } from "./parity.ts";
 
 const RATE_LIMIT = 60;
 const RATE_WINDOW_MS = 60_000;
@@ -21,7 +22,7 @@ function corsHeaders(req: Request) {
   return {
     "Access-Control-Allow-Origin": origin === "null" ? "*" : origin,
     "Access-Control-Allow-Headers": "authorization, x-client-info, apikey, content-type",
-    "Access-Control-Allow-Methods": "GET, POST, PUT, OPTIONS",
+    "Access-Control-Allow-Methods": "GET, POST, PUT, PATCH, DELETE, OPTIONS",
     "Access-Control-Max-Age": "86400",
     Vary: "Origin",
   };
@@ -573,18 +574,26 @@ async function loadGroupLists(token: AgentToken) {
   }[];
 }
 
-async function loadOpenItems(token: AgentToken, wish: boolean) {
+async function loadOpenItems(token: AgentToken, wish: boolean, opts: { listId?: string | null; status?: string } = {}) {
   const lists = await loadGroupLists(token);
-  const listIds = lists
+  let listIds = lists
     .filter((row) => (wish ? row.kind === "wish" : row.kind !== "wish"))
     .map((row) => row.id);
+  if (opts.listId) {
+    if (!listIds.includes(opts.listId)) return [];
+    listIds = [opts.listId];
+  }
   if (!listIds.length) return [];
-  const { data: items, error: ie } = await hub
+  let q = hub
     .from("items")
-    .select("id, name, qty, notes, category, subsection, preferred_store_id, status, agent_state, agent_note, list_id")
+    .select("id, name, qty, notes, category, subsection, preferred_store_id, status, discreet, barcode, target_price, preferred_source, product_links, agent_state, agent_note, list_id")
     .in("list_id", listIds)
-    .eq("status", "needed")
     .order("created_at", { ascending: true });
+  const st = (opts.status || "open").toLowerCase();
+  if (st === "open" || st === "needed") q = q.eq("status", "needed");
+  else if (st === "checked") q = q.in("status", ["checked", "bought"]);
+  else if (st !== "all") q = q.eq("status", "needed");
+  const { data: items, error: ie } = await q;
   if (ie) throw ie;
   const storeIds = [...new Set((items || []).map((row: { preferred_store_id: string | null }) => row.preferred_store_id).filter(Boolean))];
   let storeNames: Record<string, string> = {};
@@ -603,7 +612,7 @@ async function loadOpenItems(token: AgentToken, wish: boolean) {
   }));
 }
 
-function formatPayload(kind: "list" | "wishlist", format: string, rows: ReturnType<typeof exportItem>[]) {
+function formatPayload(kind: "list" | "wishlist", format: string, rows: ReturnType<typeof exportItem>[], status = "open") {
   const label = kind === "wishlist" ? "Wishlist" : "List";
   if (format === "markdown" || format === "md") return { kind: "text", body: toMarkdown(label, rows), type: "text/markdown; charset=utf-8" };
   if (format === "csv") return { kind: "text", body: toCsv(rows), type: "text/csv; charset=utf-8" };
@@ -611,7 +620,7 @@ function formatPayload(kind: "list" | "wishlist", format: string, rows: ReturnTy
     kind: "json",
     body: {
       kind,
-      status: "open",
+      status,
       generated_at: new Date().toISOString(),
       count: rows.length,
       items: sortExportItems(rows),
@@ -705,23 +714,36 @@ async function updateItemStatus(token: AgentToken, itemId: string, body: { statu
 
 function openApiSpec(req: Request) {
   const base = apiBase(req);
-  return {
+  const spec = {
     openapi: "3.1.0",
     info: {
       title: "List Hub Agent API",
-      version: "1.3.0",
+      version: "1.4.0",
       description:
-        "Read a group's grocery List and Wishlist, build a store walk list, add grocery items (name, quantity, store, note, optional list_id), remove items (logged), and mark items in_cart, bought, or unavailable. Optional Kroger aisle info on JSON list items when the group has opted in. Authenticate with an lh_ agent token. Tokens may be read or write, and may cover a whole group or one list. Existing group write tokens (including the house portal token) keep working. Deprecated household_id / household keys are aliases of group_id / group. Items an agent adds show the token's label in the app. Later MCP/OAuth can mint the same token shape.",
+        "Household list API for AI agents. First action is GET /me. Tell the user first_run_brief, then wait until they pick. Read GET /list before adding. Plan store trips with GET /store-list then POST /trips. Authenticate with an lh_ agent token. GET / returns tips and first_run_brief. Does not mint agent tokens or change passwords. Deprecated household_id / household keys are aliases of group_id / group.",
     },
     servers: [{ url: base, description: "List Hub agent API" }],
     security: [{ AgentToken: [] }],
     tags: [{ name: "list" }, { name: "wishlist" }, { name: "items" }, { name: "stores" }, { name: "meta" }],
     paths: {
+      "/": {
+        get: {
+          tags: ["meta"],
+          summary: "API name, endpoints, helper tips, and first-run brief",
+          description: "Requires a token. Returns name, docs, endpoints, tips, examples, and first_run_brief (what to tell the user after setup).",
+          responses: {
+            "200": { description: "Discovery" },
+            "401": { $ref: "#/components/responses/Error" },
+            "429": { $ref: "#/components/responses/Error" },
+          },
+        },
+      },
       "/list": {
         get: {
           tags: ["list"],
           summary: "Open grocery list",
-          description: "Open List items (status=needed). Markdown is grouped by preferred store, then section, then subsection.",
+          description:
+            "Grocery items from lists this token can see. Default status=open (needed). status=checked is checked or bought; status=all is every status. Optional list_id filters to one grocery list this token can see. Each JSON item includes list_id and list_name. Markdown is grouped by preferred store, then section, then subsection.",
           parameters: [
             {
               name: "format",
@@ -731,7 +753,13 @@ function openApiSpec(req: Request) {
             {
               name: "status",
               in: "query",
-              schema: { type: "string", enum: ["open"], default: "open" },
+              schema: { type: "string", enum: ["open", "checked", "all"], default: "open" },
+            },
+            {
+              name: "list_id",
+              in: "query",
+              schema: { type: "string", format: "uuid" },
+              description: "Optional. Limit to one grocery list this token can see.",
             },
           ],
           responses: {
@@ -743,6 +771,7 @@ function openApiSpec(req: Request) {
                 "text/csv": { schema: { type: "string" } },
               },
             },
+            "400": { $ref: "#/components/responses/Error" },
             "401": { $ref: "#/components/responses/Error" },
             "429": { $ref: "#/components/responses/Error" },
           },
@@ -789,7 +818,12 @@ function openApiSpec(req: Request) {
             {
               name: "status",
               in: "query",
-              schema: { type: "string", enum: ["open"], default: "open" },
+              schema: { type: "string", enum: ["open", "checked", "all"], default: "open" },
+            },
+            {
+              name: "list_id",
+              in: "query",
+              schema: { type: "string", format: "uuid" },
             },
           ],
           responses: {
@@ -810,7 +844,7 @@ function openApiSpec(req: Request) {
           tags: ["items"],
           summary: "Add one grocery item",
           description:
-            "Inserts one needed row on the group grocery list (not the wishlist). quantity, store (name, slug, or id of a group store), and note are optional. The item shows the token's label as who added it. Without list_id, uses the oldest needs list in the group (by created_at).",
+            "Inserts one needed row on a group grocery list (not the wishlist). quantity, store (name, slug, or id of a group store), note, and list_id are optional. The item shows the token's label as who added it. Without list_id, a list-scoped token uses its list; otherwise the oldest needs list in the group (by created_at).",
           requestBody: {
             required: true,
             content: { "application/json": { schema: { $ref: "#/components/schemas/AddBody" } } },
@@ -865,7 +899,7 @@ function openApiSpec(req: Request) {
         get: {
           tags: ["meta"],
           summary: "What this token can do",
-          description: "Group, lists, stores, Kroger aisle setup, capability (read or write), and scope (group or one list). household keys are deprecated aliases.",
+          description: "Group, lists, stores, Kroger aisle setup, capability (read or write), scope (group or one list), and first_run_brief. household keys are deprecated aliases.",
           responses: {
             "200": { description: "Token metadata", content: { "application/json": { schema: { $ref: "#/components/schemas/Me" } } } },
             "401": { $ref: "#/components/responses/Error" },
@@ -876,6 +910,7 @@ function openApiSpec(req: Request) {
         get: {
           tags: ["list"],
           summary: "Lists this token can see",
+          description: "Returns id, name, slug, kind, area_id. A list-scoped token returns that one list. Use these ids as list_id on POST /items.",
           responses: {
             "200": { description: "Lists", content: { "application/json": { schema: { $ref: "#/components/schemas/ListsResult" } } } },
             "401": { $ref: "#/components/responses/Error" },
@@ -885,7 +920,7 @@ function openApiSpec(req: Request) {
       "/stores": {
         get: {
           tags: ["stores"],
-          summary: "Household stores",
+          summary: "Group stores",
           responses: {
             "200": { description: "Stores", content: { "application/json": { schema: { $ref: "#/components/schemas/StoresResult" } } } },
             "401": { $ref: "#/components/responses/Error" },
@@ -974,7 +1009,7 @@ function openApiSpec(req: Request) {
           type: "object",
           properties: {
             kind: { type: "string", enum: ["list", "wishlist"] },
-            status: { type: "string", enum: ["open"] },
+            status: { type: "string", enum: ["open", "checked", "all"] },
             generated_at: { type: "string", format: "date-time" },
             count: { type: "integer" },
             kroger_aisles: { $ref: "#/components/schemas/KrogerAisles" },
@@ -987,7 +1022,7 @@ function openApiSpec(req: Request) {
           properties: {
             name: { type: "string", minLength: 1, maxLength: MAX_NAME },
             quantity: { type: "string", maxLength: MAX_QTY, description: "Free text, e.g. 2 or 2 dozen" },
-            store: { type: "string", maxLength: 80, description: "Preferred store: name, slug, or id of a household store" },
+            store: { type: "string", maxLength: 80, description: "Preferred store: name, slug, or id of a group store" },
             note: { type: "string", maxLength: MAX_NOTE },
             list_id: { type: "string", format: "uuid", description: "List to add to. Defaults to the oldest needs list in the group (by created_at), or this token's list when the token is list-scoped." },
           },
@@ -1055,6 +1090,7 @@ function openApiSpec(req: Request) {
             kroger_aisles: { $ref: "#/components/schemas/KrogerAisles" },
             lists: { type: "array", items: { type: "object" } },
             stores: { type: "array", items: { type: "object" } },
+            first_run_brief: { type: "string", description: "What to tell the user after setup and on first connect. 3 to 5 bullets, then ask which they want first." },
           },
         },
         ListsResult: {
@@ -1087,6 +1123,15 @@ function openApiSpec(req: Request) {
       },
     },
   };
+  spec.tags = [
+    { name: "list" },
+    { name: "wishlist" },
+    { name: "items" },
+    { name: "stores" },
+    { name: "meta" },
+  ];
+  spec.paths = mergeOpenApiPaths(spec.paths as Record<string, unknown>) as typeof spec.paths;
+  return spec;
 }
 
 async function groceryListId(token: AgentToken, requestedListId: string | null) {
@@ -1117,7 +1162,7 @@ function optionalText(value: unknown, field: string, max: number): { value: stri
   return { value: v };
 }
 
-async function addItem(token: AgentToken, body: { name?: unknown; quantity?: unknown; store?: unknown; note?: unknown; list_id?: unknown }) {
+async function addItem(token: AgentToken, body: { name?: unknown; quantity?: unknown; store?: unknown; note?: unknown; list_id?: unknown } & Record<string, unknown>) {
   if (!tokenCanWrite(token)) return { code: 403, body: { error: "forbidden", message: "This token is read-only." } };
   const groupId = token.group_id;
   const name = typeof body?.name === "string" ? body.name.replace(/\s+/g, " ").trim() : "";
@@ -1129,6 +1174,8 @@ async function addItem(token: AgentToken, body: { name?: unknown; quantity?: unk
   if ("error" in note) return { code: 400, body: { error: "bad_note", message: note.error } };
   const storeIn = optionalText(body?.store, "store", 80);
   if ("error" in storeIn) return { code: 400, body: { error: "bad_store", message: storeIn.error } };
+  const extra = parseItemExtras(body, optionalText);
+  if ("error" in extra) return { code: 400, body: extra.error };
   const listIn = typeof body?.list_id === "string" ? body.list_id.trim() : "";
   if (token.list_id && listIn && listIn !== token.list_id) {
     return { code: 403, body: { error: "forbidden", message: "This token can only add items to its own list." } };
@@ -1156,8 +1203,9 @@ async function addItem(token: AgentToken, body: { name?: unknown; quantity?: unk
       status: "needed",
       added_by_kind: "assistant",
       added_by_token_id: token.id,
+      ...extra.patch,
     })
-    .select("id, name, qty, notes, category, subsection, preferred_store_id, status, agent_state, agent_note, created_by")
+    .select("id, name, qty, notes, category, subsection, preferred_store_id, status, discreet, barcode, target_price, preferred_source, product_links, agent_state, agent_note, created_by")
     .single();
   if (error) throw error;
   return {
@@ -1302,6 +1350,7 @@ async function tokenMe(token: AgentToken) {
       slug: s.slug,
       kind: s.kind,
     })),
+    first_run_brief: firstRunBrief(),
   };
 }
 
@@ -1326,6 +1375,28 @@ async function setKrogerLocation(token: AgentToken, locationId: unknown) {
       household_id: token.household_id,
     },
   };
+}
+
+function firstRunBrief() {
+  return [
+    "You are connected to List Hub. Here is what I can do for you now:",
+    "- Add things the moment you mention them, so nothing gets forgotten",
+    "- Build a trip list for a store in aisle order, so it is one pass through the store",
+    "- Tell you what you are low on, and when you last bought it",
+    "- Invite family so everyone shares one list",
+    "Which do you want first?",
+  ].join("\n");
+}
+
+function helperTips() {
+  return [
+    "First action is always GET /me. Tell the user first_run_brief from this response, speaking as I can, then wait until they pick.",
+    "Read before you write. Before adding, call GET /list?format=json&status=open. Skip what is already on it.",
+    "Never say you added, marked, removed, or invited until that write came back ok.",
+    "For a store run, use GET /store-list?store=... so items are in aisle order, then POST /trips with store and those item ids.",
+    "Use GET /repurchase for restocks (it includes last purchase dates). Say last bought <Mon D> at <store>.",
+    "Confirm before removing or clearing more than one item. Never use clear-done to empty a list.",
+  ];
 }
 
 Deno.serve(async (req) => {
@@ -1388,16 +1459,26 @@ Deno.serve(async (req) => {
     if (req.method === "GET" && (path === "/list" || path === "/wishlist")) {
       const format = (url.searchParams.get("format") || "json").toLowerCase();
       const status = (url.searchParams.get("status") || "open").toLowerCase();
-      if (status !== "open") {
-        return json(req, 400, { error: "bad_status", message: "Only status=open is supported." });
+      if (!["open", "needed", "checked", "all"].includes(status)) {
+        return json(req, 400, { error: "bad_status", message: "status must be open, checked, or all." });
       }
       if (!["json", "markdown", "md", "csv"].includes(format)) {
         return json(req, 400, { error: "bad_format", message: "format must be json, markdown, or csv." });
       }
+      const listId = (url.searchParams.get("list_id") || "").trim() || null;
+      if (listId) {
+        const lists = await loadGroupLists(authed.token);
+        const hit = lists.find((row) => row.id === listId);
+        if (!hit) return json(req, 404, { error: "not_found", message: "No list with that id for this token." });
+        const wish = path === "/wishlist";
+        if (wish ? hit.kind !== "wish" : hit.kind === "wish") {
+          return json(req, 404, { error: "not_found", message: "No list with that id for this token." });
+        }
+      }
       const kind = path === "/wishlist" ? "wishlist" : "list";
-      const rows = await loadOpenItems(authed.token, kind === "wishlist");
+      const rows = await loadOpenItems(authed.token, kind === "wishlist", { listId, status });
       const withAisle = format === "json" || !format ? await attachKrogerAisles(authed.token.group_id, rows) : { items: rows, kroger_aisles: await loadKrogerSetup(authed.token.group_id) };
-      const payload = formatPayload(kind, format, withAisle.items);
+      const payload = formatPayload(kind, format, withAisle.items, status === "needed" ? "open" : status);
       if (payload.kind === "json" && payload.body && typeof payload.body === "object") {
         (payload.body as { kroger_aisles?: unknown }).kroger_aisles = withAisle.kroger_aisles;
       }
@@ -1424,30 +1505,81 @@ Deno.serve(async (req) => {
       return json(req, result.code, result.body);
     }
 
+    const extra = await handleParity({
+      req,
+      method: req.method,
+      path,
+      url,
+      token: authed.token,
+      json,
+      hub,
+      admin,
+      tokenCanWrite,
+      loadGroupLists,
+      groceryListId,
+      resolveStore,
+      optionalText,
+      exportItem,
+      loadOpenItems,
+      loadGroupStores,
+      loadAisleOrder,
+      addItem,
+      limits: { name: MAX_NAME, qty: MAX_QTY, note: MAX_NOTE },
+    });
+    if (extra) return extra;
+
     if (path === "/" || path === "") {
       return json(req, 200, {
         name: "List Hub Agent API",
         docs: apiBase(req) + "/openapi.json",
+        tips: helperTips(),
+        first_run_brief: firstRunBrief(),
+        examples: [
+          "add milk and eggs",
+          "what do I need at Publix",
+          "plan my Costco run",
+          "what are we low on",
+          "mark the milk bought",
+        ],
         endpoints: [
           "GET /me",
           "GET /list",
           "GET /wishlist",
           "GET /lists",
+          "POST /lists",
+          "GET /areas",
+          "POST /areas",
           "GET /stores",
+          "POST /stores",
           "GET /store-list?store=",
           "GET /kroger-aisles",
           "PUT /kroger-aisles",
           "POST /items",
+          "POST /items/batch",
           "POST /items/{id}/remove",
           "POST /items/{id}/status",
+          "POST /items/{id}/check",
+          "PATCH /items/{id}",
+          "GET /members",
+          "GET /invites",
+          "POST /invites",
+          "GET /trips",
+          "POST /trips",
+          "GET /history",
+          "GET /lookup",
+          "POST /recipes/import",
           "GET /openapi.json",
+          ...extraDiscoveryEndpoints(),
         ],
       });
     }
 
     return json(req, 404, { error: "not_found", message: `No endpoint ${req.method} ${path}. See GET /openapi.json.` });
   } catch (err) {
-    console.error("lh-agent-api", String(err));
-    return json(req, 500, { error: "failed", message: "Something went wrong.", detail: String(err).slice(0, 200) });
+    const detail = err && typeof err === "object" && "message" in err
+      ? String((err as { message?: unknown }).message || JSON.stringify(err))
+      : String(err);
+    console.error("lh-agent-api", detail);
+    return json(req, 500, { error: "failed", message: "Something went wrong.", detail: detail.slice(0, 200) });
   }
 });

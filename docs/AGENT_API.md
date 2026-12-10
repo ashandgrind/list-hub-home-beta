@@ -1,12 +1,33 @@
 # List Hub Agent API
 
-Any AI assistant (Grok Bot, ChatGPT, Claude, a custom agent) can read a group's List and Wishlist, add grocery items, remove items, and mark progress while shopping.
+Any AI assistant (Grok Bot, ChatGPT, Claude, a custom agent) can do the same household list work a person can in the app, except minting or managing API tokens, TV embed links, or changing passwords.
 
 A group can be a household, roommates, or a shop crew. The grocery category name "Household" is unchanged.
 
+## How to be a great List Hub helper
+
+### First connect
+
+Your first action is always `GET /me`. Tell the user `first_run_brief` from that response, speaking to them (`I can ...`), then ask which they want first. Do not add or change anything until they pick. Do this once per conversation.
+
+### Rules
+
+- Read before you write. Before adding, call `GET /list?format=json&status=open`. Skip what is already on it.
+- Never say you added, marked, removed, or invited until that write came back ok. After `GET /list`, the next step is the write itself.
+- Confirm before removing or clearing more than one item. Never use `clear-done` to empty a list.
+- For a store run, `GET /store-list?store=...` then `POST /trips` with `store` and those item ids.
+- Restocks: `GET /repurchase` (it includes last purchase dates). Say `last bought <Mon D> at <store>`.
+- Invites: `POST /invites` returns an `lhi_` token once. Show it. Do not email anyone.
+
+Things they can say: add milk and eggs; what do I need at Publix; plan my Costco run; what are we low on.
+
+`GET /` returns `tips`, `examples`, and `first_run_brief`. `GET /me` also returns `first_run_brief`. The in-app copy-instructions (Menu, AI agents) say the same thing, then a compact endpoint list. Base URL once, relative paths after that.
+
+Eval fixture for how models follow this: [`tests/agent-eval/prompts.json`](../tests/agent-eval/prompts.json).
+
 Tokens are created in the app: **Menu > AI agents**. The plaintext token is shown **once**. Only a SHA-256 hash is stored. Each token has a **label** (defaults to its name). Items the token adds show that label as who added them, and a group member can tap the label in Menu > AI agents to rename it. Renaming relabels items the token already added, because the app shows the token's current label.
 
-Tables live in schema `list_hub`. OpenAPI version: `1.3.0`. Setup from zero: [HANDOFF.md](HANDOFF.md).
+Tables live in schema `list_hub`. OpenAPI version: `1.4.0`. Setup from zero: [HANDOFF.md](HANDOFF.md).
 
 Phase one adds invite-only signup (self-serve is behind a flag, default off), several groups per person, list areas, a store walk-list endpoint, scoped tokens (read vs write, whole group vs one list), and optional Kroger aisle lookup. Existing `lh_` tokens stay group-wide write. JSON still includes deprecated `household_id` / `household` aliases. Later a remote MCP server with OAuth can mint the same token rows.
 
@@ -14,7 +35,7 @@ Phase one adds invite-only signup (self-serve is behind a flag, default off), se
 
 Merging to `main` deploys the front end only (Vercel). Migrations and edge functions are `supabase` CLI on the dedicated project.
 
-1. Apply `supabase/migrations/` (`supabase db push`) on the empty project. That set is complete. Apply it before deploying the matching app and `lh-agent-api`. There is no degrade path if the schema is missing.
+1. Apply `supabase/migrations/` (`supabase db push`) on the empty project. That set is complete, including `20261210120000_list_hub_agent_parity.sql`. Apply it before deploying the matching app and `lh-agent-api`. There is no degrade path if the schema is missing. Do not deploy `lh-agent-api` until the owner says yes.
 
 2. Deploy the edge function with **JWT verification OFF**. Auth is the `lh_` bearer token, checked with the service role.
 
@@ -28,15 +49,15 @@ Merging to `main` deploys the front end only (Vercel). Migrations and edge funct
 
 4. Set Vercel `SUPABASE_URL` and `SUPABASE_ANON_KEY`, then deploy the app.
 
-There is no `lh-transcribe` function and no transcription backend. Voice input is the phone keyboard's dictation on the Add item box.
-
 ## Base URL
 
+Production (project `mysuljzsvmnkqpwzdyqs`):
+
 ```
-{SUPABASE_URL}/functions/v1/lh-agent-api
+https://mysuljzsvmnkqpwzdyqs.supabase.co/functions/v1/lh-agent-api
 ```
 
-Override with function env `LISTHUB_API_BASE` if needed. House portal `LISTHUB_API_BASE` should match this URL.
+The function builds this from `SUPABASE_URL`, or from `LISTHUB_API_BASE` if that env is set. House portal `LISTHUB_API_BASE` should match this URL.
 
 OpenAPI 3.1 (no token required): `GET {base}/openapi.json`
 
@@ -46,15 +67,32 @@ OpenAPI 3.1 (no token required): `GET {base}/openapi.json`
 Authorization: Bearer lh_...
 ```
 
-Unknown, missing, or revoked tokens return `401` with `{ "error": "unauthorized", "message": "..." }`. A read-only token that tries to add, remove, or change status returns `403`. A list-scoped token that points at some other list's item returns `404` (it does not leak that the item exists). Light rate limit: 60 requests per minute per IP and per token (`429`). CORS is open so agent platforms can call the API from a browser.
+Unknown, missing, or revoked tokens return `401` with `{ "error": "unauthorized", "message": "..." }`. A read-only token that tries to add, remove, or change status returns `403` (`forbidden`). A list-scoped token that points at some other list's item returns `404` (it does not leak that the item exists). Adding to another list with a list-scoped token returns `403`. Light rate limit: 60 requests per minute per IP and per token (`429`). CORS is open so agent platforms can call the API from a browser.
 
 `GET /me` tells you the token's `capability` (`read` or `write`) and `scope` (`group` or `list`). Start there. `scope: household` is a deprecated alias of `group`.
 
+JSON errors are `{ "error": "<code>", "message": "..." }`.
+
+| HTTP | `error` |
+| --- | --- |
+| 400 | `bad_name`, `bad_quantity`, `bad_note`, `bad_store`, `unknown_store`, `bad_status`, `bad_format`, `bad_location` |
+| 401 | `unauthorized` |
+| 403 | `forbidden` |
+| 404 | `not_found` |
+| 429 | `rate_limited` |
+| 500 | `failed`, `lookup_failed` |
+
+`unknown_store` also includes `stores` (the known names).
+
 ## Endpoints
+
+### `GET /`
+
+Needs a token. Returns `{ name, docs, tips, examples, first_run_brief, endpoints }`. `docs` is `{base}/openapi.json`. `tips` is how to be a helpful List Hub agent (first connect, read before write, store trip lists, restocks). `examples` are short things a person can say. `first_run_brief` is what to tell the user on first connect.
 
 ### `GET /me`
 
-No query string. Returns the token (id, label, capability, scope, list_id, group_id, and deprecated household_id), the group (and deprecated household) name, `kroger_aisles` (`enabled`, `location_id`, `credentials_configured`), the lists this token can see, and the group stores. Use this before `GET /list` so you know whether the token is read-only or locked to one list, and whether aisle info is set up.
+No query string. Returns the token (id, label, capability, scope, list_id, group_id, and deprecated household_id), the group (and deprecated household) name, `kroger_aisles` (`enabled`, `location_id`, `credentials_configured`), the lists this token can see, the group stores, and `first_run_brief`. First action of a conversation. Tell the user `first_run_brief` and wait until they pick. Then use this to know whether the token is read-only or locked to one list, and whether aisle info is set up.
 
 ### `GET /stores`
 
@@ -62,7 +100,7 @@ Group stores: `id`, `name`, `slug`, `kind`. Needed to pick a store for `/store-l
 
 ### `GET /lists`
 
-Lists this token can see (`id`, `name`, `slug`, `kind`, `area_id`). A list-scoped token returns that one list.
+Lists this token can see (`id`, `name`, `slug`, `kind`, `area_id`). A list-scoped token returns that one list. Use these ids as `list_id` on `POST /items`.
 
 ### `GET /store-list?store=Publix&format=json|markdown`
 
@@ -79,15 +117,15 @@ Does not scrape or log into any store site. Unknown store: `400 unknown_store` w
 
 JSON: `store`, `store_id`, `order` (`group` or `default`; `household` is a deprecated alias of `group`), `count`, `groups` (aisle + items), `items`.
 
-### `GET /list?format=json|markdown|csv&status=open`
+### `GET /list?format=json|markdown|csv&status=open&list_id=`
 
-Open grocery List items (`items.status = 'needed'`). Default format is `json`. Markdown is grouped by preferred store, then section, then subsection.
+Grocery items from every grocery list this token can see. Default `status=open` (`items.status = 'needed'`). `status=checked` is checked or bought. `status=all` is every status. Optional `list_id` limits to one grocery list this token can see (`404` if it cannot). A list-scoped token is already limited to that list. Each JSON item includes `list_id` and `list_name`. Default format is `json`. Markdown is grouped by preferred store, then section, then subsection.
 
-Each JSON item: `id`, `name`, `quantity`, `note`, `section`, `subsection`, `preferred_store` (or `null`), `agent_state`, and optional `aisle` (see store aisles below). Markdown uses ASCII hyphens, not em or en dashes.
+Each JSON item: `id`, `name`, `quantity`, `note`, `section`, `subsection`, `preferred_store` (or `null`), `agent_state`, `list_id`, `list_name`, and optional `aisle` (see store aisles below). Markdown uses ASCII hyphens, not em or en dashes.
 
-JSON list responses also include `kroger_aisles` (`enabled`, `location_id`, `credentials_configured`).
+JSON list responses also include `kroger_aisles` (`enabled`, `location_id`, `credentials_configured`). `format` must be `json`, `markdown`/`md`, or `csv` (`400 bad_format` otherwise).
 
-### `GET /wishlist?format=json|markdown|csv&status=open`
+### `GET /wishlist?format=json|markdown|csv&status=open&list_id=`
 
 Same shape for Wishlist items.
 
@@ -97,7 +135,7 @@ Same shape for Wishlist items.
 { "name": "beef jerky", "quantity": "2", "store": "Publix", "note": "original flavor" }
 ```
 
-Adds one row to the group grocery list (not the wishlist), `status` `needed`. If `list_id` is omitted, the item goes on the oldest needs list in that group (`created_at` ascending).
+Adds one row to a group grocery list (not the wishlist), `status` `needed`. If `list_id` is omitted, a list-scoped token uses its list; otherwise the item goes on the oldest needs list in that group (`created_at` ascending).
 
 | Field | Required | Limit | Notes |
 | --- | --- | --- | --- |
@@ -105,7 +143,7 @@ Adds one row to the group grocery list (not the wishlist), `status` `needed`. If
 | `quantity` | no | 60 chars | free text (`"2"`, `"2 dozen"`), stored in `items.qty` |
 | `store` | no | 80 chars | name, slug, or id of a group store. Unknown store returns `400 unknown_store` with `stores` (the known names) |
 | `note` | no | 240 chars | stored in `items.notes` |
-| `list_id` | no | uuid | list to add to. Defaults to the grocery List, or this token's list when the token is list-scoped. |
+| `list_id` | no | uuid | list to add to. Defaults to the oldest needs list (`created_at` ascending), or this token's list when the token is list-scoped. |
 
 The row is stamped with `added_by_token_id` and `created_by` = the token's label. Response:
 
@@ -134,6 +172,37 @@ Hard-deletes that row (List or Wishlist), the same write as the app remove butto
 | `bought` | Sets `status = checked` (same as tapping the check). The purchase trigger records a checkoff. |
 
 Every status call sets `items.agent_by_token_id` to the calling token. For `bought`, the purchase row's `created_by` is changed from `system` to the token's label. `store` may be a store name, slug, or id; when it matches, `preferred_store_id` is updated. The response includes `by` (the token label).
+
+### `GET /items/{id}` / `PATCH /items/{id}` / `POST /items/{id}/check`
+
+Write tokens may patch `name`, `quantity`, `note`, `store`, `discreet`, `section`, `subsection`, `barcode`, `target_price`, `preferred_source`, `product_links`. `POST /items/{id}/check` toggles needed vs checked (same as the app check button). Checking records a purchase and stamps the token label.
+
+### `POST /items/batch` / `POST /items/clear-done`
+
+Batch add is `{ "items": [ { "name": "flour" } ], "list_id": "..." }` (max 40). Clear-done marks checked/have items `bought` (same as the app Clear button). Not a delete. Optional `list_id`.
+
+### `POST /lists` / `GET|POST /areas` / `POST /stores` / `GET|PUT /stores/{id}/aisles`
+
+Group-wide write tokens only (list-scoped tokens get `403`). Limits: 30 lists, 20 areas, 40 stores, 40 aisle names. Creating a list or store credits the token label on the response. Aisle order is the walk order `GET /store-list` uses.
+
+### `GET /members` / `GET|POST /invites` / `POST /invites/{id}/cancel|resend`
+
+Members: `display_name`, `role`, `created_at` (no email). Create invite returns the plaintext `lhi_` token **once**. List invites never returns tokens. Group-wide write tokens only for create/cancel/resend.
+
+### `GET|POST /trips` / trip items / complete / cancel
+
+Start with `{ "store": "Publix", "item_ids": [] }`. `created_by` is the token label. Complete marks checked trip items bought and stamps purchases. Cancel leaves list items alone.
+
+### Finds, history, prefs, lookup, recipes
+
+- `GET|POST /items/{id}/finds`, `POST /items/{id}/finds/{fid}/remove`
+- `GET|POST /items/{id}/find-request`, pause/resume/cancel
+- `GET /history`, `GET /repurchase`, `POST /repurchase/signal`
+- `GET /prefs`, `PUT /prefs` `{ "name": "milk", "store": "Publix" }`
+- `GET /lookup?code=` (8-14 digits; UPCitemdb then Open Food Facts; does not add the item)
+- `POST /recipes/import` `{ "text" }` or `{ "url" }` returns ingredients; add them with `POST /items/batch`
+
+This API does **not** mint or revoke agent tokens, create TV embed links, change passwords, delete a group, remove a member, leave a group, or bulk-delete items.
 
 ## Removal log
 
@@ -185,7 +254,7 @@ Later MCP OAuth should mint rows in `list_hub.agent_tokens` with the same fields
 
 ## App: instructions for your AI
 
-Menu > AI agents shows a copyable "Instructions for your AI" block (built by `agentInstructionsSnippet()` in `app.js`). It is the same for every token and uses the group name.
+Menu > AI agents shows a copyable "Instructions for your AI" block (built by `agentInstructionsSnippet()` in `app.js`). It opens with how to be a great List Hub helper, then first-connect, rules, common asks, and a compact endpoint list. The base URL is written once; paths after that are relative. It uses the group name.
 
 ## For agent developers: store aisles
 
