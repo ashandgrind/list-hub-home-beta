@@ -162,7 +162,11 @@ async function run(browserType, name) {
   const consoleErrors = [];
   page.on("pageerror", (e) => consoleErrors.push(String(e)));
   page.on("console", (msg) => {
-    if (msg.type() === "error") consoleErrors.push(msg.text());
+    if (msg.type() === "error") {
+      const t = msg.text();
+      if (/Failed to preconnect to https:\/\/example\.supabase\.co/i.test(t)) return;
+      consoleErrors.push(t);
+    }
   });
   await page.addInitScript(function () {
     try {
@@ -283,6 +287,23 @@ async function run(browserType, name) {
   if (!/Set a password/i.test(menu.text)) fail("narrow menu missing Set a password");
   if (!/lh-agent-api/.test(menu.url)) fail("API base URL missing: " + menu.url);
   if (menu.overflow) fail("AI agents sheet overflows horizontally at 390px");
+
+  const instructions = await page.locator("#agent-instructions").inputValue().catch(() => "");
+  if (!instructions) fail("Copy-instructions textarea is empty");
+  if (!/GET \S+\/me/.test(instructions)) fail("instructions missing GET /me");
+  if (!/GET \S+\/lists/.test(instructions)) fail("instructions missing GET /lists");
+  if (!/oldest needs list/i.test(instructions)) fail("instructions missing oldest needs list default");
+  if (!/"list_id"/.test(instructions)) fail("instructions missing list_id");
+  if (!/in_cart/.test(instructions) || !/bought/.test(instructions) || !/unavailable/.test(instructions)) {
+    fail("instructions missing status meanings");
+  }
+  if (!/401/.test(instructions) || !/403/.test(instructions) || !/404/.test(instructions) || !/429/.test(instructions)) {
+    fail("instructions missing error codes");
+  }
+  if (/voice|speech|transcri/i.test(instructions)) fail("instructions still mention voice/transcription");
+  if (/\u2014|\u2013/.test(instructions)) fail("instructions contain em or en dashes");
+  await page.locator("#agent-instructions").scrollIntoViewIfNeeded();
+  await page.screenshot({ path: join(outDir, "copy-instructions-" + name + ".png") });
 
   const addList = await page.evaluate(function () {
     var wrap = document.querySelector("#list-create-btn") && document.querySelector("#list-create-btn").closest(".agent-create");

@@ -2,7 +2,7 @@
 
 This repo is List Hub only: a phone-friendly group list app, an agent HTTP API (`lh_` tokens), and the `list_hub` Postgres schema. A group can be a household, roommates, or a shop crew.
 
-Do not merge or deploy from the draft PR until you have reviewed it. Create a brand new dedicated Supabase project first. Do not reuse a shared project.
+PR #17 and PR #18 are merged. Production runs on the dedicated Supabase project `mysuljzsvmnkqpwzdyqs`. Agent API: `https://mysuljzsvmnkqpwzdyqs.supabase.co/functions/v1/lh-agent-api`. Do not reuse a shared project.
 
 ## Setup from zero
 
@@ -13,6 +13,7 @@ Do not merge or deploy from the draft PR until you have reviewed it. Create a br
    - `supabase/migrations/20261209120000_list_hub_schema.sql`
    - `supabase/migrations/20261209120100_list_hub_api.sql`
    - `supabase/migrations/20261209120200_list_hub_grants.sql`
+   - `supabase/migrations/20261210120000_list_hub_agent_parity.sql`
 
    These build the whole schema on an empty project (tables, RLS, `lh_*` RPCs and views, invite-only, groups, Kroger location setting). Historical incrementals live in `supabase/migrations-archive/` and must not be applied to a new project.
 4. Deploy edge functions (JWT verification as in `supabase/config.toml`):
@@ -37,8 +38,6 @@ Do not merge or deploy from the draft PR until you have reviewed it. Create a br
    - `LISTHUB_ALLOWED_ORIGINS` comma-separated (categorize, recipe import, barcode lookup)
    - `KROGER_CLIENT_ID`, `KROGER_CLIENT_SECRET` for aisle lookup later
    - `XAI_API_KEY` for auto-categorize and recipe import
-
-There is no transcription backend. Voice input is the phone keyboard's dictation on the Add item box.
 
 7. Auth Site URL and redirect URLs: the new app origin (and `/listhub/` if you serve under that path).
 8. Move data with `scripts/move-list-hub.mjs` (below), then smoke-test sign-in, lists, embed, and one agent token.
@@ -89,5 +88,6 @@ node tests/agent-local/test-kroger.mjs
 node tests/agent-local/test-phase-one.mjs
 node tests/agent-local/test-households.mjs
 node tests/agent-local/test-agent-api.mjs
+node tests/agent-local/test-agent-parity.mjs
 node tests/agent-local/test-embed.mjs
 ```

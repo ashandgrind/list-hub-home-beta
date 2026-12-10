@@ -235,10 +235,13 @@ try {
     assert(view === "v", `households relkind ${view}`);
   });
 
-  await check("openapi 1.3.0 documents 403, kroger aisles, and group aliases", async () => {
+  await check("openapi 1.4.0 documents 403, kroger aisles, and group aliases", async () => {
     const r = await fetch(`${s.apiBase}/openapi.json`).then((x) => x.json());
-    assert(r.info.version === "1.3.0", `version ${r.info.version}`);
-    assert(r.paths["/store-list"] && r.paths["/me"] && r.paths["/stores"] && r.paths["/kroger-aisles"], `paths ${Object.keys(r.paths)}`);
+    assert(r.info.version === "1.4.0", `version ${r.info.version}`);
+    assert(r.paths["/"] && r.paths["/store-list"] && r.paths["/me"] && r.paths["/stores"] && r.paths["/lists"] && r.paths["/kroger-aisles"], `paths ${Object.keys(r.paths)}`);
+    assert(/oldest needs list/i.test(r.paths["/items"].post.description || ""), "POST /items missing oldest-needs default");
+    assert(/Group stores/i.test(r.paths["/stores"].get.summary || ""), `stores summary ${r.paths["/stores"].get.summary}`);
+    assert(!/household store/i.test(JSON.stringify(r.components.schemas.AddBody)), "AddBody still says household store");
     assert(r.paths["/items"].post.responses["403"], "POST /items missing 403");
     assert(r.paths["/items/{id}/remove"].post.responses["403"], "remove missing 403");
     assert(r.paths["/items/{id}/status"].post.responses["403"], "status missing 403");
