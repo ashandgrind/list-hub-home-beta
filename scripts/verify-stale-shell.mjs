@@ -13,7 +13,7 @@ if (!existsSync(join(dist, "index.html"))) throw new Error("run node scripts/bui
 
 const REQUIRED_IDS = [
   "login-email", "magic-btn", "barcode-btn", "scan-modal", "scan-close",
-  "scan-file-btn", "scan-video", "scan-hint", "toast", "voice-confirm"
+  "scan-file-btn", "scan-video", "scan-hint", "toast"
 ];
 
 const appSrc = readFileSync("app.js", "utf8");
@@ -26,8 +26,8 @@ const record = (name, ok, why = "") => results.push([name, ok ? "PASS" : "FAIL",
 record("app.js lists REQUIRED_IDS and upgrades a missing-id shell",
   /var REQUIRED_IDS = \[/.test(appSrc) && /function missingRequiredId\(/.test(appSrc) && /fetch\("index\.html/.test(appSrc) && /document\.write\(html\)/.test(appSrc),
   "upgrade helpers missing from app.js");
-record("index.html is tagged data-lh-shell=voice-barcode-v1",
-  /data-lh-shell="voice-barcode-v1"/.test(indexSrc), "missing data-lh-shell on index.html");
+record("index.html is tagged data-lh-shell=barcode-v2",
+  /data-lh-shell="barcode-v2"/.test(indexSrc), "missing data-lh-shell on index.html");
 for (const id of REQUIRED_IDS) {
   record(`index.html includes id="${id}"`, new RegExp(`id="${id}"`).test(indexSrc), `id ${id} not in index.html`);
 }
@@ -35,9 +35,8 @@ for (const id of REQUIRED_IDS) {
 function makeStale(html) {
   // Live-shaped boot shell from Sept 2026: auth present, barcode/voice nodes not.
   return html
-    .replace(/\sdata-lh-shell="voice-barcode-v1"/, "")
+    .replace(/\sdata-lh-shell="barcode-v2"/, "")
     .replace(/id="barcode-btn"/, 'id="scan-btn"')
-    .replace(/id="voice-confirm"/, 'id="voice-chips"')
     .replace(/<div id="scan-modal"[\s\S]*?<\/div>\s*<\/div>\s*<\/body>/, "</body>");
 }
 
@@ -75,7 +74,7 @@ function isCrash(err) {
 async function run(tag, url, expectUpgrade) {
   const browser = await chromium.launch();
   const context = await browser.newContext({ viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true, deviceScaleFactor: 3 });
-  await context.route("https://dphkvcdohqsvefbdhsfx.supabase.co/**", async (route) => {
+  await context.route("https://example.supabase.co/**", async (route) => {
     if (route.request().method() === "OPTIONS") {
       return route.fulfill({ status: 200, headers: { "Access-Control-Allow-Origin": "*", "Access-Control-Allow-Headers": "*", "Access-Control-Allow-Methods": "*" } });
     }
@@ -109,12 +108,12 @@ async function run(tag, url, expectUpgrade) {
     record(`${tag}: no null.onclick / Cannot set properties of null crash`, crash.length === 0, errors.join(" | "));
     record(`${tag}: Magic/Password login form is present`, info.login && info.magic, JSON.stringify(info));
     if (expectUpgrade) {
-      record(`${tag}: stale scan-btn shell upgraded to voice-barcode-v1 with barcode-btn`,
-        info.shell === "voice-barcode-v1" && info.barcode && info.scanModal && !info.scanBtn,
+      record(`${tag}: stale scan-btn shell upgraded to barcode-v2 with barcode-btn`,
+        info.shell === "barcode-v2" && info.barcode && info.scanModal && !info.scanBtn,
         JSON.stringify(info));
     } else {
-      record(`${tag}: current index.html already has voice-barcode-v1`,
-        info.shell === "voice-barcode-v1" && info.barcode, JSON.stringify(info));
+      record(`${tag}: current index.html already has barcode-v2`,
+        info.shell === "barcode-v2" && info.barcode, JSON.stringify(info));
     }
 
     if (info.login && info.magic) {

@@ -59,9 +59,17 @@ async function run(tag, viewport, touch, newLabel) {
       user: { id: IDS.chris, email: "chris@example.test", aud: "authenticated", role: "authenticated", user_metadata: { has_password: true }, app_metadata: {} },
     };
     await context.addInitScript((value) => {
-      try { localStorage.setItem("sb-dphkvcdohqsvefbdhsfx-auth-token", value); } catch (e) {}
+      try { localStorage.setItem("sb-127-auth-token", value); localStorage.setItem("sb-example-auth-token", value); } catch (e) {}
     }, JSON.stringify(session));
-    await context.route("https://dphkvcdohqsvefbdhsfx.supabase.co/**", async (route) => {
+    await context.route("http://127.0.0.1:*/**", async (route) => {
+      const u = new URL(route.request().url());
+      if (u.pathname.endsWith("/config.js") || /\/assets\/config\./.test(u.pathname)) {
+        await route.fulfill({ status: 200, contentType: "text/javascript", body: `window.LH_CONFIG={supabaseUrl:${JSON.stringify(s.base)},supabaseAnonKey:"local"};` });
+        return;
+      }
+      await route.continue();
+    });
+    await context.route("https://example.supabase.co/**", async (route) => {
       const req = route.request();
       const u = new URL(req.url());
       try {

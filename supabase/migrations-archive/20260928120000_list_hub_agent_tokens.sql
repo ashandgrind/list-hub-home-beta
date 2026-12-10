@@ -11,7 +11,7 @@
 --   public.lh_list_agent_tokens()
 --   public.lh_revoke_agent_token(id)
 --
--- Apply on project dphkvcdohqsvefbdhsfx (SQL editor or supabase db push)
+-- Historical. Do not apply to a new project.
 -- BEFORE deploying supabase/functions/lh-agent-api. The live app keeps working
 -- if this file is applied first: new columns are unused until the new client
 -- and edge function ship. Do not enable JWT verification on lh-agent-api;

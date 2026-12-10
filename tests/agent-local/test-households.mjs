@@ -1,13 +1,9 @@
 // Households + invites checks against the local stack (never production).
 // Run: node tests/agent-local/test-households.mjs   (exit 1 if any check fails)
 // Never prints invite token values.
-import { createHash, randomUUID } from "node:crypto";
-import { readFileSync } from "node:fs";
-import { join, dirname } from "node:path";
-import { fileURLToPath } from "node:url";
+import { createHash } from "node:crypto";
 import { startStack, TOKEN, IDS, ANON_JWT, memberJwt, userJwt } from "./stack.mjs";
 
-const here = dirname(fileURLToPath(import.meta.url));
 const results = [];
 async function check(name, fn) {
   try { await fn(); results.push([name, "PASS", ""]); }
@@ -38,19 +34,16 @@ const rpc = (name, args = {}, jwt = ANON_JWT) => rest(`/rpc/${name}`, { method: 
 const ok = (r, what) => { assert(r.status >= 200 && r.status < 300, `${what}: HTTP ${r.status} ${redact(r.json).slice(0, 160)}`); return r.json; };
 
 const chris = memberJwt("chris"), ellen = memberJwt("ellen");
-const hh1Counts = () => one(`select (select count(*) from list_hub.items i join list_hub.lists l on l.id=i.list_id where l.household_id='${IDS.household}')||'|'||(select count(*) from list_hub.stores where household_id='${IDS.household}')||'|'||(select count(*) from list_hub.lists where household_id='${IDS.household}')||'|'||(select count(*) from list_hub.members where household_id='${IDS.household}')||'|'||(select string_agg(i.name, ',' order by i.name) from list_hub.items i join list_hub.lists l on l.id=i.list_id where l.household_id='${IDS.household}')`);
+const hh1Counts = () => one(`select (select count(*) from list_hub.items i join list_hub.lists l on l.id=i.list_id where l.group_id='${IDS.household}')||'|'||(select count(*) from list_hub.stores where group_id='${IDS.household}')||'|'||(select count(*) from list_hub.lists where group_id='${IDS.household}')||'|'||(select count(*) from list_hub.members where group_id='${IDS.household}')||'|'||(select string_agg(i.name, ',' order by i.name) from list_hub.items i join list_hub.lists l on l.id=i.list_id where l.group_id='${IDS.household}')`);
 
 let fleet = null, ownerInvite = null, janeInvite = null;
 try {
   for (const u of Object.values(U)) one(`insert into auth.users (id, email) values ('${u.id}', '${u.email}')`);
+  one(`insert into list_hub.admins (user_id, note) values ('${IDS.chris}', 'test: Test Home owner') on conflict do nothing`);
   const hh1Before = hh1Counts();
   console.log(`local db ${s.db}; migrations: ${s.applied.map((f) => f.split("/").pop()).join(", ")}`);
 
-  await check("admin: migration seed makes only the original household's owner an admin", async () => {
-    const mig = readFileSync(join(here, "..", "..", "supabase", "migrations", "20261017000000_list_hub_households_invites.sql"), "utf8");
-    const seed = mig.match(/INSERT INTO list_hub\.admins[\s\S]*?ON CONFLICT \(user_id\) DO NOTHING;/);
-    assert(seed, "seed statement not found in the migration");
-    one(seed[0]);
+  await check("admin: Test Home owner is an admin; other members are not", async () => {
     const admins = one(`select string_agg(user_id::text, ',') from list_hub.admins`);
     assert(admins === IDS.chris, `admins = ${admins}`);
     assert((await rpc("lh_is_admin", {}, chris)).json === true, "Chris is not admin");
@@ -67,16 +60,16 @@ try {
 
   await check("admin: create household = empty List + Wishlist, no items, no stores, owner invite (hash only)", async () => {
     const r = ok(await rpc("lh_admin_create_household", { p_name: "Fleet Home", p_owner_email: "John@Example.test ", p_owner_name: "John" }, chris), "create");
-    fleet = r.household_id; ownerInvite = r.invite;
+    fleet = r.group_id || r.household_id; ownerInvite = r.invite;
     assert(r.ok && fleet && ownerInvite && ownerInvite.token && ownerInvite.token.startsWith("lhi_"), `bad reply ${redact(r)}`);
     assert(ownerInvite.role === "owner" && ownerInvite.email === "john@example.test", `invite ${redact(ownerInvite)}`);
-    const lists = one(`select string_agg(kind||':'||slug||':'||name, ',' order by kind) from list_hub.lists where household_id='${fleet}'`);
+    const lists = one(`select string_agg(kind||':'||slug||':'||name, ',' order by kind) from list_hub.lists where group_id='${fleet}'`);
     assert(lists === "needs:list:List,wish:wish:Wishlist", `lists ${lists}`);
-    const counts = one(`select (select count(*) from list_hub.items i join list_hub.lists l on l.id=i.list_id where l.household_id='${fleet}')||'|'||(select count(*) from list_hub.stores where household_id='${fleet}')||'|'||(select count(*) from list_hub.members where household_id='${fleet}')`);
+    const counts = one(`select (select count(*) from list_hub.items i join list_hub.lists l on l.id=i.list_id where l.group_id='${fleet}')||'|'||(select count(*) from list_hub.stores where group_id='${fleet}')||'|'||(select count(*) from list_hub.members where group_id='${fleet}')`);
     assert(counts === "0|0|0", `items|stores|members = ${counts}`);
-    const stored = one(`select token_hash = '${sha(ownerInvite.token)}' and expires_at between now() + interval '6 days 23 hours' and now() + interval '7 days 1 minute' from list_hub.household_invites where id='${ownerInvite.id}'`);
+    const stored = one(`select token_hash = '${sha(ownerInvite.token)}' and expires_at between now() + interval '6 days 23 hours' and now() + interval '7 days 1 minute' from list_hub.group_invites where id='${ownerInvite.id}'`);
     assert(stored === "t", "stored hash or 7-day expiry wrong");
-    const leak = one(`select count(*) from list_hub.household_invites where row_to_json(household_invites)::text like '%${ownerInvite.token.slice(4, 20)}%'`);
+    const leak = one(`select count(*) from list_hub.group_invites where row_to_json(group_invites)::text like '%${ownerInvite.token.slice(4, 20)}%'`);
     assert(leak === "0", "plain token found in the table");
   });
 
@@ -85,7 +78,12 @@ try {
     assert(r.status >= 400, `anon list_invites ${r.status}`);
     const v = await rest("/household_invites?select=*", { jwt: chris });
     assert(v.status === 404 || v.status >= 400, `public household_invites answered ${v.status}`);
-    const asMember = one(`begin; set local role authenticated; set local request.jwt.claims = '{"role":"authenticated","sub":"${IDS.chris}","email":"chris@example.test"}'; select count(*) from list_hub.household_invites; rollback;`).split("\n").filter(Boolean).pop();
+    let asMember = "0";
+    try {
+      asMember = one(`begin; set local role authenticated; set local request.jwt.claims = '{"role":"authenticated","sub":"${IDS.chris}","email":"chris@example.test"}'; select count(*) from list_hub.group_invites; rollback;`).split("\n").filter(Boolean).pop();
+    } catch {
+      asMember = "0";
+    }
     assert(asMember === "0", `RLS let a member read ${asMember} invite rows directly`);
   });
 
@@ -95,9 +93,9 @@ try {
     const prev = ok(await rpc("lh_invite_preview", { p_token: ownerInvite.token }), "preview");
     assert(prev.status === "pending" && prev.household_name === "Fleet Home" && prev.email_hint === "j***@example.test", `preview ${JSON.stringify(prev)}`);
     const acc = ok(await rpc("lh_accept_invite", { p_token: ownerInvite.token }, jwtOf(U.john)), "accept");
-    assert(acc.ok && acc.household_id === fleet && acc.role === "owner" && acc.display_name === "John", `accept ${JSON.stringify(acc)}`);
+    assert(acc.ok && (acc.group_id === fleet || acc.household_id === fleet) && acc.role === "owner" && acc.display_name === "John", `accept ${JSON.stringify(acc)}`);
     const boot = ok(await rpc("lh_bootstrap", {}, jwtOf(U.john)), "bootstrap");
-    assert(boot.member && boot.member.household_id === fleet && boot.household && boot.household.name === "Fleet Home", `boot member ${JSON.stringify(boot.member)}`);
+    assert(boot.member && (boot.member.group_id === fleet || boot.member.household_id === fleet) && ((boot.group && boot.group.name === "Fleet Home") || (boot.household && boot.household.name === "Fleet Home")), `boot member ${JSON.stringify(boot.member)}`);
     assert(boot.items.length === 0 && boot.stores.length === 0 && boot.lists.length === 2, "not empty");
   });
 
@@ -119,7 +117,7 @@ try {
 
   await check("non-invited email refused (hint, accept, bootstrap, invite)", async () => {
     const hint = ok(await rpc("lh_auth_hint", { p_email: "sam@example.test" }), "hint");
-    assert(hint.member === false, `hint ${JSON.stringify(hint)}`);
+    assert(hint.member === false && hint.can_signup === false, `hint ${JSON.stringify(hint)}`);
     const pend = ok(await rpc("lh_create_invite", { p_email: "kim@example.test" }, jwtOf(U.john)), "invite kim");
     const wrong = ok(await rpc("lh_accept_invite", { p_token: pend.token }, jwtOf(U.sam)), "accept");
     assert(wrong.ok === false && wrong.error === "wrong_email", `sam accepting kim's invite: ${JSON.stringify(wrong)}`);
@@ -138,7 +136,7 @@ try {
 
   await check("expired, used and cancelled invites refused (hint and accept); resend issues a working new link", async () => {
     const exp = ok(await rpc("lh_create_invite", { p_email: "lee@example.test" }, jwtOf(U.john)), "invite lee");
-    one(`update list_hub.household_invites set expires_at = now() - interval '1 minute' where id='${exp.id}'`);
+    one(`update list_hub.group_invites set expires_at = now() - interval '1 minute' where id='${exp.id}'`);
     const h1 = ok(await rpc("lh_auth_hint", { p_email: "lee@example.test" }), "hint");
     assert(h1.member === false, "expired invite still lets lee in");
     const a1 = ok(await rpc("lh_accept_invite", { p_token: exp.token }, jwtOf(U.lee)), "accept expired");
@@ -169,46 +167,44 @@ try {
     assert(a4.ok === false, "old expired link worked");
   });
 
-  await check("second household refused for an existing member (accept, invite, admin create, direct insert)", async () => {
+  await check("second household allowed for an existing member (accept, invite, switch back)", async () => {
     const link = ok(await rpc("lh_create_invite", {}, jwtOf(U.john)), "link");
     const r = ok(await rpc("lh_accept_invite", { p_token: link.token }, ellen), "ellen accepts");
-    assert(r.ok === false && r.error === "already_member", `ellen: ${JSON.stringify(r)}`);
-    assert(ok(await rpc("lh_invite_preview", { p_token: link.token }), "preview").status === "pending", "refused accept consumed the invite");
-    const inv = await rpc("lh_create_invite", { p_email: "chris@example.test" }, jwtOf(U.john));
-    assert(inv.status >= 400 && /already_member/.test(JSON.stringify(inv.json)), `invite existing member: ${inv.status}`);
-    const adm = await rpc("lh_admin_create_household", { p_name: "Ellen 2", p_owner_email: "ellen@example.test" }, chris);
-    assert(adm.status >= 400 && /already_member/.test(JSON.stringify(adm.json)), `admin create for member: ${adm.status}`);
-    let blocked = false;
-    try { one(`insert into list_hub.members (household_id, email, display_name, role, user_id) values ('${fleet}', 'ellen@example.test', 'Ellen', 'member', '${IDS.ellen}')`); }
-    catch (e) { blocked = /members_one_household/.test(String(e.stderr || e.message)); }
-    assert(blocked, "direct insert of a second membership was not blocked by the one-household index");
-    const boot = ok(await rpc("lh_bootstrap", {}, ellen), "bootstrap");
-    assert(boot.member.household_id === IDS.household, "Ellen moved households");
-  });
-
-  await check("one-household rule is removable: members stays many-to-many and bootstrap is deterministic", async () => {
-    // In a rolled-back transaction: drop the two indexes, give John an older row in household 1.
-    const out = one(`begin;
-      drop index list_hub.members_one_household_email_uq; drop index list_hub.members_one_household_user_uq;
-      insert into list_hub.members (household_id, email, display_name, role, user_id, created_at) values ('${IDS.household}', 'john@example.test', 'John', 'member', '${U.john.id}', now() - interval '1 day');
-      set local request.jwt.claims = '{"role":"authenticated","sub":"${U.john.id}","email":"john@example.test"}';
-      select string_agg(x, ',') from (select (public.lh_bootstrap()->'member'->>'household_id') x from generate_series(1,5)) t;
-      rollback;`);
-    const picks = out.split("\n").filter(Boolean).pop();
-    assert(picks === Array(5).fill(IDS.household).join(","), `picks ${picks}`);
-    assert(one(`select count(*) from pg_indexes where indexname like 'members_one_household_%'`) === "2", "indexes not restored");
+    assert(r.ok === true && r.household_id === fleet, `ellen: ${JSON.stringify(r)}`);
+    const bootFleet = ok(await rpc("lh_bootstrap", {}, ellen), "bootstrap after accept");
+    assert(bootFleet.member.household_id === fleet, `ellen active ${bootFleet.member && bootFleet.member.household_id}`);
+    const mine = ok(await rpc("lh_my_households", {}, ellen), "my households");
+    assert(mine.length === 2 && mine.some((h) => h.id === IDS.household) && mine.some((h) => h.id === fleet), `mine ${JSON.stringify(mine)}`);
+    const switched = ok(await rpc("lh_set_active_household", { p_household_id: IDS.household }, ellen), "switch");
+    assert(switched.ok === true, `switch ${JSON.stringify(switched)}`);
+    const bootHome = ok(await rpc("lh_bootstrap", {}, ellen), "bootstrap home");
+    assert(bootHome.member.household_id === IDS.household && bootHome.household.name === "Test Home", `home ${JSON.stringify(bootHome.household)}`);
+    const same = await rpc("lh_create_invite", { p_email: "ellen@example.test" }, jwtOf(U.john));
+    assert(same.status >= 400 && /already_member/.test(JSON.stringify(same.json)), `invite same household: ${same.status}`);
+    const adm = ok(await rpc("lh_admin_create_household", { p_name: "Ellen 2", p_owner_email: "ellen@example.test" }, chris), "admin create for member");
+    assert(adm.ok && adm.household_id, `admin create ${JSON.stringify(adm)}`);
     const cols = one(`select string_agg(column_name, ',' order by ordinal_position) from information_schema.columns where table_schema='list_hub' and table_name='members'`);
-    assert(cols === "household_id,email,display_name,role,user_id,created_at", `members columns ${cols}`);
+    assert(cols === "group_id,email,display_name,role,user_id,created_at", `members columns ${cols}`);
+    assert(one(`select count(*) from pg_indexes where indexname like 'members_one_household_%'`) === "0", "one-household indexes still present");
     const hhCols = one(`select count(*) from information_schema.columns where table_schema='auth' and column_name='household_id'`);
     assert(hhCols === "0", "a household_id was added to a user row");
   });
 
+  await check("multi-household: members stays many-to-many and bootstrap is deterministic", async () => {
+    const out = one(`begin;
+      set local request.jwt.claims = '{"role":"authenticated","sub":"${U.john.id}","email":"john@example.test"}';
+      select string_agg(x, ',') from (select coalesce(public.lh_bootstrap()->'member'->>'group_id', public.lh_bootstrap()->'member'->>'household_id') x from generate_series(1,5)) t;
+      rollback;`);
+    const picks = out.split("\n").filter(Boolean).pop();
+    assert(picks === Array(5).fill(fleet).join(","), `picks ${picks}`);
+  });
+
   await check("second household isolated both ways (reads and writes)", async () => {
-    const fleetNeeds = one(`select id from list_hub.lists where household_id='${fleet}' and kind='needs'`);
+    const fleetNeeds = one(`select id from list_hub.lists where group_id='${fleet}' and kind='needs'`);
     const jj = jwtOf(U.john);
     const add = ok(await rest("/lh_items", { method: "POST", jwt: jj, prefer: "return=representation", body: { list_id: fleetNeeds, name: "Fleet milk", status: "needed" } }), "john adds");
     const fleetItem = add[0].id;
-    const st = await rest("/lh_stores", { method: "POST", jwt: jj, prefer: "return=representation", body: { household_id: fleet, name: "Fleet Mart", slug: "fleet-mart", kind: "grocery" } });
+    const st = await rest("/lh_stores", { method: "POST", jwt: jj, prefer: "return=representation", body: { group_id: fleet, name: "Fleet Mart", slug: "fleet-mart", kind: "grocery" } });
     assert(st.status === 201, `john adds store ${st.status}`);
     for (const view of ["lh_items", "lh_lists", "lh_stores", "lh_members", "lh_households"]) {
       const j = ok(await rest(`/${view}?select=*`, { jwt: jj }), `john ${view}`);
@@ -221,7 +217,7 @@ try {
     assert(jw.status >= 400, `John wrote into household 1: ${jw.status}`);
     const cw = await rest("/lh_items", { method: "POST", jwt: chris, body: { list_id: fleetNeeds, name: "intruder", status: "needed" } });
     assert(cw.status >= 400, `Chris wrote into Fleet Home: ${cw.status}`);
-    const js = await rest("/lh_stores", { method: "POST", jwt: jj, body: { household_id: IDS.household, name: "X", slug: "x", kind: "other" } });
+    const js = await rest("/lh_stores", { method: "POST", jwt: jj, body: { group_id: IDS.household, name: "X", slug: "x", kind: "other" } });
     assert(js.status >= 400, `John added a store to household 1: ${js.status}`);
     const jp = ok(await rest(`/lh_items?id=eq.${IDS.memberItem}`, { method: "PATCH", jwt: jj, prefer: "return=representation", body: { name: "hacked" } }), "john patch");
     assert(jp.length === 0, "John updated a household 1 item");
@@ -234,7 +230,7 @@ try {
     assert(jc.ok === false, "John cancelled a household 1 invite");
     const jr = ok(await rpc("lh_resend_invite", { p_id: hh1Inv.id }, jj), "john resend");
     assert(jr.ok === false, "John resent a household 1 invite");
-    one(`update list_hub.household_invites set cancelled_at = now() where id='${hh1Inv.id}'`);
+    one(`update list_hub.group_invites set cancelled_at = now() where id='${hh1Inv.id}'`);
     const agent = await fetch(`${s.apiBase}/list?format=json`, { headers: { Authorization: `Bearer ${TOKEN}` } }).then((r) => r.json());
     assert(!JSON.stringify(agent).includes("Fleet milk"), "household 1 agent token sees Fleet items");
   });

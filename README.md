@@ -1,100 +1,50 @@
 # List Hub
 
-Phone-friendly household lists for **Chris & Ellen**, with Shopping Buddy as the household shopping assistant.
+Phone-friendly group lists. A group can be a household, roommates, or a shop crew. Shopping Buddy is the shopping assistant. Any AI with an `lh_` access key can read and write lists through the agent API.
 
-Live: **https://hq.cruxibl.com/listhub/** (primary; auto-deploys from `main`)
+This repository is List Hub only.
 
-Legacy: https://list-hub-live.vercel.app and https://pollock-lists.vercel.app (Vercel project `pollock-lists`, not updated from this repo)
+## Setup from zero
 
-This repo is the source for the live two-list app (List + Wishlist, trip planning, magic-link auth, voice add, barcode scan). Schema: Supabase project `dphkvcdohqsvefbdhsfx`, `list_hub` (public `lh_*` views).
+Full steps, env var **names**, data move, and cutover: [docs/HANDOFF.md](docs/HANDOFF.md). Agent API: [docs/AGENT_API.md](docs/AGENT_API.md).
+
+Short version:
+
+1. Create a dedicated empty Supabase project.
+2. `supabase db push` (migrations in `supabase/migrations/`).
+3. Deploy `lh-agent-api` with JWT verification **off**, plus the other `lh-*` functions as in `supabase/config.toml`.
+4. Set Vercel `SUPABASE_URL` and `SUPABASE_ANON_KEY`. Rebuild. Do not put those values in the repo.
+5. Optional: move data with `scripts/move-list-hub.mjs` (dry-run first).
 
 ## Features
 
-- Email magic link + password fallback (household members and invited emails only)
-- **Households and invites**: each household has its own lists, stores and trips. Any member can invite from the section titled with the household's name in Menu (7-day, one-use links); an admin creates new households
+- Email magic link + password (group members and invited emails)
+- **Invite-only** by default. Self-serve "Start a group" is a flag (`lh_set_self_serve_signup`). People who already belong can start another group from Menu with no cap.
+- Several groups per person, switch in Menu. Lists grouped by area of life (Home, Work, and so on).
 - **List** (everyday / groceries) and **Wishlist**
-- Auto-categories in two levels (section → aisle), local rules + `lh-categorize`, store prefs
-- List grouped by section with subsection headers (Produce first, Frozen near the end)
-- Voice add and barcode scan (iPhone Safari / Chrome)
-- Store trip planning
-- Who added each item: Chris, Ellen, the label of the AI agent token that added it (editable in Menu > AI agents), or Shopping Buddy for the Shopping Buddy bot. Older rows omit this
-- Wishlist detail sheet: notes, target price, store/source, links, **Finds** log
-- **Find options** on Wishlist items (once / daily / weekly research jobs for Shopping Buddy)
-- Shopping Buddy can poll due jobs and log Finds. See [docs/finds.md](docs/finds.md)
-- **AI agents**: Menu > AI agents (named `lh_` tokens with editable labels) plus **Export for AI** on the List tab. Any assistant can read the list, add items (with quantity, store, note), remove items (logged in `list_hub.item_removals`), and mark cart progress. See [docs/AGENT_API.md](docs/AGENT_API.md)
+- Auto-categories (section then aisle), barcode scan, store trip planning
+- Voice input uses the phone keyboard's dictation on the Add item box. There is no transcription backend.
+- Wishlist Finds and Find options for Shopping Buddy. See [docs/finds.md](docs/finds.md)
+- **AI agents:** Menu > AI agents (`lh_` tokens). Optional Kroger aisle lookup. See [docs/AGENT_API.md](docs/AGENT_API.md)
+- **TV embed:** [docs/EMBED.md](docs/EMBED.md)
 
-## Households and invites
+## Config
 
-- **Create a household (admin only).** Menu > *Create a household (admin)* (shown only to admins), or in the Supabase SQL editor:
-  `select public.lh_admin_create_household('Household name', 'owner@example.com', 'Owner name');`
-  The new household gets an empty List and Wishlist (no items, no stores) and a one-use owner invite link. Send that link to the owner.
-- **Invite someone.** Any member: open Menu and find the section titled with your household's name (for example "Pollock Home"), enter their email (or leave it blank for a one-use link), tap **Invite**, then Copy, Share or Email the link. Links expire after 7 days or one use.
-- **Cancel / resend.** Pending invites are listed under the form. Resend makes a new link and cancels the old one.
-- **Accept.** The invitee opens the link, signs in with the invited email (magic link or password), and lands in that household.
-- One household per user for now (two removable unique indexes on `list_hub.members`). Members stay many-to-many so multi-household membership can come later.
+One source: `window.LH_CONFIG` from `config.js`.
 
-## TV and embed widget
+- Production: Vercel env `SUPABASE_URL` and `SUPABASE_ANON_KEY`. `scripts/build.mjs` writes the hashed config.
+- Local: copy `config.example.js` to `config.js` (gitignored).
 
-A read-only, login-free view of the household's main List for wall TVs and dashboards:
+The anon key is the public publishable key, not the service role.
 
-`https://<host>/listhub/embed#token=<embed token>&refresh=60`
+## Schema
 
-Optional: `theme=dark|light`, `columns=auto|1-4`, `store=<store name>`, `scroll=0`. Create or revoke embed links in Menu > TV and embed (any member), or with `lh_create_embed_token` / `lh_list_embed_tokens` / `lh_revoke_embed_token` in the SQL editor. Embed tokens (`lhe_...`) are read-only and separate from agent tokens. Details: [docs/EMBED.md](docs/EMBED.md).
-
-## Sign in
-
-1. Open the live URL
-2. Enter `christian@cruxibl.com` or `emfischer412@gmail.com`
-3. Use **Email link** (open it on the same phone) or the **Password** tab
-
-## Schema / migration
-
-New wishlist columns, `list_hub.finds`, RLS, and `list_hub.log_find` are in:
-
-`supabase/migrations/20260925183000_list_hub_wishlist_finds.sql`
-
-Find requests (once / daily / weekly), RLS, `list_hub.due_find_requests()`, and `list_hub.complete_find_run()` are in:
-
-`supabase/migrations/20260925190000_list_hub_find_requests.sql`
-
-Apply those files on project `dphkvcdohqsvefbdhsfx` **before** expecting Finds / Find options to persist. They only change `list_hub` plus the existing public `lh_*` wrappers (`lh_items`, `lh_finds`, `lh_find_requests`, `lh_due_find_requests`, `lh_complete_find_run`). They do **not** change Auth or the Site URL.
-
-Two-level categories (section + aisle) are in:
-
-`supabase/migrations/20260926030000_list_hub_two_level_categories.sql`
-
-Apply that file on the same project when you want aisles persisted (and so `lh_bootstrap` returns `subsection` / `subcats`). Until it is applied, the new app still works: it keeps writing the old `category` values the live client understands, and infers aisles locally. The migration is additive: `cats` stays `{ name_key: category_string }`, so the currently deployed app keeps loading after the SQL is applied.
-
-Also deploy `supabase/functions/lh-categorize/index.ts` after (or with) the migration so xAI returns section + subsection. The app keeps a local keyword fallback either way.
-
-AI agent tokens (`list_hub.agent_tokens`) and `lh-agent-api` are in:
-
-`supabase/migrations/20260928120000_list_hub_agent_tokens.sql`
-
-Apply that file, then deploy `supabase/functions/lh-agent-api` with **verify_jwt OFF** (auth is `Authorization: Bearer lh_…`). See [docs/AGENT_API.md](docs/AGENT_API.md). No extra secrets. The live app keeps working if the SQL is applied first.
-
-Embed tokens (`list_hub.embed_tokens`) and the `lh_embed_list` RPC are in:
-
-`supabase/migrations/20261025120000_list_hub_embed_tokens.sql`
-
-Apply that file before using the embed. No edge function to deploy. Until it is applied, the embed page shows "This list link isn't working" and Menu > TV and embed says to apply the migration first.
+Apply `supabase/migrations/` on an empty project. That set is complete (groups, invites, lists, items, RLS, `lh_*` wrappers, invite-only, Kroger location setting). Older incremental files are in `supabase/migrations-archive/` and are not for new installs.
 
 ## Deploy
 
-**Merge to `main` = deploy.** Vercel project `list-hub-home-beta` (team ashandgrind1) is git-linked to this repo and builds every push to `main` to production (`https://list-hub-home-beta.vercel.app`).
+Front end: Vercel (`node scripts/build.mjs`, output `dist/`). Merging to `main` deploys the app only if the Vercel project is git-linked.
 
-`https://hq.cruxibl.com/listhub/` is served by the HQ Cloudflare tunnel (`hq`, config on the HQ desktop at `C:\Users\chris\.cloudflared\config.yml`): requests whose path starts with `/listhub` go straight to `list-hub-home-beta.vercel.app`; everything else on hq.cruxibl.com stays on Mission Control.
+Backend: `supabase db push` and `supabase functions deploy ...` on the dedicated project. Set Auth Site URL to the app origin.
 
-Cache safety: `scripts/build.mjs` (no dependencies) copies `categories.js` / `app.js` / `styles.css` into `dist/assets/` with content-hashed names and rewrites `index.html` to point at them. `vercel.json` serves HTML with `Cache-Control: no-cache` and hashed assets as immutable, so a new release reaches phones on the next load. Keep asset references in `index.html` relative (no leading `/`) so the app works both at `/` and under `/listhub/`. Auth redirects use `lhAuthRedirect()` (current origin + directory).
-
-`index.html` is the source of truth for DOM ids the app binds on init (`barcode-btn`, `scan-modal`, `scan-close`, `scan-file-btn`, `scan-video`, `scan-hint`, `toast`, `voice-confirm`, plus auth/list nodes). If a stale cached shell has Magic/Password auth but is missing one of those ids, `app.js` fetches this release's `index.html` and replaces the document instead of crashing on `null.onclick`.
-
-`<meta name="list-hub-commit">` in the served HTML shows which commit is live.
-
-GitHub Pages workflow still deploys `main` as a static site (secondary).
-
-## Do not
-
-- Email Ellen from agents
-- Touch tattoo-shop tables or Auth / Site URL
-- Spend money
+`scripts/build.mjs` content-hashes JS/CSS. HTML is `no-cache`. Keep asset paths in HTML relative so the app works at `/` and under `/listhub/`. Auth redirects use `lhAuthRedirect()` (current origin + directory).

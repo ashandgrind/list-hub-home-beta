@@ -49,7 +49,7 @@ function serve(port, mutate) {
   });
   return new Promise((ok) => srv.listen(port, "127.0.0.1", () => ok(srv)));
 }
-// SITE: this repo on Vercel. PROXY: like cruxibl.com today (Next adds X-Frame-Options: SAMEORIGIN to
+// SITE: this repo on Vercel. PROXY: a reverse-proxy host (Next adds X-Frame-Options: SAMEORIGIN to
 // everything but passes upstream headers through). BLOCKED: a negative control with XFO and no CSP.
 const servers = [
   await serve(PORT),
@@ -97,17 +97,17 @@ async function newPage(browser, s, viewport, touch, session) {
     const now = Math.floor(Date.now() / 1000);
     const value = JSON.stringify({ access_token: memberJwt("chris"), token_type: "bearer", expires_in: 86400, expires_at: now + 86400, refresh_token: "local-refresh",
       user: { id: IDS.chris, email: "chris@example.test", aud: "authenticated", role: "authenticated", user_metadata: { has_password: true }, app_metadata: {} } });
-    await context.addInitScript((v) => { try { localStorage.setItem("sb-dphkvcdohqsvefbdhsfx-auth-token", v); } catch (e) {} }, value);
+    await context.addInitScript((v) => { try { localStorage.setItem("sb-127-auth-token", v); localStorage.setItem("sb-example-auth-token", v); } catch (e) {} }, value);
   }
   const seen = { urls: [], referers: [] };
-  await context.route("https://dphkvcdohqsvefbdhsfx.supabase.co/**", async (route) => {
+  await context.route("https://example.supabase.co/**", async (route) => {
     const req = route.request();
     const u = new URL(req.url());
     seen.urls.push(req.url());
     if (req.headers().referer) seen.referers.push(req.headers().referer);
     try {
       const headers = { ...req.headers() }; delete headers.host;
-      const isProdAnon = (v) => { try { const c = JSON.parse(Buffer.from(String(v).replace(/^Bearer /i, "").split(".")[1], "base64url").toString()); return c.role === "anon" && c.ref === "dphkvcdohqsvefbdhsfx"; } catch { return false; } };
+      const isProdAnon = (v) => { try { const c = JSON.parse(Buffer.from(String(v).replace(/^Bearer /i, "").split(".")[1], "base64url").toString()); return c.role === "anon"; } catch { return false; } };
       if (isProdAnon(headers.apikey)) headers.apikey = ANON_JWT;
       if (isProdAnon(headers.authorization)) headers.authorization = `Bearer ${ANON_JWT}`;
       const r = await fetch(`${s.base}${u.pathname}${u.search}`, { method: req.method(), headers, body: req.postDataBuffer() || undefined });

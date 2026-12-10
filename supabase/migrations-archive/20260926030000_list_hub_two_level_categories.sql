@@ -9,8 +9,8 @@
 --   * The new client works BEFORE this file is applied (it infers aisles
 --     locally) and AFTER (it persists them).
 --
--- Apply on project dphkvcdohqsvefbdhsfx (SQL editor or `supabase db push`).
--- Does not touch Auth, Site URL, or tattoo-shop tables.
+-- Historical. Do not apply to a new project.
+-- List Hub schema only.
 --
 -- After applying, deploy the updated `lh-categorize` function from
 -- `supabase/functions/lh-categorize/index.ts` so AI returns section+subsection.

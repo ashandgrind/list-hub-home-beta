@@ -37,7 +37,12 @@ button,
 input,
 select {
     font: inherit;
-    color: inherit
+    color: inherit;
+    background: var(--bg2)
+}
+select {
+    border: 1px solid var(--line);
+    border-radius: 12px
 }
 
 .hidden {
@@ -250,12 +255,6 @@ select {
     display: grid;
     place-items: center;
     font-size: 1.15rem
-}
-
-.btn.icon.listening {
-    border-color: var(--danger);
-    background: #c0392b;
-    color: #fff
 }
 
 .splash {
@@ -1164,23 +1163,34 @@ body:has(#sheet:not(.hidden)) .toast {
 }
 .agent-create {
     display: flex;
+    flex-wrap: wrap;
     gap: 8px;
     align-items: stretch
 }
-.agent-create input {
-    flex: 1 1 0;
+.agent-create input,
+.agent-create select {
+    flex: 1 1 140px;
     min-width: 0;
     background: var(--bg2);
     border: 1px solid var(--line);
     border-radius: 12px;
     padding: 11px 12px;
     outline: none;
-    font-size: 16px
+    font-size: 16px;
+    color: inherit;
+    -webkit-appearance: none;
+    appearance: none
 }
 .agent-create .btn {
     flex: 0 0 auto;
     white-space: nowrap;
     width: auto
+}
+.agent-create.list-create #new-list-name {
+    flex: 1 1 100%
+}
+.agent-create.list-create select {
+    flex: 1 1 110px
 }
 .agent-once {
     background: rgba(245, 165, 36, .12);
@@ -1305,6 +1315,48 @@ body:has(#sheet:not(.hidden)) .toast {
 .invite-create,
 .admin-create {
     flex-wrap: wrap
+}
+#area-bar {
+    padding: 0 16px 8px
+}
+#area-bar .chip-btn {
+    font-size: .85rem
+}
+.hh-switch {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+    margin: 8px 0 12px
+}
+.hh-switch .chip-btn.on {
+    background: rgba(61, 214, 140, .2)
+}
+.aisle-editor textarea {
+    width: 100%;
+    min-height: 140px;
+    background: var(--bg2);
+    border: 1px solid var(--line);
+    border-radius: 12px;
+    padding: 10px 12px;
+    color: inherit;
+    font: inherit;
+    font-size: 15px;
+    line-height: 1.4
+}
+.scope-row {
+    display: flex;
+    gap: 8px;
+    flex-wrap: wrap;
+    margin: 8px 0
+}
+.scope-row select {
+    flex: 1;
+    min-width: 120px;
+    background: var(--bg2);
+    border: 1px solid var(--line);
+    border-radius: 12px;
+    padding: 10px 12px;
+    color: inherit
 }
 .invite-create input,
 .admin-create input {

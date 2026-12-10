@@ -1,20 +1,16 @@
 # List Hub Finds (Shopping Buddy)
 
-A **Find** is a deal or listing someone logged against a list item (usually a Wishlist item). The household shopping AI assistant — **Shopping Buddy** — can insert these with the Supabase **service role**. Household members (Chris / Ellen) can also add and remove Finds from the app.
+A **Find** is a deal or listing someone logged against a list item (usually a Wishlist item). Shopping Buddy can insert these with the Supabase **service role**. Group members can also add and remove Finds from the app.
 
-Do not change Auth settings or the Site URL. All tables live in schema `list_hub`.
+All tables live in schema `list_hub`. Schema for a new project: `supabase/migrations/` (see [HANDOFF.md](HANDOFF.md)).
 
-## Apply the migration first
+## Apply the schema first
 
-File: [`supabase/migrations/20260925183000_list_hub_wishlist_finds.sql`](../supabase/migrations/20260925183000_list_hub_wishlist_finds.sql)
-
-Until that SQL has been applied to project `dphkvcdohqsvefbdhsfx`, `list_hub.finds` / `list_hub.log_find` will not exist.
-
-Find-options / research jobs: [`supabase/migrations/20260925190000_list_hub_find_requests.sql`](../supabase/migrations/20260925190000_list_hub_find_requests.sql) — `list_hub.find_requests`, `list_hub.due_find_requests()`, `list_hub.complete_find_run()`.
+Finds, `list_hub.log_find`, find-options (`list_hub.find_requests`, `list_hub.due_find_requests()`, `list_hub.complete_find_run()`) are part of the complete List Hub schema.
 
 ## Table insert shape (`list_hub.finds`)
 
-`household_id` and attribution columns are filled by a trigger. Send:
+`group_id` (and deprecated `household_id`) and attribution columns are filled by a trigger. Send:
 
 | Column | Type | Required | Notes |
 | --- | --- | --- | --- |
@@ -35,7 +31,7 @@ Example (service role, SQL):
 insert into list_hub.finds (item_id, title, price, source, url, condition, notes, found_by_kind)
 values (
   '6f3b413e-9f37-420f-a682-7ae142ca2317',  -- NVIDIA DGX Spark
-  'DGX Spark 128GB — Amazon reseller',
+  'DGX Spark 128GB - Amazon reseller',
   3999.00,
   'Amazon',
   'https://www.amazon.com/...',
@@ -52,7 +48,7 @@ const { data, error } = await supabase
   .from('lh_finds')
   .insert({
     item_id: '6f3b413e-9f37-420f-a682-7ae142ca2317',
-    title: 'DGX Spark 128GB — Amazon reseller',
+    title: 'DGX Spark 128GB - Amazon reseller',
     price: 3999,
     source: 'Amazon',
     url: 'https://www.amazon.com/...',
@@ -78,7 +74,7 @@ Look up others with:
 select i.id, i.name, l.kind
 from list_hub.items i
 join list_hub.lists l on l.id = i.list_id
-where l.household_id = 'a0000000-0000-4000-8000-000000000001'
+where l.group_id = '<group-id>'
   and i.status = 'needed';
 ```
 
@@ -87,7 +83,7 @@ where l.household_id = 'a0000000-0000-4000-8000-000000000001'
 ```sql
 select list_hub.log_find(
   p_item_id    := '6f3b413e-9f37-420f-a682-7ae142ca2317',
-  p_title      := 'DGX Spark 128GB — Amazon reseller',
+  p_title      := 'DGX Spark 128GB - Amazon reseller',
   p_price      := 3999.00,
   p_source     := 'Amazon',
   p_url        := 'https://www.amazon.com/...',
@@ -240,4 +236,4 @@ const { data, error } = await supabase.rpc('lh_complete_find_run', {
 });
 ```
 
-`list_hub` is not the default PostgREST schema — prefer the `lh_*` wrappers or SQL with the service role. Do not change Auth or the Site URL.
+`list_hub` is not the default PostgREST schema. Prefer the `lh_*` wrappers or SQL with the service role.

@@ -1,10 +1,10 @@
-// lh-agent-api: household list/wishlist for AI agents (Grok, ChatGPT, Claude, …).
+// lh-agent-api: group list/wishlist for AI agents (Grok, ChatGPT, Claude, ...).
 // Auth: Authorization: Bearer lh_...  (verify_jwt MUST be OFF)
-// Deploy: supabase functions deploy lh-agent-api --project-ref dphkvcdohqsvefbdhsfx --no-verify-jwt
-// Secrets: none extra. Uses auto-injected SUPABASE_URL + SUPABASE_SERVICE_ROLE_KEY.
+// Deploy: supabase functions deploy lh-agent-api --no-verify-jwt
+// Secrets: auto-injected SUPABASE_URL + SUPABASE_SERVICE_ROLE_KEY.
+// Optional: LISTHUB_API_BASE, KROGER_CLIENT_ID, KROGER_CLIENT_SECRET (KROGER_API_BASE for tests).
 import { createClient } from "npm:@supabase/supabase-js@2.49.1";
 
-const PROJECT_REF = "dphkvcdohqsvefbdhsfx";
 const RATE_LIMIT = 60;
 const RATE_WINDOW_MS = 60_000;
 const hits = new Map<string, number[]>();
@@ -21,7 +21,7 @@ function corsHeaders(req: Request) {
   return {
     "Access-Control-Allow-Origin": origin === "null" ? "*" : origin,
     "Access-Control-Allow-Headers": "authorization, x-client-info, apikey, content-type",
-    "Access-Control-Allow-Methods": "GET, POST, OPTIONS",
+    "Access-Control-Allow-Methods": "GET, POST, PUT, OPTIONS",
     "Access-Control-Max-Age": "86400",
     Vary: "Origin",
   };
@@ -63,6 +63,145 @@ async function sha256Hex(value: string) {
   return [...new Uint8Array(buf)].map((b) => b.toString(16).padStart(2, "0")).join("");
 }
 
+function groupIdOf(row: { group_id?: string | null; household_id?: string | null } | null | undefined) {
+  return String((row && (row.group_id || row.household_id)) || "");
+}
+
+const KROGER_API_BASE = (Deno.env.get("KROGER_API_BASE") || "https://api.kroger.com").replace(/\/+$/, "");
+const KROGER_CLIENT_ID = Deno.env.get("KROGER_CLIENT_ID") || "";
+const KROGER_CLIENT_SECRET = Deno.env.get("KROGER_CLIENT_SECRET") || "";
+
+function krogerCredsConfigured() {
+  return Boolean(KROGER_CLIENT_ID && KROGER_CLIENT_SECRET);
+}
+
+type KrogerAisle = {
+  description: string | null;
+  number: string | null;
+  sequenceNumber: number | null;
+  locationId: string;
+  source: "kroger";
+  fetched_at: string;
+};
+
+type KrogerSetup = {
+  enabled: boolean;
+  location_id: string | null;
+  credentials_configured: boolean;
+};
+
+let krogerAccess: { token: string; expiresAt: number } | null = null;
+const krogerProductCache = new Map<string, { body: unknown; expiresAt: number }>();
+
+function cacheTtlMs(res: Response, fallbackMs = 60_000) {
+  const cc = res.headers.get("cache-control") || "";
+  const m = /max-age=(\d+)/i.exec(cc);
+  if (m) return Math.min(Number(m[1]) * 1000, 15 * 60_000);
+  return fallbackMs;
+}
+
+async function krogerAccessToken(): Promise<string | null> {
+  if (!krogerCredsConfigured()) return null;
+  if (krogerAccess && krogerAccess.expiresAt > Date.now() + 5000) return krogerAccess.token;
+  const basic = btoa(`${KROGER_CLIENT_ID}:${KROGER_CLIENT_SECRET}`);
+  const res = await fetch(`${KROGER_API_BASE}/v1/connect/oauth2/token`, {
+    method: "POST",
+    headers: {
+      Authorization: `Basic ${basic}`,
+      "Content-Type": "application/x-www-form-urlencoded",
+      Accept: "application/json",
+    },
+    body: "grant_type=client_credentials&scope=product.compact",
+  });
+  if (!res.ok) {
+    console.error("lh-agent-api kroger token", res.status);
+    return null;
+  }
+  const data = await res.json().catch(() => ({})) as { access_token?: string; expires_in?: number };
+  if (!data.access_token) return null;
+  krogerAccess = {
+    token: data.access_token,
+    expiresAt: Date.now() + (Number(data.expires_in) || 1800) * 1000,
+  };
+  return krogerAccess.token;
+}
+
+async function krogerSearchProduct(term: string, locationId: string): Promise<unknown> {
+  const key = `${locationId}|${term.trim().toLowerCase()}`;
+  const hit = krogerProductCache.get(key);
+  if (hit && hit.expiresAt > Date.now()) return hit.body;
+  const token = await krogerAccessToken();
+  if (!token) return null;
+  const url = `${KROGER_API_BASE}/v1/products?filter.term=${encodeURIComponent(term)}&filter.locationId=${encodeURIComponent(locationId)}&filter.limit=1`;
+  const res = await fetch(url, { headers: { Authorization: `Bearer ${token}`, Accept: "application/json" } });
+  const ttl = cacheTtlMs(res);
+  if (!res.ok) {
+    krogerProductCache.set(key, { body: null, expiresAt: Date.now() + Math.min(ttl, 30_000) });
+    return null;
+  }
+  const body = await res.json().catch(() => null);
+  krogerProductCache.set(key, { body, expiresAt: Date.now() + ttl });
+  return body;
+}
+
+function aisleFromKrogerProduct(body: unknown, locationId: string): KrogerAisle | null {
+  const data = body && typeof body === "object" ? (body as { data?: unknown[] }).data : null;
+  const item = Array.isArray(data) ? data[0] as Record<string, unknown> | undefined : undefined;
+  const locs = item && Array.isArray(item.aisleLocations) ? item.aisleLocations as Record<string, unknown>[] : [];
+  const loc = locs[0];
+  if (!loc) return null;
+  const seq = loc.sequenceNumber;
+  return {
+    description: loc.description != null ? String(loc.description) : null,
+    number: loc.number != null ? String(loc.number) : null,
+    sequenceNumber: seq == null || seq === "" ? null : Number(seq),
+    locationId,
+    source: "kroger",
+    fetched_at: new Date().toISOString(),
+  };
+}
+
+async function loadKrogerSetup(groupId: string): Promise<KrogerSetup> {
+  const creds = krogerCredsConfigured();
+  let loc: string | null = null;
+  let { data, error } = await hub.from("groups").select("id, kroger_location_id").eq("id", groupId).maybeSingle();
+  if (error && /kroger_location_id|schema cache|does not exist/i.test(error.message || "")) {
+    ({ data, error } = await hub.from("households").select("id").eq("id", groupId).maybeSingle());
+  } else if (error) {
+    ({ data, error } = await hub.from("households").select("id, kroger_location_id").eq("id", groupId).maybeSingle());
+  }
+  if (!error && data) loc = data.kroger_location_id ? String(data.kroger_location_id).trim() || null : null;
+  return { enabled: Boolean(loc), location_id: loc, credentials_configured: creds };
+}
+
+async function attachKrogerAisles<T extends { name: string; aisle?: KrogerAisle | null }>(
+  groupId: string,
+  items: T[],
+): Promise<{ items: T[]; kroger_aisles: KrogerSetup }> {
+  const setup = await loadKrogerSetup(groupId);
+  if (!setup.enabled || !setup.location_id || !setup.credentials_configured) {
+    return {
+      items: items.map((row) => ({ ...row, aisle: row.aisle === undefined ? null : row.aisle })),
+      kroger_aisles: setup,
+    };
+  }
+  const unique = [...new Set(items.map((row) => row.name.trim()).filter(Boolean))];
+  const found = new Map<string, KrogerAisle | null>();
+  const concurrency = 4;
+  for (let i = 0; i < unique.length; i += concurrency) {
+    const batch = unique.slice(i, i + concurrency);
+    const got = await Promise.all(batch.map(async (name) => {
+      const body = await krogerSearchProduct(name, setup.location_id as string);
+      return [name, aisleFromKrogerProduct(body, setup.location_id as string)] as const;
+    }));
+    for (const [name, aisle] of got) found.set(name, aisle);
+  }
+  return {
+    items: items.map((row) => ({ ...row, aisle: found.get(row.name.trim()) || null })),
+    kroger_aisles: setup,
+  };
+}
+
 function bearerToken(req: Request) {
   const raw = req.headers.get("authorization") || req.headers.get("Authorization") || "";
   return raw.replace(/^Bearer\s+/i, "").trim();
@@ -79,12 +218,26 @@ function routePath(req: Request) {
 }
 
 function apiBase(_req: Request) {
-  // Inside the edge runtime req.url is http://<ref>.supabase.co/lh-agent-api/… (no /functions/v1),
-  // so publish the public URL agents must call.
-  return `https://${PROJECT_REF}.supabase.co/functions/v1/lh-agent-api`;
+  const explicit = (Deno.env.get("LISTHUB_API_BASE") || "").replace(/\/$/, "");
+  if (explicit) return explicit;
+  const origin = (Deno.env.get("SUPABASE_URL") || "").replace(/\/$/, "");
+  if (origin) return `${origin}/functions/v1/lh-agent-api`;
+  return "/functions/v1/lh-agent-api";
 }
 
-type AgentToken = { id: string; household_id: string; name: string; label: string };
+type AgentToken = {
+  id: string;
+  group_id: string;
+  household_id: string;
+  name: string;
+  label: string;
+  capability: "read" | "write";
+  list_id: string | null;
+};
+
+function tokenCanWrite(token: AgentToken) {
+  return token.capability === "write";
+}
 
 const MAX_NAME = 200;
 const MAX_QTY = 60;
@@ -103,14 +256,29 @@ async function authAgent(req: Request): Promise<{ token: AgentToken } | { error:
   const hash = await sha256Hex(raw);
   let { data, error } = await hub
     .from("agent_tokens")
-    .select("id, household_id, name, label, revoked_at")
+    .select("id, group_id, household_id, name, label, revoked_at, capability, list_id")
     .eq("token_hash", hash)
     .maybeSingle();
+  if (error && /group_id/i.test(error.message || "")) {
+    ({ data, error } = await hub
+      .from("agent_tokens")
+      .select("id, household_id, name, label, revoked_at, capability, list_id")
+      .eq("token_hash", hash)
+      .maybeSingle());
+  }
+  if (error && /capability|list_id/i.test(error.message || "")) {
+    // Scope migration not applied yet: group-wide write, like existing tokens.
+    ({ data, error } = await hub
+      .from("agent_tokens")
+      .select("id, group_id, household_id, name, label, revoked_at")
+      .eq("token_hash", hash)
+      .maybeSingle());
+  }
   if (error && /label/i.test(error.message || "")) {
     // Token-label migration not applied yet: fall back to the token name.
     ({ data, error } = await hub
       .from("agent_tokens")
-      .select("id, household_id, name, revoked_at")
+      .select("id, group_id, household_id, name, revoked_at")
       .eq("token_hash", hash)
       .maybeSingle());
   }
@@ -122,7 +290,19 @@ async function authAgent(req: Request): Promise<{ token: AgentToken } | { error:
     return { error: json(req, 401, { error: "unauthorized", message: "Unknown or revoked agent token." }) };
   }
   hub.from("agent_tokens").update({ last_used_at: new Date().toISOString() }).eq("id", data.id).then(() => {}, () => {});
-  return { token: { id: data.id, household_id: data.household_id, name: data.name, label: tokenLabel(data) } };
+  const cap = data.capability === "read" ? "read" : "write";
+  const gid = groupIdOf(data);
+  return {
+    token: {
+      id: data.id,
+      group_id: gid,
+      household_id: gid,
+      name: data.name,
+      label: tokenLabel(data),
+      capability: cap,
+      list_id: data.list_id || null,
+    },
+  };
 }
 
 type ItemRow = {
@@ -204,7 +384,7 @@ function sortExportItems(rows: ReturnType<typeof exportItem>[]) {
 
 function toMarkdown(kindLabel: string, rows: ReturnType<typeof exportItem>[]) {
   const items = sortExportItems(rows);
-  const lines = [`# List Hub — ${kindLabel}`, ""];
+  const lines = [`# List Hub - ${kindLabel}`, ""];
   if (!items.length) {
     lines.push("_Nothing open._", "");
     return lines.join("\n");
@@ -233,7 +413,7 @@ function toMarkdown(kindLabel: string, rows: ReturnType<typeof exportItem>[]) {
     }
     const qtyNote = [item.quantity, item.note].filter(Boolean).join(" · ");
     const state = item.agent_state ? ` (${item.agent_state.replace("_", " ")})` : "";
-    lines.push(`- [ ] ${item.name}${qtyNote ? ` — ${qtyNote}` : ""}${state}  \`${item.id}\``);
+    lines.push(`- [ ] ${item.name}${qtyNote ? ` - ${qtyNote}` : ""}${state}  \`${item.id}\``);
   }
   lines.push("");
   return lines.join("\n");
@@ -267,20 +447,141 @@ function toCsv(rows: ReturnType<typeof exportItem>[]) {
   return lines.join("\n") + "\n";
 }
 
-async function loadOpenItems(householdId: string, wish: boolean) {
-  const { data: lists, error: le } = await hub
+const DEFAULT_AISLES = [
+  "Produce",
+  "Meat & Seafood",
+  "Deli",
+  "Dairy & Eggs",
+  "Bakery & Bread",
+  "Breakfast & Cereal",
+  "Pantry",
+  "Snacks",
+  "Beverages",
+  "Frozen",
+  "Cleaning",
+  "Paper & Plastic",
+  "Laundry",
+  "Kitchen",
+  "Home & Garden",
+  "Tools & Hardware",
+  "Health & Medicine",
+  "Hygiene",
+  "Beauty",
+  "Baby",
+  "Pets",
+  "Electronics",
+  "Computers",
+  "Accessories & Cables",
+  "Audio & Video",
+  "Smart Home",
+  "Outdoor & Sports",
+  "Clothing",
+  "Auto",
+  "Other",
+];
+
+function aisleIndex(order: string[], item: ReturnType<typeof exportItem>) {
+  const sub = (item.subsection || "").trim().toLowerCase();
+  const sec = (item.section || "").trim().toLowerCase();
+  const combo = sec && sub ? `${sec} / ${sub}` : "";
+  const lower = order.map((a) => a.trim().toLowerCase());
+  if (sub) {
+    const i = lower.indexOf(sub);
+    if (i >= 0) return i;
+  }
+  if (combo) {
+    const i = lower.indexOf(combo);
+    if (i >= 0) return i;
+  }
+  if (sec) {
+    const i = lower.indexOf(sec);
+    if (i >= 0) return i;
+  }
+  return 1000 + DEFAULT_AISLES.findIndex((a) => a.toLowerCase() === (sub || sec));
+}
+
+function orderForStore(rows: ReturnType<typeof exportItem>[], custom: string[] | null) {
+  const order = custom && custom.length ? custom : DEFAULT_AISLES;
+  return rows.slice().sort((a, b) => {
+    const ai = aisleIndex(order, a);
+    const bi = aisleIndex(order, b);
+    if (ai !== bi) return ai - bi;
+    const sec = (a.section || "").localeCompare(b.section || "");
+    if (sec) return sec;
+    const sub = (a.subsection || "").localeCompare(b.subsection || "");
+    if (sub) return sub;
+    return a.name.localeCompare(b.name);
+  });
+}
+
+function aisleLabel(item: ReturnType<typeof exportItem>, custom: string[] | null) {
+  const order = custom && custom.length ? custom : DEFAULT_AISLES;
+  const idx = aisleIndex(order, item);
+  if (idx < order.length) return order[idx];
+  return item.subsection || item.section || "Other";
+}
+
+function toStoreMarkdown(storeName: string, rows: ReturnType<typeof exportItem>[], custom: string[] | null) {
+  const items = orderForStore(rows, custom);
+  const lines = [`# ${storeName} list`, ""];
+  if (!items.length) {
+    lines.push("_Nothing to pick up at this store._", "");
+    return lines.join("\n");
+  }
+  let aisle = "";
+  for (const item of items) {
+    const next = aisleLabel(item, custom);
+    if (next !== aisle) {
+      aisle = next;
+      lines.push(`## ${aisle}`, "");
+    }
+    const qtyNote = [item.quantity, item.note].filter(Boolean).join(" · ");
+    const state = item.agent_state ? ` (${item.agent_state.replace("_", " ")})` : "";
+    lines.push(`- [ ] ${item.name}${qtyNote ? ` - ${qtyNote}` : ""}${state}  \`${item.id}\``);
+  }
+  lines.push("");
+  return lines.join("\n");
+}
+
+async function loadGroupLists(token: AgentToken) {
+  let query = hub
     .from("lists")
-    .select("id, kind, status")
-    .eq("household_id", householdId)
+    .select("id, group_id, household_id, slug, name, kind, status, area_id, created_at")
+    .eq("group_id", token.group_id)
     .neq("status", "archived");
-  if (le) throw le;
-  const listIds = (lists || [])
-    .filter((row: { kind: string }) => (wish ? row.kind === "wish" : row.kind !== "wish"))
-    .map((row: { id: string }) => row.id);
+  let { data: lists, error } = await query;
+  if (error && /group_id/i.test(error.message || "")) {
+    ({ data: lists, error } = await hub
+      .from("lists")
+      .select("id, household_id, slug, name, kind, status, area_id, created_at")
+      .eq("household_id", token.household_id)
+      .neq("status", "archived"));
+  }
+  if (error) throw error;
+  let rows = lists || [];
+  if (token.list_id) rows = rows.filter((row: { id: string }) => row.id === token.list_id);
+  return rows as {
+    id: string;
+    group_id?: string;
+    household_id?: string;
+    slug: string;
+    name: string;
+    kind: string;
+    status: string;
+    area_id: string | null;
+    created_at?: string;
+  }[];
+}
+
+async function loadOpenItems(token: AgentToken, wish: boolean) {
+  const lists = await loadGroupLists(token);
+  const listIds = lists
+    .filter((row) => (wish ? row.kind === "wish" : row.kind !== "wish"))
+    .map((row) => row.id);
   if (!listIds.length) return [];
   const { data: items, error: ie } = await hub
     .from("items")
-    .select("id, name, qty, notes, category, subsection, preferred_store_id, status, agent_state, agent_note")
+    .select("id, name, qty, notes, category, subsection, preferred_store_id, status, agent_state, agent_note, list_id")
     .in("list_id", listIds)
     .eq("status", "needed")
     .order("created_at", { ascending: true });
@@ -291,12 +592,15 @@ async function loadOpenItems(householdId: string, wish: boolean) {
     const { data: stores } = await hub.from("stores").select("id, name").in("id", storeIds);
     storeNames = Object.fromEntries((stores || []).map((s: { id: string; name: string }) => [s.id, s.name]));
   }
-  return (items || []).map((row: ItemRow) =>
-    exportItem({
+  const listNames = Object.fromEntries(lists.map((l) => [l.id, l.name]));
+  return (items || []).map((row: ItemRow & { list_id?: string }) => ({
+    ...exportItem({
       ...row,
       store_name: row.preferred_store_id ? storeNames[row.preferred_store_id] || null : null,
     }),
-  );
+    list_id: row.list_id || null,
+    list_name: row.list_id ? listNames[row.list_id] || null : null,
+  }));
 }
 
 function formatPayload(kind: "list" | "wishlist", format: string, rows: ReturnType<typeof exportItem>[]) {
@@ -315,10 +619,13 @@ function formatPayload(kind: "list" | "wishlist", format: string, rows: ReturnTy
   };
 }
 
-async function resolveStore(householdId: string, store: string | null) {
+async function resolveStore(groupId: string, store: string | null) {
   const q = String(store || "").trim();
   if (!q) return null;
-  const { data: stores } = await hub.from("stores").select("id, name, slug").eq("household_id", householdId);
+  let { data: stores, error } = await hub.from("stores").select("id, name, slug").eq("group_id", groupId);
+  if (error && /group_id/i.test(error.message || "")) {
+    ({ data: stores } = await hub.from("stores").select("id, name, slug").eq("household_id", groupId));
+  }
   const lower = q.toLowerCase();
   const hit = (stores || []).find(
     (s: { id: string; name: string; slug: string }) => s.id === q || s.name.toLowerCase() === lower || s.slug === lower,
@@ -327,7 +634,8 @@ async function resolveStore(householdId: string, store: string | null) {
 }
 
 async function updateItemStatus(token: AgentToken, itemId: string, body: { status?: string; store?: string; note?: string }) {
-  const householdId = token.household_id;
+  if (!tokenCanWrite(token)) return { code: 403, body: { error: "forbidden", message: "This token is read-only." } };
+  const groupId = token.group_id;
   const status = String(body.status || "").trim().toLowerCase();
   if (!["in_cart", "bought", "unavailable"].includes(status)) {
     return { code: 400, body: { error: "bad_status", message: "status must be in_cart, bought, or unavailable." } };
@@ -339,11 +647,17 @@ async function updateItemStatus(token: AgentToken, itemId: string, body: { statu
     .maybeSingle();
   if (error) throw error;
   if (!item) return { code: 404, body: { error: "not_found", message: "No item with that id." } };
-  const { data: list } = await hub.from("lists").select("id, household_id").eq("id", item.list_id).maybeSingle();
-  if (!list || list.household_id !== householdId) {
-    return { code: 404, body: { error: "not_found", message: "No item with that id on this household." } };
+  let { data: list } = await hub.from("lists").select("id, group_id, household_id").eq("id", item.list_id).maybeSingle();
+  if (!list) {
+    ({ data: list } = await hub.from("lists").select("id, household_id").eq("id", item.list_id).maybeSingle());
   }
-  const store = await resolveStore(householdId, body.store || null);
+  if (!list || groupIdOf(list) !== groupId) {
+    return { code: 404, body: { error: "not_found", message: "No item with that id on this group." } };
+  }
+  if (token.list_id && item.list_id !== token.list_id) {
+    return { code: 404, body: { error: "not_found", message: "No item with that id on this list." } };
+  }
+  const store = await resolveStore(groupId, body.store || null);
   const note = typeof body.note === "string" ? body.note.trim().slice(0, 240) : "";
   const now = new Date().toISOString();
   const patch: Record<string, unknown> = {
@@ -395,13 +709,13 @@ function openApiSpec(req: Request) {
     openapi: "3.1.0",
     info: {
       title: "List Hub Agent API",
-      version: "1.1.0",
+      version: "1.3.0",
       description:
-        "Read a household's grocery List and Wishlist, add grocery items (name, quantity, store, note), remove items (logged), and mark items in_cart, bought, or unavailable. Authenticate with a household agent token (prefix lh_). Items an agent adds show the token's label in the app.",
+        "Read a group's grocery List and Wishlist, build a store walk list, add grocery items (name, quantity, store, note, optional list_id), remove items (logged), and mark items in_cart, bought, or unavailable. Optional Kroger aisle info on JSON list items when the group has opted in. Authenticate with an lh_ agent token. Tokens may be read or write, and may cover a whole group or one list. Existing group write tokens (including the house portal token) keep working. Deprecated household_id / household keys are aliases of group_id / group. Items an agent adds show the token's label in the app. Later MCP/OAuth can mint the same token shape.",
     },
     servers: [{ url: base, description: "List Hub agent API" }],
     security: [{ AgentToken: [] }],
-    tags: [{ name: "list" }, { name: "wishlist" }, { name: "items" }],
+    tags: [{ name: "list" }, { name: "wishlist" }, { name: "items" }, { name: "stores" }, { name: "meta" }],
     paths: {
       "/list": {
         get: {
@@ -431,6 +745,34 @@ function openApiSpec(req: Request) {
             },
             "401": { $ref: "#/components/responses/Error" },
             "429": { $ref: "#/components/responses/Error" },
+          },
+        },
+      },
+      "/kroger-aisles": {
+        get: {
+          tags: ["stores"],
+          summary: "Whether Kroger aisle info is set up for this group",
+          description:
+            "Returns enabled, location_id, and credentials_configured. Read-only tokens can call this. When enabled is false, offer: Want me to set up Kroger aisle info so I can tell you what aisle things are on?",
+          responses: {
+            "200": { description: "Kroger aisle setup", content: { "application/json": { schema: { $ref: "#/components/schemas/KrogerAisles" } } } },
+            "401": { $ref: "#/components/responses/Error" },
+          },
+        },
+        put: {
+          tags: ["stores"],
+          summary: "Set or clear this group's Kroger locationId",
+          description:
+            "Write tokens only. Stores the Kroger Products API locationId for the group. Does not store aisle data. Send { \"location_id\": \"01400376\" } to opt in, or { \"location_id\": null } to clear.",
+          requestBody: {
+            required: true,
+            content: { "application/json": { schema: { type: "object", properties: { location_id: { type: ["string", "null"] } } } } },
+          },
+          responses: {
+            "200": { description: "Saved", content: { "application/json": { schema: { $ref: "#/components/schemas/KrogerAisles" } } } },
+            "400": { $ref: "#/components/responses/Error" },
+            "401": { $ref: "#/components/responses/Error" },
+            "403": { $ref: "#/components/responses/Error" },
           },
         },
       },
@@ -468,7 +810,7 @@ function openApiSpec(req: Request) {
           tags: ["items"],
           summary: "Add one grocery item",
           description:
-            "Inserts one needed row on the household grocery list (not the wishlist). quantity, store (name, slug, or id of a household store), and note are optional. The item shows the token's label as who added it.",
+            "Inserts one needed row on the group grocery list (not the wishlist). quantity, store (name, slug, or id of a group store), and note are optional. The item shows the token's label as who added it. Without list_id, uses the oldest needs list in the group (by created_at).",
           requestBody: {
             required: true,
             content: { "application/json": { schema: { $ref: "#/components/schemas/AddBody" } } },
@@ -477,6 +819,7 @@ function openApiSpec(req: Request) {
             "200": { description: "Inserted", content: { "application/json": { schema: { $ref: "#/components/schemas/AddResult" } } } },
             "400": { $ref: "#/components/responses/Error" },
             "401": { $ref: "#/components/responses/Error" },
+            "403": { $ref: "#/components/responses/Error" },
             "404": { $ref: "#/components/responses/Error" },
           },
         },
@@ -490,6 +833,8 @@ function openApiSpec(req: Request) {
           parameters: [{ name: "id", in: "path", required: true, schema: { type: "string", format: "uuid" } }],
           responses: {
             "200": { description: "Deleted", content: { "application/json": { schema: { $ref: "#/components/schemas/RemoveResult" } } } },
+            "401": { $ref: "#/components/responses/Error" },
+            "403": { $ref: "#/components/responses/Error" },
             "404": { $ref: "#/components/responses/Error" },
           },
         },
@@ -510,13 +855,69 @@ function openApiSpec(req: Request) {
           responses: {
             "200": { description: "Updated", content: { "application/json": { schema: { $ref: "#/components/schemas/StatusResult" } } } },
             "400": { $ref: "#/components/responses/Error" },
+            "401": { $ref: "#/components/responses/Error" },
+            "403": { $ref: "#/components/responses/Error" },
             "404": { $ref: "#/components/responses/Error" },
+          },
+        },
+      },
+      "/me": {
+        get: {
+          tags: ["meta"],
+          summary: "What this token can do",
+          description: "Group, lists, stores, Kroger aisle setup, capability (read or write), and scope (group or one list). household keys are deprecated aliases.",
+          responses: {
+            "200": { description: "Token metadata", content: { "application/json": { schema: { $ref: "#/components/schemas/Me" } } } },
+            "401": { $ref: "#/components/responses/Error" },
+          },
+        },
+      },
+      "/lists": {
+        get: {
+          tags: ["list"],
+          summary: "Lists this token can see",
+          responses: {
+            "200": { description: "Lists", content: { "application/json": { schema: { $ref: "#/components/schemas/ListsResult" } } } },
+            "401": { $ref: "#/components/responses/Error" },
+          },
+        },
+      },
+      "/stores": {
+        get: {
+          tags: ["stores"],
+          summary: "Household stores",
+          responses: {
+            "200": { description: "Stores", content: { "application/json": { schema: { $ref: "#/components/schemas/StoresResult" } } } },
+            "401": { $ref: "#/components/responses/Error" },
+          },
+        },
+      },
+      "/store-list": {
+        get: {
+          tags: ["stores"],
+          summary: "Open List items grouped for a store",
+          description:
+            "Returns open grocery items whose preferred store is this store, plus items with no preferred store. Grouped and ordered by the group's aisle order for that store when one is saved; otherwise the default section/subsection walk order already used in the app. Does not scrape or log into any store site. store may be a name, slug, or id (Walmart, Publix, Kroger, ...). JSON items may include a Kroger aisle object when the group has opted in.",
+          parameters: [
+            { name: "store", in: "query", required: true, schema: { type: "string" }, description: "Store name, slug, or id" },
+            { name: "format", in: "query", schema: { type: "string", enum: ["json", "markdown"], default: "json" } },
+          ],
+          responses: {
+            "200": {
+              description: "Store walk list",
+              content: {
+                "application/json": { schema: { $ref: "#/components/schemas/StoreList" } },
+                "text/markdown": { schema: { type: "string" } },
+              },
+            },
+            "400": { $ref: "#/components/responses/Error" },
+            "401": { $ref: "#/components/responses/Error" },
           },
         },
       },
       "/openapi.json": {
         get: {
-          tags: ["list"],
+          tags: ["meta"],
           summary: "This OpenAPI document",
           security: [],
           responses: { "200": { description: "OpenAPI 3.1" } },
@@ -529,7 +930,8 @@ function openApiSpec(req: Request) {
           type: "http",
           scheme: "bearer",
           bearerFormat: "lh_",
-          description: "Household agent token from List Hub → Menu → AI agents. Prefix lh_.",
+          description:
+            "Agent token from List Hub, Menu, AI agents. Prefix lh_. May be read or write, and may cover the whole group or one list. Existing group write tokens keep working.",
         },
       },
       schemas: {
@@ -544,6 +946,28 @@ function openApiSpec(req: Request) {
             subsection: { type: ["string", "null"] },
             preferred_store: { type: ["string", "null"] },
             agent_state: { type: ["string", "null"], enum: ["in_cart", "unavailable", null] },
+            list_id: { type: ["string", "null"], format: "uuid" },
+            list_name: { type: ["string", "null"] },
+            aisle: {
+              type: ["object", "null"],
+              description: "Kroger aisle when the group has a locationId and a product match exists. Omitted or null otherwise. Not a price.",
+              properties: {
+                description: { type: ["string", "null"] },
+                number: { type: ["string", "null"] },
+                sequenceNumber: { type: ["number", "null"] },
+                locationId: { type: "string" },
+                source: { type: "string", enum: ["kroger"] },
+                fetched_at: { type: "string", format: "date-time" },
+              },
+            },
+          },
+        },
+        KrogerAisles: {
+          type: "object",
+          properties: {
+            enabled: { type: "boolean" },
+            location_id: { type: ["string", "null"] },
+            credentials_configured: { type: "boolean", description: "False when KROGER_CLIENT_ID / KROGER_CLIENT_SECRET are not set. Aisle fields then come back null." },
           },
         },
         ItemList: {
@@ -553,6 +977,7 @@ function openApiSpec(req: Request) {
             status: { type: "string", enum: ["open"] },
             generated_at: { type: "string", format: "date-time" },
             count: { type: "integer" },
+            kroger_aisles: { $ref: "#/components/schemas/KrogerAisles" },
             items: { type: "array", items: { $ref: "#/components/schemas/Item" } },
           },
         },
@@ -564,6 +989,7 @@ function openApiSpec(req: Request) {
             quantity: { type: "string", maxLength: MAX_QTY, description: "Free text, e.g. 2 or 2 dozen" },
             store: { type: "string", maxLength: 80, description: "Preferred store: name, slug, or id of a household store" },
             note: { type: "string", maxLength: MAX_NOTE },
+            list_id: { type: "string", format: "uuid", description: "List to add to. Defaults to the oldest needs list in the group (by created_at), or this token's list when the token is list-scoped." },
           },
         },
         AddResult: {
@@ -609,6 +1035,49 @@ function openApiSpec(req: Request) {
           type: "object",
           properties: { error: { type: "string" }, message: { type: "string" } },
         },
+        Me: {
+          type: "object",
+          properties: {
+            token: {
+              type: "object",
+              properties: {
+                id: { type: "string", format: "uuid" },
+                label: { type: "string" },
+                capability: { type: "string", enum: ["read", "write"] },
+                scope: { type: "string", enum: ["group", "list", "household"] },
+                list_id: { type: ["string", "null"], format: "uuid" },
+                group_id: { type: "string", format: "uuid" },
+                household_id: { type: "string", format: "uuid", description: "Deprecated alias of group_id" },
+              },
+            },
+            group: { type: "object", properties: { id: { type: "string" }, name: { type: ["string", "null"] } } },
+            household: { type: "object", properties: { id: { type: "string" }, name: { type: ["string", "null"] } }, description: "Deprecated alias of group" },
+            kroger_aisles: { $ref: "#/components/schemas/KrogerAisles" },
+            lists: { type: "array", items: { type: "object" } },
+            stores: { type: "array", items: { type: "object" } },
+          },
+        },
+        ListsResult: {
+          type: "object",
+          properties: { lists: { type: "array", items: { type: "object" } } },
+        },
+        StoresResult: {
+          type: "object",
+          properties: { stores: { type: "array", items: { type: "object" } } },
+        },
+        StoreList: {
+          type: "object",
+          properties: {
+            store: { type: "string" },
+            store_id: { type: "string", format: "uuid" },
+            generated_at: { type: "string", format: "date-time" },
+            order: { type: "string", enum: ["group", "default", "household"], description: "group = saved aisle order for this store; default = app section/subsection order. household is a deprecated alias of group." },
+            kroger_aisles: { $ref: "#/components/schemas/KrogerAisles" },
+            count: { type: "integer" },
+            groups: { type: "array", items: { type: "object" } },
+            items: { type: "array", items: { $ref: "#/components/schemas/Item" } },
+          },
+        },
       },
       responses: {
         Error: {
@@ -620,16 +1089,23 @@ function openApiSpec(req: Request) {
   };
 }
 
-async function groceryListId(householdId: string) {
-  const { data: lists, error } = await hub
-    .from("lists")
-    .select("id, kind, status")
-    .eq("household_id", householdId)
-    .neq("status", "archived");
-  if (error) throw error;
-  const rows = (lists || []).filter((row: { kind: string }) => row.kind !== "wish");
-  const needs = rows.find((row: { kind: string }) => row.kind === "needs") || rows[0];
-  return needs ? (needs.id as string) : null;
+async function groceryListId(token: AgentToken, requestedListId: string | null) {
+  const lists = await loadGroupLists(token);
+  if (requestedListId) {
+    const hit = lists.find((row) => row.id === requestedListId);
+    return hit ? hit.id : "missing";
+  }
+  if (token.list_id) {
+    const scoped = lists.find((row) => row.id === token.list_id);
+    return scoped ? scoped.id : null;
+  }
+  const needs = lists
+    .filter((row) => row.kind === "needs")
+    .slice()
+    .sort((a, b) => String(a.created_at || "").localeCompare(String(b.created_at || "")));
+  if (needs[0]) return needs[0].id;
+  const other = lists.filter((row) => row.kind !== "wish");
+  return other[0] ? other[0].id : null;
 }
 
 function optionalText(value: unknown, field: string, max: number): { value: string | null } | { error: string } {
@@ -641,8 +1117,9 @@ function optionalText(value: unknown, field: string, max: number): { value: stri
   return { value: v };
 }
 
-async function addItem(token: AgentToken, body: { name?: unknown; quantity?: unknown; store?: unknown; note?: unknown }) {
-  const householdId = token.household_id;
+async function addItem(token: AgentToken, body: { name?: unknown; quantity?: unknown; store?: unknown; note?: unknown; list_id?: unknown }) {
+  if (!tokenCanWrite(token)) return { code: 403, body: { error: "forbidden", message: "This token is read-only." } };
+  const groupId = token.group_id;
   const name = typeof body?.name === "string" ? body.name.replace(/\s+/g, " ").trim() : "";
   if (!name) return { code: 400, body: { error: "bad_name", message: "name is required." } };
   if (name.length > MAX_NAME) return { code: 400, body: { error: "bad_name", message: `name must be ${MAX_NAME} characters or fewer.` } };
@@ -652,16 +1129,21 @@ async function addItem(token: AgentToken, body: { name?: unknown; quantity?: unk
   if ("error" in note) return { code: 400, body: { error: "bad_note", message: note.error } };
   const storeIn = optionalText(body?.store, "store", 80);
   if ("error" in storeIn) return { code: 400, body: { error: "bad_store", message: storeIn.error } };
+  const listIn = typeof body?.list_id === "string" ? body.list_id.trim() : "";
+  if (token.list_id && listIn && listIn !== token.list_id) {
+    return { code: 403, body: { error: "forbidden", message: "This token can only add items to its own list." } };
+  }
   let store: { id: string; name: string } | null = null;
   if (storeIn.value) {
-    store = await resolveStore(householdId, storeIn.value);
+    store = await resolveStore(groupId, storeIn.value);
     if (!store) {
-      const { data: stores } = await hub.from("stores").select("name").eq("household_id", householdId);
+      const { data: stores } = await hub.from("stores").select("name").eq("group_id", groupId);
       const names = (stores || []).map((s: { name: string }) => s.name);
       return { code: 400, body: { error: "unknown_store", message: `No store named "${storeIn.value}". Known stores: ${names.join(", ") || "none"}.`, stores: names } };
     }
   }
-  const listId = await groceryListId(householdId);
+  const listId = await groceryListId(token, listIn || null);
+  if (listId === "missing") return { code: 404, body: { error: "not_found", message: "No list with that id for this token." } };
   if (!listId) return { code: 404, body: { error: "not_found", message: "No grocery list." } };
   const { data, error } = await hub
     .from("items")
@@ -689,15 +1171,161 @@ async function addItem(token: AgentToken, body: { name?: unknown; quantity?: unk
 }
 
 async function removeItem(token: AgentToken, itemId: string) {
+  if (!tokenCanWrite(token)) return { code: 403, body: { error: "forbidden", message: "This token is read-only." } };
   // Same hard delete as the app remove button, done in lh_agent_remove_item so the
   // items_log_removal trigger records this token in list_hub.item_removals.
   // Wishlist items can be removed too. No purchase is recorded.
   const { data, error } = await admin.rpc("lh_agent_remove_item", { p_item_id: itemId, p_token_id: token.id });
   if (error) throw error;
   if (!data || !data.ok) {
-    return { code: 404, body: { error: "not_found", message: "No item with that id on this household." } };
+    if (data && data.error === "forbidden") {
+      return { code: 403, body: { error: "forbidden", message: "This token is read-only." } };
+    }
+    return { code: 404, body: { error: "not_found", message: "No item with that id on this group." } };
   }
   return { code: 200, body: { ok: true, id: data.id, name: data.name, removed: "deleted", removed_by: data.removed_by } };
+}
+
+async function loadGroupStores(groupId: string) {
+  let { data, error } = await hub
+    .from("stores")
+    .select("id, slug, name, kind, sort_order")
+    .eq("group_id", groupId)
+    .eq("active", true)
+    .order("sort_order", { ascending: true });
+  if (error && /group_id/i.test(error.message || "")) {
+    ({ data, error } = await hub
+      .from("stores")
+      .select("id, slug, name, kind, sort_order")
+      .eq("household_id", groupId)
+      .eq("active", true)
+      .order("sort_order", { ascending: true }));
+  }
+  if (error) throw error;
+  return data || [];
+}
+
+async function loadAisleOrder(groupId: string, storeId: string): Promise<string[] | null> {
+  let { data, error } = await hub
+    .from("store_aisle_orders")
+    .select("aisles")
+    .eq("group_id", groupId)
+    .eq("store_id", storeId)
+    .maybeSingle();
+  if (error && /group_id/i.test(error.message || "")) {
+    ({ data, error } = await hub
+      .from("store_aisle_orders")
+      .select("aisles")
+      .eq("household_id", groupId)
+      .eq("store_id", storeId)
+      .maybeSingle());
+  }
+  if (error && /store_aisle_orders/i.test(error.message || "")) return null;
+  if (error) throw error;
+  const aisles = data && Array.isArray(data.aisles) ? data.aisles.map((a: unknown) => String(a).trim()).filter(Boolean) : [];
+  return aisles.length ? aisles : null;
+}
+
+async function buildStoreList(token: AgentToken, storeQ: string) {
+  const store = await resolveStore(token.group_id, storeQ);
+  if (!store) {
+    const stores = await loadGroupStores(token.group_id);
+    const names = stores.map((s: { name: string }) => s.name);
+    return {
+      code: 400,
+      body: {
+        error: "unknown_store",
+        message: `No store named "${storeQ}". Known stores: ${names.join(", ") || "none"}.`,
+        stores: names,
+      },
+    };
+  }
+  const rows = await loadOpenItems(token, false);
+  const forStore = rows.filter((row) => {
+    const pref = (row.preferred_store || "").trim().toLowerCase();
+    return !pref || pref === store.name.toLowerCase();
+  });
+  const custom = await loadAisleOrder(token.group_id, store.id);
+  const withAisle = await attachKrogerAisles(token.group_id, forStore);
+  const ordered = orderForStore(withAisle.items, custom);
+  const groups: { aisle: string; items: typeof ordered }[] = [];
+  for (const item of ordered) {
+    const aisle = aisleLabel(item, custom);
+    const last = groups[groups.length - 1];
+    if (!last || last.aisle !== aisle) groups.push({ aisle, items: [item] });
+    else last.items.push(item);
+  }
+  return {
+    code: 200,
+    body: {
+      store: store.name,
+      store_id: store.id,
+      generated_at: new Date().toISOString(),
+      order: custom && custom.length ? "group" : "default",
+      kroger_aisles: withAisle.kroger_aisles,
+      count: ordered.length,
+      groups,
+      items: ordered,
+    },
+    storeName: store.name,
+    custom,
+    items: ordered,
+  };
+}
+
+async function tokenMe(token: AgentToken) {
+  let { data: grp } = await hub.from("groups").select("id, name, kroger_location_id").eq("id", token.group_id).maybeSingle();
+  if (!grp) {
+    ({ data: grp } = await hub.from("households").select("id, name, kroger_location_id").eq("id", token.group_id).maybeSingle());
+  }
+  const lists = await loadGroupLists(token);
+  const stores = await loadGroupStores(token.group_id);
+  const kroger = await loadKrogerSetup(token.group_id);
+  const groupObj = grp ? { id: grp.id, name: grp.name } : { id: token.group_id, name: null };
+  return {
+    token: {
+      id: token.id,
+      label: token.label,
+      capability: token.capability,
+      scope: token.list_id ? "list" : "group",
+      list_id: token.list_id,
+      group_id: token.group_id,
+      household_id: token.household_id,
+    },
+    group: groupObj,
+    household: groupObj,
+    kroger_aisles: kroger,
+    lists: lists.map((l) => ({ id: l.id, name: l.name, slug: l.slug, kind: l.kind, area_id: l.area_id })),
+    stores: stores.map((s: { id: string; name: string; slug: string; kind: string }) => ({
+      id: s.id,
+      name: s.name,
+      slug: s.slug,
+      kind: s.kind,
+    })),
+  };
+}
+
+async function setKrogerLocation(token: AgentToken, locationId: unknown) {
+  if (!tokenCanWrite(token)) return { code: 403, body: { error: "forbidden", message: "This token is read-only." } };
+  const loc = locationId == null || locationId === "" ? null : String(locationId).trim();
+  if (loc && !/^[A-Za-z0-9_-]{4,32}$/.test(loc)) {
+    return { code: 400, body: { error: "bad_location", message: "location_id must be 4 to 32 letters, numbers, underscores, or hyphens." } };
+  }
+  let { error } = await hub.from("groups").update({ kroger_location_id: loc }).eq("id", token.group_id);
+  if (error && /kroger_location_id|schema cache|does not exist/i.test(error.message || "")) {
+    return { code: 400, body: { error: "not_available", message: "Kroger aisle setup is not on the server yet. Apply the phase-one migration first." } };
+  }
+  if (error) throw error;
+  const setup = await loadKrogerSetup(token.group_id);
+  return {
+    code: 200,
+    body: {
+      ok: true,
+      kroger_aisles: setup,
+      group_id: token.group_id,
+      household_id: token.household_id,
+    },
+  };
 }
 
 Deno.serve(async (req) => {
@@ -717,6 +1345,46 @@ Deno.serve(async (req) => {
       return json(req, 429, { error: "rate_limited", message: "Too many requests for this token. Try again in a minute." }, { "Retry-After": "60" });
     }
 
+    if (req.method === "GET" && path === "/me") {
+      return json(req, 200, await tokenMe(authed.token));
+    }
+
+    if (req.method === "GET" && path === "/lists") {
+      const lists = await loadGroupLists(authed.token);
+      return json(req, 200, { lists });
+    }
+
+    if (req.method === "GET" && path === "/stores") {
+      const stores = await loadGroupStores(authed.token.group_id);
+      return json(req, 200, { stores });
+    }
+
+    if (req.method === "GET" && (path === "/kroger-aisles" || path === "/kroger_aisles")) {
+      const setup = await loadKrogerSetup(authed.token.group_id);
+      return json(req, 200, { kroger_aisles: setup, group_id: authed.token.group_id, household_id: authed.token.household_id });
+    }
+
+    if (req.method === "PUT" && (path === "/kroger-aisles" || path === "/kroger_aisles")) {
+      const body = await req.json().catch(() => ({}));
+      const result = await setKrogerLocation(authed.token, body && (body.location_id ?? body.locationId));
+      return json(req, result.code, result.body);
+    }
+
+    if (req.method === "GET" && (path === "/store-list" || path === "/store_list")) {
+      const storeQ = (url.searchParams.get("store") || "").trim();
+      if (!storeQ) return json(req, 400, { error: "bad_store", message: "store is required (name, slug, or id)." });
+      const format = (url.searchParams.get("format") || "json").toLowerCase();
+      if (!["json", "markdown", "md"].includes(format)) {
+        return json(req, 400, { error: "bad_format", message: "format must be json or markdown." });
+      }
+      const result = await buildStoreList(authed.token, storeQ);
+      if (result.code !== 200) return json(req, result.code, result.body);
+      if (format === "markdown" || format === "md") {
+        return text(req, 200, toStoreMarkdown(result.storeName as string, result.items as ReturnType<typeof exportItem>[], result.custom as string[] | null), "text/markdown; charset=utf-8");
+      }
+      return json(req, 200, result.body);
+    }
+
     if (req.method === "GET" && (path === "/list" || path === "/wishlist")) {
       const format = (url.searchParams.get("format") || "json").toLowerCase();
       const status = (url.searchParams.get("status") || "open").toLowerCase();
@@ -727,8 +1395,12 @@ Deno.serve(async (req) => {
         return json(req, 400, { error: "bad_format", message: "format must be json, markdown, or csv." });
       }
       const kind = path === "/wishlist" ? "wishlist" : "list";
-      const rows = await loadOpenItems(authed.token.household_id, kind === "wishlist");
-      const payload = formatPayload(kind, format, rows);
+      const rows = await loadOpenItems(authed.token, kind === "wishlist");
+      const withAisle = format === "json" || !format ? await attachKrogerAisles(authed.token.group_id, rows) : { items: rows, kroger_aisles: await loadKrogerSetup(authed.token.group_id) };
+      const payload = formatPayload(kind, format, withAisle.items);
+      if (payload.kind === "json" && payload.body && typeof payload.body === "object") {
+        (payload.body as { kroger_aisles?: unknown }).kroger_aisles = withAisle.kroger_aisles;
+      }
       if (payload.kind === "text") return text(req, 200, payload.body as string, payload.type as string);
       return json(req, 200, payload.body);
     }
@@ -756,7 +1428,20 @@ Deno.serve(async (req) => {
       return json(req, 200, {
         name: "List Hub Agent API",
         docs: apiBase(req) + "/openapi.json",
-        endpoints: ["GET /list", "GET /wishlist", "POST /items", "POST /items/{id}/remove", "POST /items/{id}/status", "GET /openapi.json"],
+        endpoints: [
+          "GET /me",
+          "GET /list",
+          "GET /wishlist",
+          "GET /lists",
+          "GET /stores",
+          "GET /store-list?store=",
+          "GET /kroger-aisles",
+          "PUT /kroger-aisles",
+          "POST /items",
+          "POST /items/{id}/remove",
+          "POST /items/{id}/status",
+          "GET /openapi.json",
+        ],
       });
     }
 

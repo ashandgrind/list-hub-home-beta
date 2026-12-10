@@ -1,0 +1,93 @@
+# List Hub handoff
+
+This repo is List Hub only: a phone-friendly group list app, an agent HTTP API (`lh_` tokens), and the `list_hub` Postgres schema. A group can be a household, roommates, or a shop crew.
+
+Do not merge or deploy from the draft PR until you have reviewed it. Create a brand new dedicated Supabase project first. Do not reuse a shared project.
+
+## Setup from zero
+
+1. Create a new Supabase project (empty). Leave **Allow new users to sign up** ON so invitees can create Auth users. Invite-only is enforced in List Hub (`lh_create_own_group` plus magic-link `shouldCreateUser`), not by turning Auth signup off.
+2. Link the CLI: `supabase link --project-ref <new-ref>`.
+3. Apply schema: `supabase db push`. Active files:
+
+   - `supabase/migrations/20261209120000_list_hub_schema.sql`
+   - `supabase/migrations/20261209120100_list_hub_api.sql`
+   - `supabase/migrations/20261209120200_list_hub_grants.sql`
+
+   These build the whole schema on an empty project (tables, RLS, `lh_*` RPCs and views, invite-only, groups, Kroger location setting). Historical incrementals live in `supabase/migrations-archive/` and must not be applied to a new project.
+4. Deploy edge functions (JWT verification as in `supabase/config.toml`):
+
+   ```bash
+   supabase functions deploy lh-agent-api --no-verify-jwt
+   supabase functions deploy lh-categorize
+   supabase functions deploy lh-recipe-import
+   supabase functions deploy lh-product-lookup
+   ```
+
+5. Point the front end at the new project (Vercel env, names only):
+
+   - `SUPABASE_URL`
+   - `SUPABASE_ANON_KEY`
+
+   Rebuild. There is no hardcoded project URL or anon key in the app. `scripts/build.mjs` writes `window.LH_CONFIG` from those env vars. Locally you can copy `config.example.js` to `config.js` instead.
+6. Optional function env (never commit values):
+
+   - Auto-injected: `SUPABASE_URL`, `SUPABASE_SERVICE_ROLE_KEY`
+   - `LISTHUB_API_BASE` if the public agent URL should differ from `{SUPABASE_URL}/functions/v1/lh-agent-api`
+   - `LISTHUB_ALLOWED_ORIGINS` comma-separated (categorize, recipe import, barcode lookup)
+   - `KROGER_CLIENT_ID`, `KROGER_CLIENT_SECRET` for aisle lookup later
+   - `XAI_API_KEY` for auto-categorize and recipe import
+
+There is no transcription backend. Voice input is the phone keyboard's dictation on the Add item box.
+
+7. Auth Site URL and redirect URLs: the new app origin (and `/listhub/` if you serve under that path).
+8. Move data with `scripts/move-list-hub.mjs` (below), then smoke-test sign-in, lists, embed, and one agent token.
+
+## Data move
+
+Script: [`scripts/move-list-hub.mjs`](../scripts/move-list-hub.mjs)
+
+Uses Postgres URIs (`SOURCE_DATABASE_URL`, `DEST_DATABASE_URL`). Idempotent: `ON CONFLICT DO NOTHING`. Dry-run prints counts and writes nothing.
+
+```bash
+SOURCE_DATABASE_URL='postgres://...' node scripts/move-list-hub.mjs export --out ./move-data
+DEST_DATABASE_URL='postgres://...'   node scripts/move-list-hub.mjs import --in ./move-data --dry-run
+DEST_DATABASE_URL='postgres://...'   node scripts/move-list-hub.mjs import --in ./move-data
+SOURCE_DATABASE_URL='postgres://...' DEST_DATABASE_URL='postgres://...' node scripts/move-list-hub.mjs verify
+```
+
+Exported:
+
+- Auth users who belong to List Hub (member `user_id` or member email), plus `auth.identities` when that table exists. Password hashes (`encrypted_password`) are copied when the column exists, so people who already had a password can use it on the new project after they sign in again.
+- `list_hub` base tables: groups, members, lists, items, stores, invites, agent tokens, embed tokens, finds, trips, admins, and the rest of the List Hub tables. After a data move, existing admin rows come over. On a brand new empty project with no import, insert your `auth.users.id` into `list_hub.admins` if you want the admin create-group UI.
+
+Not moved (and impact):
+
+- `auth.sessions` and refresh tokens. The new project has a different JWT secret, so old sessions would not work anyway. Everyone signs in again (password if they had one, or a new magic link).
+- Storage objects, Vault secrets, function env, Auth dashboard settings, custom SMTP.
+- Other products that may have shared the old database. This script only copies List Hub members and `list_hub` rows.
+- Column intersection: if dest Auth has extra NOT NULL columns, import uses dest defaults. Hosted `instance_id` is usually the all-zero UUID. If import fails on Auth columns, compare `auth.users` between the two projects and add a mapping.
+
+Preview and production Vercel builds fail until `SUPABASE_URL` and `SUPABASE_ANON_KEY` are set. That is intentional (no fallback to an old project).
+
+Keep `move-data/` off git. Postgres URIs with the service role or `postgres` user are secrets.
+
+## After cutover (by hand)
+
+- **Vercel:** set `SUPABASE_URL` and `SUPABASE_ANON_KEY` to the new project. Production and preview. Redeploy.
+- **House portal:** set `LISTHUB_API_BASE` to `{SUPABASE_URL}/functions/v1/lh-agent-api`. Existing `lh_` tokens move with `agent_tokens` (hashes, not plaintext). The house portal keeps the plaintext token it already has; no reissue if the hash row moved.
+- **Shopping Buddy:** use the **new** project's service role key. The old shared-project service role must not be used against the new database. Update any bot env that called `lh_log_find` / `lh_finds` / `due_find_requests`.
+- **DNS / Host:** Auth redirect URLs and `LISTHUB_ALLOWED_ORIGINS`.
+- Do not add Kroger credentials until you want aisle lookup.
+
+## Local tests
+
+```bash
+node tests/agent-local/test-config.mjs
+node tests/agent-local/test-move.mjs
+node tests/agent-local/test-kroger.mjs
+node tests/agent-local/test-phase-one.mjs
+node tests/agent-local/test-households.mjs
+node tests/agent-local/test-agent-api.mjs
+node tests/agent-local/test-embed.mjs
+```

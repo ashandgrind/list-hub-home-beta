@@ -1,15 +1,15 @@
 <!DOCTYPE html>
-<html lang="en" data-lh-shell="voice-barcode-v1">
+<html lang="en" data-lh-shell="barcode-v2">
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <meta name="theme-color" content="#0f1419">
   <meta name="apple-mobile-web-app-capable" content="yes">
   <title>List Hub</title>
-  <meta name="list-hub-build" content="lh8-households">
-  <link rel="preconnect" href="https://dphkvcdohqsvefbdhsfx.supabase.co" crossorigin>
-  <link rel="preconnect" href="https://dphkvcdohqsvefbdhsfx.supabase.co">
+  <meta name="list-hub-build" content="lh9-phase-one">
+  <link rel="preconnect" href="" data-lh-preconnect crossorigin>
   <link rel="stylesheet" href="styles.css">
+  <script src="config.js"></script>
   <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.49.1/dist/umd/supabase.min.js" defer></script>
   <script src="categories.js" defer></script>
   <script src="rename-item.js" defer></script>
@@ -17,7 +17,18 @@
   <script>
     !function () {
       var o = location.hash || "", e = 0;
-      try { e = !!localStorage.getItem("sb-dphkvcdohqsvefbdhsfx-auth-token"); } catch (o) {}
+      var url = (window.LH_CONFIG && window.LH_CONFIG.supabaseUrl) || "";
+      var ref = "";
+      try { ref = new URL(url).hostname.split(".")[0]; } catch (err) {}
+      try {
+        if (ref) e = !!localStorage.getItem("sb-" + ref + "-auth-token");
+        else {
+          for (var i = 0; i < localStorage.length; i++) {
+            var k = localStorage.key(i);
+            if (k && /^sb-.+-auth-token$/.test(k)) { e = true; break; }
+          }
+        }
+      } catch (err) {}
       window.__lhBoot = {
         t0: Date.now(),
         hash: /access_token=|token_hash=|[?&#]code=/.test(o + location.search),
@@ -43,7 +54,7 @@
     <div class="gate-card">
       <div class="logo">🛒</div>
       <h1>List Hub</h1>
-      <p class="sub" id="gate-sub">Shared household lists</p>
+      <p class="sub" id="gate-sub">Shared group lists</p>
       <div id="invite-banner" class="invite-banner hidden" role="status"></div>
       <div class="auth-tabs" role="tablist">
         <button type="button" class="auth-tab active" data-auth="magic">Email link</button>
@@ -79,6 +90,27 @@
       </div>
       <p id="gate-error" class="error hidden"></p>
       <p id="gate-info" class="info hidden"></p>
+      <p class="hint hidden" id="signup-hint">New here? You can start your own group. Enter your email, tap Start a group, then send yourself a sign-in link.</p>
+      <button id="signup-start-btn" class="btn ghost wide hidden" type="button">Start a group</button>
+    </div>
+  </div>
+
+  <div id="setup" class="screen gate hidden">
+    <div class="gate-card">
+      <div class="logo">🛒</div>
+      <h1>Name your group</h1>
+      <p class="sub" id="setup-sub">Your lists live here. You can join others later with an invite.</p>
+      <label class="field">
+        <span>Group name</span>
+        <input id="setup-hh-name" type="text" maxlength="80" placeholder="e.g. The Smiths" enterkeyhint="next">
+      </label>
+      <label class="field">
+        <span>Your name</span>
+        <input id="setup-display-name" type="text" maxlength="80" placeholder="What should lists call you?" enterkeyhint="done">
+      </label>
+      <button id="setup-create-btn" class="btn primary" type="button">Create group</button>
+      <p id="setup-error" class="error hidden"></p>
+      <p class="hint">You can invite people from Menu after this.</p>
     </div>
   </div>
 
@@ -98,17 +130,16 @@
       <button class="tab active" data-kind="needs" type="button">List<span class="n" id="n-needs"></span></button>
       <button class="tab" data-kind="wish" type="button">Wishlist<span class="n" id="n-wish"></span></button>
     </nav>
+    <div id="area-bar" class="chips hidden"></div>
     <div id="trip-banners"></div>
     <form id="add-form" class="add-form" autocomplete="off">
       <div class="name-row">
         <input id="item-name" type="text" placeholder="Add item…" autocomplete="off" enterkeyhint="done">
-        <button id="mic-btn" class="btn icon" type="button" aria-label="Voice add">🎤</button>
         <button id="barcode-btn" class="btn icon" type="button" aria-label="Scan barcode">📷</button>
         <button class="btn primary" type="submit">Add</button>
         <input id="barcode-file" type="file" accept="image/*" capture="environment" class="hidden">
       </div>
       <div id="suggest-chips" class="chips hidden"></div>
-      <div id="voice-confirm" class="chips hidden"></div>
       <div id="split-chip" class="chips hidden"></div>
       <div id="recipe-chip" class="chips hidden"></div>
       <div class="add-extras">
@@ -128,7 +159,6 @@
     <main id="items" class="items"></main>
     <div class="bottom-bar" id="plan-bar">
       <button id="plan-btn" class="btn primary" type="button">🛒 Plan a trip</button>
-      <button id="export-ai-btn" class="btn" type="button">📤 Export for AI</button>
     </div>
   </div>
 

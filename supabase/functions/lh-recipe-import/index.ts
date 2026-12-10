@@ -10,27 +10,20 @@ const MODELS = (Deno.env.get("LH_RECIPE_MODELS") || "grok-4.20-non-reasoning,gro
 const BROWSE_MODELS = (Deno.env.get("LH_RECIPE_BROWSE_MODELS") || "grok-4.3,grok-4.20-reasoning,grok-4.7").split(",");
 let TRACE: string[] = [];
 const trace = (s: string) => TRACE.length < 40 && TRACE.push(s.slice(0, 200));
-const ORIGINS = [
-  "https://list-hub-live.vercel.app",
-  "https://pollock-lists.vercel.app",
-  "https://list-hub-home-beta.vercel.app",
-  "https://hq.cruxibl.com",
-  "https://cruxibl.com",
-  "https://lh.test",
-];
 const UA_BROWSER =
   "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/128.0.0.0 Safari/537.36";
 
-function cors(req: Request) {
+function allowOrigin(req: Request) {
   const o = req.headers.get("origin") || "";
-  const allow =
-    ORIGINS.includes(o) ||
-    /^https:\/\/(pollock-lists|list-hub-home-beta|listhub-hq)-[a-z0-9-]+\.vercel\.app$/.test(o) ||
-    /^https:\/\/([a-z0-9-]+\.)?cruxibl\.com$/.test(o)
-      ? o
-      : ORIGINS[0];
+  const listed = (Deno.env.get("LISTHUB_ALLOWED_ORIGINS") || "").split(",").map((s) => s.trim()).filter(Boolean);
+  if (!o) return listed[0] || "*";
+  if (!listed.length) return o;
+  return listed.includes(o) ? o : listed[0];
+}
+
+function cors(req: Request) {
   return {
-    "Access-Control-Allow-Origin": allow,
+    "Access-Control-Allow-Origin": allowOrigin(req),
     "Access-Control-Allow-Headers": "authorization, x-client-info, apikey, content-type",
     "Access-Control-Allow-Methods": "POST, OPTIONS",
     Vary: "Origin",
@@ -727,8 +720,8 @@ Deno.serve(async (req) => {
   const { data: u, error: ue } = await admin.auth.getUser(token);
   if (ue || !u?.user) return json(req, 401, { error: "invalid_session", message: "Please sign in again." });
   const email = (u.user.email || "").toLowerCase();
-  const { data: mem } = await admin.from("lh_members").select("household_id").or(`user_id.eq.${u.user.id},email.ilike.${email}`).limit(1);
-  if (!mem?.[0]?.household_id) return json(req, 403, { error: "not_a_household_member", message: "Not on this household." });
+  const { data: mem } = await admin.from("lh_members").select("group_id, household_id").or(`user_id.eq.${u.user.id},email.ilike.${email}`).limit(1);
+  if (!(mem?.[0]?.group_id || mem?.[0]?.household_id)) return json(req, 403, { error: "not_a_household_member", message: "Not on this group." });
   const body = await req.json().catch(() => ({}));
   TRACE = [];
   const dbg = () => (body.debug ? { trace: TRACE } : {});
