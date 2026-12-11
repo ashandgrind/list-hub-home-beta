@@ -26,7 +26,7 @@ The page also refreshes when it becomes visible again. If List Hub can't be reac
 
 ## What it shows
 
-Only items that are still needed on the group's main List (`needs`, or `grocery` for older lists): name, quantity, store, section and aisle. No notes, emails, member names or ids. Items marked discreet are left out.
+Only items that are still needed on the group's **main List** (`needs`, or `grocery` for older lists): name, quantity, store, section and aisle. Extra lists (Wishlist, Gifts, and anything else) stay off the embed. No notes, emails, member names or ids. Items already marked discreet are still left out.
 
 An invalid or revoked token shows a plain message and stops refreshing.
 

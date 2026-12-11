@@ -751,7 +751,7 @@ function openApiSpec(req: Request) {
     openapi: "3.1.0",
     info: {
       title: "List Hub Agent API",
-      version: "1.9.0",
+      version: "1.10.0",
       description:
         "Household list API for AI agents. First action is GET /me. Tell the user first_run_brief, then wait until they pick. Read GET /list before adding. Plan store trips with GET /store-list then POST /trips. Authenticate with an lh_ agent token. GET / returns tips and first_run_brief. Does not mint agent tokens or change passwords. household_id / household keys are deprecated aliases of group_id / group and will be removed in OpenAPI 2.0.",
     },
@@ -776,7 +776,7 @@ function openApiSpec(req: Request) {
           tags: ["list"],
           summary: "Open grocery list",
           description:
-            "Grocery items from lists this token can see. Default status=open (needed). status=checked is checked or bought; status=all is every status. Optional list_id filters to one grocery list this token can see. Each JSON item includes list_id and list_name. Markdown is grouped by preferred store, then section, then subsection.",
+            "Grocery items from every grocery list this token can see. The app shows each list on its own switcher tab; pass list_id to read one. Default status=open (needed). status=checked is checked or bought; status=all is every status. Each JSON item includes list_id and list_name. Markdown is grouped by preferred store, then section, then subsection.",
           parameters: [
             {
               name: "format",
@@ -943,7 +943,7 @@ function openApiSpec(req: Request) {
         get: {
           tags: ["list"],
           summary: "Lists this token can see",
-          description: "Returns id, name, slug, kind, area_id. A list-scoped token returns that one list. Use these ids as list_id on POST /items.",
+          description: "Returns id, name, slug, kind, area_id for every open list this token can see. The app shows each of these on its own switcher tab. A list-scoped token returns that one list. Use these ids as list_id on POST /items and as list_ids on POST /trips.",
           responses: {
             "200": { description: "Lists", content: { "application/json": { schema: { $ref: "#/components/schemas/ListsResult" } } } },
             "401": { $ref: "#/components/responses/Error" },
@@ -1354,7 +1354,8 @@ function openApiSpec(req: Request) {
           required: ["store"],
           properties: {
             store: { type: "string" },
-            item_ids: { type: "array", items: { type: "string", format: "uuid" } },
+            item_ids: { type: "array", items: { type: "string", format: "uuid" }, description: "Items from any lists this token can see. Checking one off updates it on its own list." },
+            list_ids: { type: "array", items: { type: "string", format: "uuid" }, description: "Optional. Pull every needed item from these lists, in addition to item_ids. Existing callers that only send item_ids are unchanged." },
             notes: { type: "string" },
           },
         },
@@ -1753,7 +1754,8 @@ function helperTips() {
     "First action is always GET /me. Tell the user first_run_brief from this response, speaking as I can, then wait until they pick.",
     "Read before you write. Before adding, call GET /list?format=json&status=open. Skip what is already on it.",
     "Never say you added, marked, removed, or invited until that write came back ok.",
-    "For a store run, use GET /store-list?store=... so items are in aisle order, then POST /trips with store and those item ids.",
+    "The app shows every open list. GET /lists then GET /list?list_id= or GET /wishlist?list_id= for one list. POST /items with list_id to add to that list.",
+    "For a store run, use GET /store-list?store=... so items are in aisle order, then POST /trips with store and those item ids. item_ids may come from more than one list. Optional list_ids pulls every needed item from those lists. Checking a trip item off updates it on its own list.",
     "Use GET /recents for recently checked items (time, trip, store). Use GET /repurchase for restocks (it includes last purchase dates). Say last bought <Mon D> at <store>. Before suggesting a merge, GET /possible-duplicates?name=X (one name vs the group's names). Ask the user, then POST /aliases {from, to}. POST /repurchase/{item}/snooze or /never to dismiss a nudge on their behalf when they say so.",
     "Confirm before removing or clearing more than one item, and before store deletes or other destructive actions. Store delete needs ?confirm=true after you show the preview. You cannot delete a list. Never use clear-done to empty a list.",
     "Rate limit is 60 requests per minute per IP and per token. A 429 includes a Retry-After header (seconds).",

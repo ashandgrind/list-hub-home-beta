@@ -12,10 +12,10 @@ Your first action is always `GET /me`. Tell the user `first_run_brief` from that
 
 ### Rules
 
-- Read before you write. Before adding, call `GET /list?format=json&status=open`. Skip what is already on it.
+- Read before you write. Call `GET /lists`, then `GET /list?format=json&status=open` (and `GET /wishlist` for wish lists). The app shows every open list. Use `list_id` when adding so the item lands on the right one. Skip what is already on that list.
 - Never say you added, marked, removed, or invited until that write came back ok. After `GET /list`, the next step is the write itself.
 - Confirm before removing or clearing more than one item, and before store deletes or other destructive actions. Store delete: call `DELETE /stores/{id}` without confirm, show the preview, then `?confirm=true` only after they say yes. Agents cannot delete a list. Never use `clear-done` to empty a list.
-- For a store run, `GET /store-list?store=...` then `POST /trips` with `store` and those item ids.
+- For a store run, `GET /store-list?store=...` then `POST /trips` with `store` and those item ids. `item_ids` may mix lists; optional `list_ids` pulls every needed item from those lists. Checking a trip item off updates it on its own list.
 - Restocks: `GET /repurchase` (it includes last purchase dates). Say `last bought <Mon D> at <store>`. Before suggesting a merge, `GET /possible-duplicates?name=X` (one name vs the group's names; whole-name similarity plus a generic-token stoplist). Ask the user if two names are the same, then `POST /aliases`. Snooze or never-ask on their behalf when they say so (group-wide write token; list-scoped tokens get `403`).
 - Invites: `POST /invites` returns an `lhi_` token once. Show it. Do not email anyone.
 
@@ -27,7 +27,9 @@ Eval fixture for how models follow this: [`tests/agent-eval/prompts.json`](../te
 
 Tokens are created in the app: **Menu > AI agents**. The plaintext token is shown **once**. Only a SHA-256 hash is stored. Each token has a **label** (defaults to its name). Items the token adds show that label as who added them, and a group member can tap the label in Menu > AI agents to rename it. Renaming relabels items the token already added, because the app shows the token's current label.
 
-Tables live in schema `list_hub`. OpenAPI version: `1.9.0`. Setup from zero: [HANDOFF.md](HANDOFF.md).
+Tables live in schema `list_hub`. OpenAPI version: `1.10.0`. Setup from zero: [HANDOFF.md](HANDOFF.md).
+
+The app shows **every open list** in the group (List, Wishlist, Gifts, and any list an agent creates). `GET /lists` is the catalog. `GET /list` without `list_id` still returns grocery items from every grocery list; `GET /wishlist` does the same for wish lists. Pass `list_id` when you mean one list.
 
 Phase one adds invite-only signup (self-serve is behind a flag, default off), several groups per person, list areas, a store walk-list endpoint, scoped tokens (read vs write, whole group vs one list), and optional Kroger aisle lookup. Existing `lh_` tokens stay group-wide write. JSON still includes deprecated `household_id` / `household` aliases (still returned; removal in OpenAPI 2.0). Later a remote MCP server with OAuth can mint the same token rows.
 
@@ -35,7 +37,7 @@ Phase one adds invite-only signup (self-serve is behind a flag, default off), se
 
 Merging to `main` deploys the front end only (Vercel). Migrations and edge functions are `supabase` CLI on the dedicated project.
 
-1. Apply `supabase/migrations/` (`supabase db push`) on the empty project. That set is complete, including `20261210140000_list_hub_agent_fixes.sql` (live in production with `lh-agent-api` v5). `20261210150000_list_hub_agent_safety.sql` is the next file (OpenAPI 1.9.0); it is not applied on the live project yet. Apply the matching app and `lh-agent-api` together with the schema they need. There is no degrade path if the schema is missing.
+1. Apply `supabase/migrations/` (`supabase db push`) on the empty project. That set is complete, including `20261210140000_list_hub_agent_fixes.sql` and `20261210150000_list_hub_agent_safety.sql` (OpenAPI 1.9.0; **applied and live**). Apply the matching app and `lh-agent-api` together with the schema they need. There is no degrade path if the schema is missing.
 
 2. Deploy the edge function with **JWT verification OFF**. Auth is the `lh_` bearer token, checked with the service role.
 
@@ -101,7 +103,7 @@ Group stores: `id`, `name`, `slug`, `kind`. Needed to pick a store for `/store-l
 
 ### `GET /lists`
 
-Lists this token can see (`id`, `name`, `slug`, `kind`, `area_id`). A list-scoped token returns that one list. Use these ids as `list_id` on `POST /items`.
+Lists this token can see (`id`, `name`, `slug`, `kind`, `area_id`). The app shows each of these on its own switcher tab. A list-scoped token returns that one list. Use these ids as `list_id` on `POST /items` and as `list_ids` on `POST /trips`.
 
 ### `GET /store-list?store=Publix&format=json|markdown`
 
@@ -123,7 +125,7 @@ JSON: `store`, `store_id`, `order` (`group` or `default`; `household` is a depre
 
 ### `GET /list?format=json|markdown|csv&status=open&list_id=`
 
-Grocery items from every grocery list this token can see. Default `status=open` (`items.status = 'needed'`). `status=checked` is checked or bought. `status=all` is every status. Optional `list_id` limits to one grocery list this token can see (`404` if it cannot). A list-scoped token is already limited to that list. Each JSON item includes `list_id` and `list_name`. Default format is `json`. Markdown is grouped by preferred store, then section, then subsection.
+Grocery items from every grocery list this token can see (the app still shows each list separately). Default `status=open` (`items.status = 'needed'`). `status=checked` is checked or bought. `status=all` is every status. Optional `list_id` limits to one grocery list this token can see (`404` if it cannot). A list-scoped token is already limited to that list. Each JSON item includes `list_id` and `list_name`. Default format is `json`. Markdown is grouped by preferred store, then section, then subsection.
 
 Each JSON item: `id`, `name`, `quantity`, `note`, `section`, `subsection`, `preferred_store` (or `null`), `agent_state`, `status` (`needed`, `checked`, `bought`, `have`), `list_id`, `list_name`, and optional `aisle` (see store aisles below). Documented names are `quantity` / `note` / `section`; `qty` / `notes` / `category` are accepted as input aliases. Markdown uses ASCII hyphens, not em or en dashes. With `status=all`, checked items render as `- [x]`.
 
@@ -131,7 +133,7 @@ JSON list responses also include `kroger_aisles` (`enabled`, `location_id`, `cre
 
 ### `GET /wishlist?format=json|markdown|csv&status=open&list_id=`
 
-Same shape for Wishlist items.
+Same shape for wish-kind lists (Wishlist, Gifts, and any other wish list). Optional `list_id` limits to one. Without it, items from every wish list this token can see are returned.
 
 ### `POST /items`
 
@@ -139,7 +141,7 @@ Same shape for Wishlist items.
 { "name": "beef jerky", "quantity": "2", "store": "Publix", "note": "original flavor" }
 ```
 
-Adds one row to a group grocery list (not the wishlist), `status` `needed`. If `list_id` is omitted, a list-scoped token uses its list; otherwise the item goes on the oldest needs list in that group (`created_at` ascending).
+Adds one row, `status` `needed`. If `list_id` is omitted, a list-scoped token uses its list; otherwise the item goes on the oldest needs list in that group (`created_at` ascending). With `list_id`, the item can go on any list this token can see, including extra wish lists such as Gifts.
 
 | Field | Required | Limit | Notes |
 | --- | --- | --- | --- |
@@ -179,7 +181,7 @@ Every status call sets `items.agent_by_token_id` to the calling token. For `boug
 
 ### `GET /items/{id}` / `PATCH /items/{id}` / `POST /items/{id}/check`
 
-Write tokens may patch `name`, `quantity`, `note`, `store`, `discreet`, `section`, `subsection`, `barcode`, `target_price`, `preferred_source`, `product_links` (`qty` / `notes` / `category` aliases). `POST /items/{id}/check` toggles needed vs checked (same as the app check button). Checking records a purchase and stamps the token label. It does not clear `agent_state`. Deleting a list item that is on a trip keeps the trip row's name and sets `item_removed` (it is not turned into a one-off).
+Write tokens may patch `name`, `quantity`, `note`, `store`, `discreet`, `section`, `subsection`, `barcode`, `target_price`, `preferred_source`, `product_links` (`qty` / `notes` / `category` aliases). The field discreet is still accepted and stored so existing agents do not break. The app no longer has a discreet toggle or badge (keep a separate list instead). `POST /items/{id}/check` toggles needed vs checked (same as the app check button). Checking records a purchase and stamps the token label. It does not clear `agent_state`. Deleting a list item that is on a trip keeps the trip row's name and sets `item_removed` (it is not turned into a one-off).
 
 ### `POST /items/batch` / `POST /items/clear-done`
 
@@ -201,7 +203,7 @@ Members: `display_name`, `role`, `created_at` (no email). Create invite returns 
 
 ### `GET|POST /trips` / trip items / complete / cancel / `DELETE /trips/{id}`
 
-Start with `{ "store": "Publix", "item_ids": [] }`. `created_by` is the token label. Complete marks checked trip items bought and stamps purchases. Cancel leaves list items alone. `GET /trips` hides cancelled trips unless `?include=cancelled`. `POST /trips/{id}/items` accepts `{ "item_ids": [] }` or `{ "name": "batteries" }` for a one-off snag item not on the main list. List-scoped tokens see trips that include an item on that list, plus trips they created (even empty). `DELETE /trips/{id}` is group-wide write only (`403` for list-scoped tokens).
+Start with `{ "store": "Publix", "item_ids": [] }`. `created_by` is the token label. **`item_ids` may come from more than one list** (grocery plus a couple of Gifts items, for example). Optional `list_ids` pulls every needed item from those lists, in addition to `item_ids`. Existing callers that only send `item_ids` from one list are unchanged. Each trip item includes `list_id` and `list_name`. Checking a trip item off (`POST /trips/{id}/items/{tid}/check`) marks that item checked **on its own list**. Complete marks checked trip items bought and stamps purchases. Cancel leaves list items alone. `GET /trips` hides cancelled trips unless `?include=cancelled`. `POST /trips/{id}/items` accepts `{ "item_ids": [] }` (any lists this token can see) or `{ "name": "batteries" }` for a one-off snag item not on a list. List-scoped tokens see trips that include an item on that list, plus trips they created (even empty). `DELETE /trips/{id}` is group-wide write only (`403` for list-scoped tokens).
 
 ### `GET /recents`
 

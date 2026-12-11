@@ -193,7 +193,7 @@ async function run(tag, viewport, touch) {
       await page.waitForTimeout(300);
 
       // 7 finds: Wishlist item > log a find
-      await tapOrClick(page, page.locator('.tab[data-kind="wish"]'), touch);
+      await tapOrClick(page, page.locator(`.tab[data-list="${F.wish}"]`), touch);
       await page.locator(`#items .item[data-id="${F.tent}"]`).waitFor({ timeout: 4000 }).catch(() => {});
       const detail = page.locator(`#items .item[data-id="${F.tent}"] [data-act="detail"]`);
       if (await detail.count()) await tapOrClick(page, page.locator(`#items .item[data-id="${F.tent}"] .item-name`), touch);
@@ -214,7 +214,7 @@ async function run(tag, viewport, touch) {
       record(`${tag}: write 8/8 find request lands in household 2`, inFleet(`select count(*) from list_hub.find_requests where group_id='HH'`) === "1", "no find_request in household 2");
       if (await page.locator("#sheet [data-close]").count()) await tapOrClick(page, page.locator("#sheet [data-close]"), touch);
       await page.waitForTimeout(300);
-      await tapOrClick(page, page.locator('.tab[data-kind="needs"]'), touch);
+      await tapOrClick(page, page.locator(`.tab[data-list="${F.needs}"]`), touch);
 
       // ---- C. Menu > Household: invite, resend, cancel ----
       await tapOrClick(page, page.locator("#menu-btn"), touch);

@@ -46,9 +46,9 @@ try {
     assert(me.json.token && me.json.group, "me missing token/group");
   });
 
-  await check("openapi 1.9.0 lists new household paths and no token management", async () => {
+  await check("openapi 1.10.0 lists new household paths and no token management", async () => {
     const r = await fetch(`${s.apiBase}/openapi.json`).then((x) => x.json());
-    assert(r.info.version === "1.9.0", `version ${r.info.version}`);
+    assert(r.info.version === "1.10.0", `version ${r.info.version}`);
     assert(r.paths["/recents"], "missing path /recents");
     for (const p of ["/areas", "/trips", "/members", "/invites", "/history", "/lookup", "/recipes/import", "/items/{id}", "/items/batch"]) {
       assert(r.paths[p], `missing path ${p}`);
@@ -248,6 +248,41 @@ try {
     const recents = await api("/recents", { token: tok });
     assert(recents.status === 200 && Array.isArray(recents.json.recents), `recents ${recents.status} ${JSON.stringify(recents.json)}`);
     assert(recents.json.recents.every((r) => !r.list_id || r.list_id === IDS.needs), `recents leaked ${JSON.stringify(recents.json.recents)}`);
+  });
+
+  await check("discreet on POST and PATCH does not error", async () => {
+    const add = await api("/items", { method: "POST", body: { name: "discreet soap", discreet: true } });
+    assert(add.status === 200 && add.json.item, `add ${JSON.stringify(add.json)}`);
+    const stored = one(`select discreet::text from list_hub.items where id = '${add.json.item.id}'`);
+    assert(stored === "true", `stored ${stored}`);
+    const patch = await api(`/items/${add.json.item.id}`, { method: "PATCH", body: { discreet: false } });
+    assert(patch.status === 200, `patch ${JSON.stringify(patch.json)}`);
+    const cleared = one(`select discreet::text from list_hub.items where id = '${add.json.item.id}'`);
+    assert(cleared === "false", `cleared ${cleared}`);
+  });
+
+  await check("trips: items from two lists check off on their own lists", async () => {
+    const gifts = await api("/lists", { method: "POST", body: { name: "Gifts", kind: "wish" } });
+    assert(gifts.status === 200 && gifts.json.id, `gifts ${JSON.stringify(gifts.json)}`);
+    const milk = await api("/items", { method: "POST", body: { name: "trip oat milk", store: "Publix" } });
+    const wrap = await api("/items", { method: "POST", body: { name: "gift wrap", list_id: gifts.json.id } });
+    assert(milk.status === 200 && wrap.status === 200, `items ${JSON.stringify(milk.json)} ${JSON.stringify(wrap.json)}`);
+    const trip = await api("/trips", { method: "POST", body: { store: "Publix", item_ids: [milk.json.item.id, wrap.json.item.id] } });
+    assert(trip.status === 200 && trip.json.items.length === 2, `trip ${JSON.stringify(trip.json)}`);
+    assert(trip.json.items.some((i) => i.item_id === milk.json.item.id && i.list_id === milk.json.item.list_id), `milk list ${JSON.stringify(trip.json.items)}`);
+    assert(trip.json.items.some((i) => i.item_id === wrap.json.item.id && i.list_id === gifts.json.id), `wrap list ${JSON.stringify(trip.json.items)}`);
+    const wrapRow = trip.json.items.find((i) => i.item_id === wrap.json.item.id);
+    const milkRow = trip.json.items.find((i) => i.item_id === milk.json.item.id);
+    const c1 = await api(`/trips/${trip.json.trip.id}/items/${wrapRow.id}/check`, { method: "POST" });
+    const c2 = await api(`/trips/${trip.json.trip.id}/items/${milkRow.id}/check`, { method: "POST" });
+    assert(c1.status === 200 && c2.status === 200, `check ${JSON.stringify(c1.json)} ${JSON.stringify(c2.json)}`);
+    const wrapStatus = one(`select status from list_hub.items where id = '${wrap.json.item.id}'`);
+    const milkStatus = one(`select status from list_hub.items where id = '${milk.json.item.id}'`);
+    assert(wrapStatus === "checked", `wrap status ${wrapStatus}`);
+    assert(milkStatus === "checked", `milk status ${milkStatus}`);
+    const viaLists = await api("/trips", { method: "POST", body: { store: "Costco", list_ids: [gifts.json.id] } });
+    assert(viaLists.status === 200, `list_ids ${JSON.stringify(viaLists.json)}`);
+    assert((viaLists.json.items || []).every((i) => i.list_id === gifts.json.id || !i.item_id), `list_ids mixed ${JSON.stringify(viaLists.json.items)}`);
   });
 
   await check("read-only token cannot write new endpoints", async () => {
