@@ -126,9 +126,12 @@
         <button id="signout-btn" class="btn ghost sm" type="button">Sign out</button>
       </div>
     </header>
-    <nav class="tabs" role="tablist">
-      <button class="tab active" data-kind="needs" type="button">List<span class="n" id="n-needs"></span></button>
-      <button class="tab" data-kind="wish" type="button">Wishlist<span class="n" id="n-wish"></span></button>
+    <nav class="list-switcher" aria-label="Lists">
+      <div class="list-switcher-scroller" id="list-switcher-scroller" role="tablist"></div>
+      <div class="list-switcher-actions">
+        <button type="button" class="list-switcher-btn" id="list-add-btn" aria-label="New list">+</button>
+        <button type="button" class="list-switcher-btn" id="list-more-btn" aria-label="List options">⋯</button>
+      </div>
     </nav>
     <div id="area-bar" class="chips hidden"></div>
     <div id="trip-banners"></div>
@@ -143,16 +146,12 @@
       <div id="split-chip" class="chips hidden"></div>
       <div id="recipe-chip" class="chips hidden"></div>
       <div class="add-extras">
-        <button type="button" class="more-toggle" id="more-toggle">＋ qty / store / discreet (optional)</button>
+        <button type="button" class="more-toggle" id="more-toggle">＋ qty / store (optional)</button>
         <button type="button" class="recipe-btn" id="recipe-btn">🍳 Add from recipe link</button>
       </div>
       <div id="more-row" class="more-row hidden">
         <input id="item-qty" type="text" placeholder="Qty">
         <select id="item-store"></select>
-        <label class="discreet">
-          <input id="item-discreet" type="checkbox">
-          <span>Discreet</span>
-        </label>
       </div>
     </form>
     <div id="status" class="status" aria-live="polite"></div>

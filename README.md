@@ -21,8 +21,8 @@ Short version:
 - Email magic link + password (group members and invited emails)
 - **Invite-only** by default. Self-serve "Start a group" is a flag (`lh_set_self_serve_signup`). People who already belong can start another group from Menu with no cap.
 - Several groups per person, switch in Menu. Lists grouped by area of life (Home, Work, and so on).
-- **List** (everyday / groceries) and **Wishlist**
-- Auto-categories (section then aisle), barcode scan, store trip planning
+- Every open list in the group (List, Wishlist, Gifts, and lists agents create), with a phone-first switcher
+- Auto-categories (section then aisle), barcode scan, store trip planning (optionally from more than one list)
 - Voice input uses the phone keyboard's dictation on the Add item box. There is no transcription backend.
 - Wishlist Finds and Find options for Shopping Buddy. See [docs/finds.md](docs/finds.md)
 - **AI agents:** Menu > AI agents (`lh_` tokens). Optional Kroger aisle lookup. See [docs/AGENT_API.md](docs/AGENT_API.md)
@@ -58,7 +58,7 @@ Start with `GET /me`. Then:
 | `GET /stores/{id}/aisles` | Walk order (`id`, name, or slug). `DELETE` resets to learned/default |
 | `POST /purchases/import` | Backdated history without checking items off the list. Receipt qty (`1.90 lb`, `2 ct`), dry_run (same imported/merged counts), skip, match report. Same `(group, order_ref, receipt_key)` skips (`receipt_key` is the normalized receipt name, not `item_id` or `purchased_at`). No `order_ref`: not idempotent |
 
-OpenAPI: `GET {base}/openapi.json` (version 1.9.0). Full list: [docs/AGENT_API.md](docs/AGENT_API.md).
+OpenAPI: `GET {base}/openapi.json` (version 1.10.0). Full list: [docs/AGENT_API.md](docs/AGENT_API.md).
 
 ## Config
 

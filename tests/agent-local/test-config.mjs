@@ -110,6 +110,19 @@ if (handoff.includes("20261210160000_list_hub_agent_safety_perf.sql") || agentDo
   results.push(["docs no overlay 160000", "FAIL", "150000 and 160000 must stay one file"]);
 } else results.push(["docs no overlay 160000", "PASS", ""]);
 const safetySql = readFileSync(join(repo, "supabase/migrations/20261210150000_list_hub_agent_safety.sql"), "utf8");
+if (/not yet applied on the live project/i.test(handoff) || /not applied on the live project yet/i.test(agentDocs) || /not applied on the live project yet/i.test(safetySql)) {
+  results.push(["docs 150000 is live", "FAIL", "HANDOFF, AGENT_API, or 150000 header still says it is not applied"]);
+} else results.push(["docs 150000 is live", "PASS", ""]);
+const indexHtml = readFileSync(join(repo, "index.html"), "utf8");
+if (/item-discreet|discreet \(optional\)/.test(indexHtml)) results.push(["index.html no discreet UI", "FAIL", "discreet toggle still in the add form"]);
+else if (!/list-switcher/.test(indexHtml)) results.push(["index.html list switcher", "FAIL", "missing list-switcher"]);
+else results.push(["index.html list switcher, no discreet", "PASS", ""]);
+if (!/function selectList\(/.test(appSrc) || !/function renderListSwitcher\(/.test(appSrc) || !/function openCreateList\(/.test(appSrc)) {
+  results.push(["app.js list switcher helpers", "FAIL", "missing selectList, renderListSwitcher, or openCreateList"]);
+} else results.push(["app.js list switcher helpers", "PASS", ""]);
+if (!agentDocs.includes("list_ids") || !agentDocs.includes("more than one list") || !/discreet is still accepted/i.test(agentDocs)) {
+  results.push(["docs/AGENT_API.md multi-list trips and discreet", "FAIL", "missing list_ids, multi-list trips, or discreet compatibility"]);
+} else results.push(["docs/AGENT_API.md multi-list trips and discreet", "PASS", ""]);
 if (/GRANT EXECUTE ON ALL FUNCTIONS IN SCHEMA extensions/i.test(safetySql)) {
   results.push(["150000 no blanket extensions execute", "FAIL", "must not GRANT EXECUTE on all extensions functions"]);
 } else results.push(["150000 no blanket extensions execute", "PASS", ""]);
@@ -134,9 +147,9 @@ if (/CREATE OR REPLACE FUNCTION list_hub\.receipt_token_idf/.test(safetySql)) {
 if (agentDocs.includes("Token IDF is computed once") || /Token IDF is computed once/.test(snip)) {
   results.push(["docs no unused Token IDF claim", "FAIL", "docs must not claim IDF is computed once per import"]);
 } else results.push(["docs no unused Token IDF claim", "PASS", ""]);
-if (!agentDocs.includes("1.9.0") || !agentDocs.includes("needs_confirm") || !agentDocs.includes("OpenAPI 2.0") || !agentDocs.includes("confirm=true")) {
-  results.push(["docs/AGENT_API.md 1.9.0 safety", "FAIL", "missing 1.9.0, needs_confirm, household_id removal, or confirm=true"]);
-} else results.push(["docs/AGENT_API.md 1.9.0 safety", "PASS", ""]);
+if (!agentDocs.includes("1.10.0") || !agentDocs.includes("needs_confirm") || !agentDocs.includes("OpenAPI 2.0") || !agentDocs.includes("confirm=true")) {
+  results.push(["docs/AGENT_API.md 1.10.0", "FAIL", "missing 1.10.0, needs_confirm, household_id removal, or confirm=true"]);
+} else results.push(["docs/AGENT_API.md 1.10.0", "PASS", ""]);
 if (!/confirm=true/.test(snip) || !/Store deletes/.test(snip) && !/store deletes/.test(snip)) {
   results.push(["app.js copy AI instructions store delete confirm", "FAIL", "rule 5 missing store delete confirmation"]);
 } else results.push(["app.js copy AI instructions store delete confirm", "PASS", ""]);

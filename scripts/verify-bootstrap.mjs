@@ -34,15 +34,17 @@ window.LH_BOOT_CALLS = 0;
     areas: [{ id: "a-home", name: "Home", slug: "home", sort_order: 0 }],
     stores: [{ id: "s1", slug: "publix", name: "Publix", kind: "grocery", sort_order: 1, app_hint: null }],
     lists: [
-      { id: "l-needs", slug: "needs", name: "List", kind: "needs", status: "open", area_id: "a-home" },
-      { id: "l-wish", slug: "wish", name: "Wishlist", kind: "wish", status: "open", area_id: "a-home" }
+      { id: "l-needs", slug: "needs", name: "List", kind: "needs", status: "open", area_id: "a-home", created_at: "2026-01-01T00:00:00Z" },
+      { id: "l-wish", slug: "wish", name: "Wishlist", kind: "wish", status: "open", area_id: "a-home", created_at: "2026-01-01T00:00:01Z" },
+      { id: "l-gifts", slug: "gifts", name: "Gifts", kind: "wish", status: "open", area_id: "a-home", created_at: "2026-12-01T00:00:00Z" }
     ],
     items: [
       { id: "i1", list_id: "l-needs", name: "Shredded lettuce", qty: null, status: "needed", discreet: false, created_by: "Chris", category: "Food", category_source: "local", barcode: null, preferred_store_id: "s1" },
       { id: "i2", list_id: "l-needs", name: "Chicken", qty: "2 lb", status: "needed", discreet: false, created_by: "Chris", category: "Food", category_source: "local", barcode: null, preferred_store_id: "s1" },
       { id: "i3", list_id: "l-needs", name: "Eggs", qty: "1 dozen", status: "needed", discreet: false, created_by: "Chris", category: "Food", category_source: "local", barcode: null, preferred_store_id: "s1" },
       { id: "i4", list_id: "l-needs", name: "Coffee", qty: null, status: "needed", discreet: false, created_by: "Chris", category: "Food", category_source: "local", barcode: null },
-      { id: "i5", list_id: "l-wish", name: "New PC", qty: null, status: "needed", discreet: false, created_by: "Chris", category: "Electronics", category_source: "ai", barcode: null }
+      { id: "i5", list_id: "l-wish", name: "New PC", qty: null, status: "needed", discreet: false, created_by: "Chris", category: "Electronics", category_source: "ai", barcode: null },
+      { id: "i6", list_id: "l-gifts", name: "Lego set", qty: null, status: "needed", discreet: false, created_by: "Agent", category: "Other", category_source: "local", barcode: null }
     ],
     history: [],
     prefs: [],
@@ -242,6 +244,54 @@ async function run(browserType, name) {
     if (!food.items.includes("Eggs") || !food.items.includes("Chicken")) fail("bootstrap items missing");
   }
 
+  const switcher = await page.evaluate(function () {
+    var tabs = Array.from(document.querySelectorAll("#list-switcher-scroller .tab")).map(function (t) {
+      var label = t.querySelector(".tab-name");
+      return { name: label ? label.textContent.trim() : (t.childNodes[0] && t.childNodes[0].textContent ? t.childNodes[0].textContent.trim() : t.textContent.trim()), kind: t.getAttribute("data-kind"), id: t.getAttribute("data-list"), active: t.classList.contains("active"), count: (t.querySelector(".n") || {}).textContent || "" };
+    });
+    return {
+      tabs: tabs,
+      discreet: !!document.getElementById("item-discreet"),
+      more: (document.getElementById("more-toggle") || {}).textContent || "",
+      add: !!document.getElementById("list-add-btn"),
+      moreBtn: !!document.getElementById("list-more-btn"),
+      listId: window.__lh && window.__lh.S && window.__lh.S.listId
+    };
+  });
+  if (switcher.discreet) fail("discreet checkbox still in the add form");
+  if (/discreet/i.test(switcher.more)) fail("more-toggle still mentions discreet: " + switcher.more);
+  if (!switcher.add || !switcher.moreBtn) fail("list add/more buttons missing");
+  const names = switcher.tabs.map(function (t) { return t.name.replace(/\d+$/, "").trim(); });
+  if (!names.includes("List") || !names.includes("Wishlist") || !names.includes("Gifts")) fail("switcher missing List/Wishlist/Gifts: " + JSON.stringify(switcher.tabs));
+  if (switcher.tabs.length !== 3) fail("expected 3 lists, got " + switcher.tabs.length);
+  if (switcher.listId !== "l-needs") fail("default list should be List, got " + switcher.listId);
+
+  await page.click('.tab[data-list="l-gifts"]');
+  await page.waitForFunction(function () {
+    return window.__lh && window.__lh.S && window.__lh.S.listId === "l-gifts";
+  }, null, { timeout: 4000 });
+  const giftsView = await page.evaluate(function () {
+    return {
+      listId: window.__lh.S.listId,
+      kind: window.__lh.S.kind,
+      names: Array.from(document.querySelectorAll("#items .item-name")).map(function (s) { return s.textContent.trim(); }),
+      placeholder: (document.getElementById("item-name") || {}).placeholder || "",
+      planHidden: !document.getElementById("plan-bar") || document.getElementById("plan-bar").classList.contains("hidden"),
+      wishItem: !!document.querySelector("#items .wish-item")
+    };
+  });
+  if (giftsView.listId !== "l-gifts") fail("Gifts tab did not select Gifts");
+  if (giftsView.kind !== "wish") fail("Gifts should use wish behavior, kind=" + giftsView.kind);
+  if (!giftsView.names.includes("Lego set")) fail("Gifts items missing: " + JSON.stringify(giftsView.names));
+  if (giftsView.names.includes("Eggs") || giftsView.names.includes("New PC")) fail("Gifts view leaked other lists: " + JSON.stringify(giftsView.names));
+  if (!giftsView.planHidden) fail("trip bar should hide on a wish list");
+  if (!giftsView.wishItem) fail("Gifts items should use wishlist item UI");
+
+  await page.click('.tab[data-list="l-needs"]');
+  await page.waitForFunction(function () {
+    return window.__lh && window.__lh.S && window.__lh.S.listId === "l-needs";
+  }, null, { timeout: 4000 });
+
   const chrome = await page.evaluate(function () {
     var menu = document.getElementById("menu-btn");
     var exp = document.getElementById("export-ai-btn");
@@ -294,7 +344,7 @@ async function run(browserType, name) {
   if (!/GET \/lists/.test(instructions)) fail("instructions missing GET /lists");
   if (!/^How to be a great List Hub helper/.test(instructions)) fail("instructions missing helper section");
   if (!/First connect/.test(instructions)) fail("instructions missing First connect near the top");
-  if (!/Add things the moment you mention them/.test(instructions) || !/Invite family so everyone shares one list/.test(instructions)) fail("instructions missing first-run bullets");
+  if (!/Add things the moment you mention them/.test(instructions) || !/Invite family so everyone shares the same lists/.test(instructions)) fail("instructions missing first-run bullets");
   if (!/first_run_brief/.test(instructions)) fail("instructions missing first_run_brief");
   if (!/Read before you write/.test(instructions)) fail("instructions missing read-before-write");
   if (!/Never use clear-done to empty a list/.test(instructions)) fail("instructions missing clear-done rule");

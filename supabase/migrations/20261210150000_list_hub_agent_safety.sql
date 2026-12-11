@@ -1,8 +1,8 @@
 -- Agent API safety / correctness (OpenAPI 1.9.0). One additive file for this
 -- PR: store-delete confirm, tighter possible_duplicates, import/check-off, and
--- the round-2/3 overlays (receipt scorer, dry-run fold, perf). Do not deploy
--- until the owner says yes. Do not edit 20261210140000 except its stale header
--- comment. This file is not applied on the live project yet.
+-- the round-2/3 overlays (receipt scorer, dry-run fold, perf). Applied and live
+-- on the dedicated project. Do not edit 20261210140000 except its stale header
+-- comment.
 --
 -- Security: hosted Supabase default-grants EXECUTE on new functions to anon and
 -- authenticated. REVOKE FROM PUBLIC alone is not enough. public.lh_agent_* stay

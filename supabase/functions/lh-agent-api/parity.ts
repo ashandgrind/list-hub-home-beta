@@ -974,9 +974,30 @@ export async function handleParity(c: ParityCtx): Promise<Response | null> {
     if (created.error) return rpcFail(c, created.error);
     const trip = created.data;
     const itemIds = Array.isArray(body?.item_ids) ? body.item_ids.map((id: unknown) => String(id)).filter((id: string) => UUID_RE.test(id)) : [];
+    const listIdsRaw = Array.isArray(body?.list_ids) ? body.list_ids.map((id: unknown) => String(id)).filter((id: string) => UUID_RE.test(id)) : [];
     if (itemIds.length > 80) return c.json(req, 400, { error: "limit", message: "item_ids is limited to 80." });
-    if (itemIds.length) {
-      const added = await addTripItems(c, trip.id, itemIds);
+    if (listIdsRaw.length > 30) return c.json(req, 400, { error: "limit", message: "list_ids is limited to 30." });
+    const fromLists: string[] = [];
+    if (listIdsRaw.length) {
+      const lists = await c.loadGroupLists(token);
+      const allowed = new Set(lists.map((row: { id: string }) => row.id));
+      for (const lid of listIdsRaw) {
+        if (!allowed.has(lid) || (token.list_id && token.list_id !== lid)) {
+          return c.json(req, 404, { error: "not_found", message: "No list with that id for this token." });
+        }
+      }
+      const { data: extras, error: le } = await c.hub
+        .from("items")
+        .select("id")
+        .in("list_id", listIdsRaw)
+        .eq("status", "needed");
+      if (le) throw le;
+      for (const row of extras || []) fromLists.push(row.id);
+    }
+    const combined = [...new Set([...itemIds, ...fromLists])];
+    if (combined.length > 80) return c.json(req, 400, { error: "limit", message: "A trip is limited to 80 items." });
+    if (combined.length) {
+      const added = await addTripItems(c, trip.id, combined);
       if (added.error) return c.json(req, added.error.code, added.error.body);
     }
     const items = await loadTripItems(c, trip.id);
@@ -1481,11 +1502,31 @@ async function loadTripItems(c: ParityCtx, tripId: string) {
       .order("created_at"));
   }
   if (error) throw error;
-  return (data || []).map((row: any) => ({
-    ...row,
-    item_removed: !!row.item_removed,
-    one_off: !row.item_id && !row.item_removed,
-  }));
+  const rows = data || [];
+  const itemIds = [...new Set(rows.map((row: any) => row.item_id).filter(Boolean))];
+  const listByItem: Record<string, { list_id: string | null; list_name: string | null }> = {};
+  if (itemIds.length) {
+    const { data: items } = await c.hub.from("items").select("id, list_id").in("id", itemIds);
+    const listIds = [...new Set((items || []).map((row: { list_id?: string }) => row.list_id).filter(Boolean))];
+    let listNames: Record<string, string> = {};
+    if (listIds.length) {
+      const { data: lists } = await c.hub.from("lists").select("id, name").in("id", listIds);
+      listNames = Object.fromEntries((lists || []).map((row: { id: string; name: string }) => [row.id, row.name]));
+    }
+    for (const it of items || []) {
+      listByItem[it.id] = { list_id: it.list_id || null, list_name: it.list_id ? listNames[it.list_id] || null : null };
+    }
+  }
+  return rows.map((row: any) => {
+    const extra = row.item_id ? listByItem[row.item_id] : null;
+    return {
+      ...row,
+      item_removed: !!row.item_removed,
+      one_off: !row.item_id && !row.item_removed,
+      list_id: extra ? extra.list_id : null,
+      list_name: extra ? extra.list_name : null,
+    };
+  });
 }
 
 async function addTripItems(c: ParityCtx, tripId: string, itemIds: string[]) {
@@ -1608,7 +1649,7 @@ export function mergeOpenApiPaths(paths: Record<string, unknown>) {
       patch: {
         tags: ["items"],
         summary: "Edit an item",
-        description: "Write tokens. Documented fields: name, quantity, note, store, discreet, section, subsection, barcode, target_price, preferred_source, product_links. Aliases: qty, notes, category.",
+        description: "Write tokens. Documented fields: name, quantity, note, store, discreet, section, subsection, barcode, target_price, preferred_source, product_links. Aliases: qty, notes, category. discreet is still accepted and stored (backward compatible); the app no longer shows a discreet toggle.",
         requestBody: { required: true, content: { "application/json": { schema: { $ref: "#/components/schemas/AddBody" } } } },
         responses: { ...ok, ...errs },
       },
@@ -1657,7 +1698,7 @@ export function mergeOpenApiPaths(paths: Record<string, unknown>) {
         parameters: [{ name: "include", in: "query", schema: { type: "string", enum: ["cancelled"] } }],
         responses: { "200": { description: "Trips", content: { "application/json": { schema: { $ref: "#/components/schemas/TripsResult" } } } }, "401": { $ref: "#/components/responses/Error" } },
       },
-      post: { tags: ["stores"], summary: "Start a trip", description: "Write tokens. Body { store, item_ids?, notes? }. created_by is the token label. List-scoped tokens can see trips they created even with no items.", requestBody: jsonBody("TripBody"), responses: { ...ok, ...errs } },
+      post: { tags: ["stores"], summary: "Start a trip", description: "Write tokens. Body { store, item_ids?, list_ids?, notes? }. item_ids may come from more than one list. Optional list_ids adds every needed item from those lists. Checking a trip item off updates it on its own list. created_by is the token label. List-scoped tokens can see trips they created even with no items. Existing single-list trips (item_ids from one list) keep working.", requestBody: jsonBody("TripBody"), responses: { ...ok, ...errs } },
     },
     "/trips/{id}": {
       get: { tags: ["stores"], summary: "One trip and its items", responses: { ...ok, ...errs } },
@@ -1667,12 +1708,12 @@ export function mergeOpenApiPaths(paths: Record<string, unknown>) {
       post: {
         tags: ["stores"],
         summary: "Add items to a trip",
-        description: "Body { item_ids } for list items, or { name, quantity? } for a one-off snag item not on the main list.",
+        description: "Body { item_ids } for list items (any lists this token can see), or { name, quantity? } for a one-off snag item not on a list. Checking off a list item updates that item on its own list.",
         requestBody: { required: true, content: { "application/json": { schema: { type: "object", properties: { item_ids: { type: "array", items: { type: "string", format: "uuid" } }, name: { type: "string" }, quantity: { type: "string" }, qty: { type: "string" } } } } } },
         responses: { ...ok, ...errs },
       },
     },
-    "/trips/{id}/items/{tid}/check": { post: { tags: ["stores"], summary: "Toggle a trip item checked", responses: { ...ok, ...errs } } },
+    "/trips/{id}/items/{tid}/check": { post: { tags: ["stores"], summary: "Toggle a trip item checked", description: "If the row has an item_id, the item is marked checked on its own list. Works when the trip mixed items from several lists.", responses: { ...ok, ...errs } } },
     "/trips/{id}/complete": { post: { tags: ["stores"], summary: "Finish a trip", description: "Checked trip items are marked bought. Credits the token label on purchases.", responses: { ...ok, ...errs } } },
     "/trips/{id}/cancel": { post: { tags: ["stores"], summary: "Cancel a trip", responses: { ...ok, ...errs } } },
     "/items/{id}/finds": {

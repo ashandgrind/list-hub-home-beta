@@ -134,7 +134,7 @@ async function run(tag, viewport, touch, newLabel) {
       ["mentions GET /", /^GET \/$/m.test(text)],
       ["helper section is first", /^How to be a great List Hub helper/.test(text)],
       ["First connect is near the top", /^How to be a great List Hub helper[^\n]*\n/.test(text) && /First connect/.test(text)],
-      ["first-run brief bullets", /Add things the moment you mention them/.test(text) && /Invite family so everyone shares one list/.test(text) && /Which do you want first/.test(text)],
+      ["first-run brief bullets", /Add things the moment you mention them/.test(text) && /Invite family so everyone shares the same lists/.test(text) && /Which do you want first/.test(text)],
       ["mentions first_run_brief", /first_run_brief/.test(text)],
       ["examples of things to say", /add milk and eggs/.test(text) && /plan my Costco run/.test(text)],
       ["base URL once, then relative paths", (text.match(/https?:\/\/\S+\/lh-agent-api/g) || []).length === 1],
