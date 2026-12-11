@@ -46,10 +46,12 @@ try {
     assert(me.json.token && me.json.group, "me missing token/group");
   });
 
-  await check("openapi 1.10.0 lists new household paths and no token management", async () => {
+  await check("openapi 1.11.0 lists new household paths and no token management", async () => {
     const r = await fetch(`${s.apiBase}/openapi.json`).then((x) => x.json());
-    assert(r.info.version === "1.10.0", `version ${r.info.version}`);
+    assert(r.info.version === "1.11.0", `version ${r.info.version}`);
     assert(r.paths["/recents"], "missing path /recents");
+    assert(r.paths["/find-requests"], "missing path /find-requests");
+    assert(r.paths["/me/webhook"], "missing path /me/webhook");
     for (const p of ["/areas", "/trips", "/members", "/invites", "/history", "/lookup", "/recipes/import", "/items/{id}", "/items/batch"]) {
       assert(r.paths[p], `missing path ${p}`);
     }
@@ -174,6 +176,8 @@ try {
     assert(req.status === 200 && req.json.find_request.status === "pending", `freq ${JSON.stringify(req.json)}`);
     const paused = await api(`/items/${IDS.wishItem}/find-request/pause`, { method: "POST" });
     assert(paused.status === 200 && paused.json.find_request.status === "paused", `pause ${JSON.stringify(paused.json)}`);
+    const openReqs = await api("/find-requests?due=0&status=open");
+    assert(openReqs.status === 200 && Array.isArray(openReqs.json.find_requests), `list ${JSON.stringify(openReqs.json)}`);
   });
 
   await check("history, repurchase, prefs, recipe import", async () => {

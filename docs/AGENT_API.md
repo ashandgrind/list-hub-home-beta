@@ -27,7 +27,7 @@ Eval fixture for how models follow this: [`tests/agent-eval/prompts.json`](../te
 
 Tokens are created in the app: **Menu > AI agents**. The plaintext token is shown **once**. Only a SHA-256 hash is stored. Each token has a **label** (defaults to its name). Items the token adds show that label as who added them, and a group member can tap the label in Menu > AI agents to rename it. Renaming relabels items the token already added, because the app shows the token's current label.
 
-Tables live in schema `list_hub`. OpenAPI version: `1.10.0`. Setup from zero: [HANDOFF.md](HANDOFF.md).
+Tables live in schema `list_hub`. OpenAPI version: `1.11.0`. Setup from zero: [HANDOFF.md](HANDOFF.md).
 
 The app shows **every open list** in the group (List, Wishlist, Gifts, and any list an agent creates). `GET /lists` is the catalog. `GET /list` without `list_id` still returns grocery items from every grocery list; `GET /wishlist` does the same for wish lists. Pass `list_id` when you mean one list.
 
@@ -37,7 +37,7 @@ Phase one adds invite-only signup (self-serve is behind a flag, default off), se
 
 Merging to `main` deploys the front end only (Vercel). Migrations and edge functions are `supabase` CLI on the dedicated project.
 
-1. Apply `supabase/migrations/` (`supabase db push`) on the empty project. That set is complete, including `20261210140000_list_hub_agent_fixes.sql` and `20261210150000_list_hub_agent_safety.sql` (OpenAPI 1.9.0; **applied and live**). Apply the matching app and `lh-agent-api` together with the schema they need. There is no degrade path if the schema is missing.
+1. Apply `supabase/migrations/` (`supabase db push`) on the empty project. That set is complete through `20261210150000_list_hub_agent_safety.sql` (**applied and live**). `20261211120000_list_hub_find_webhooks.sql` (OpenAPI 1.11.0) is the next file; it is unapplied on production — apply only when the owner says yes. Apply the matching app and `lh-agent-api` together with the schema they need. There is no degrade path if the schema is missing.
 
 2. Deploy the edge function with **JWT verification OFF**. Auth is the `lh_` bearer token, checked with the service role.
 
@@ -212,7 +212,10 @@ Recently checked items (time, trip, store). Includes list check-offs, not only t
 ### Finds, history, prefs, lookup, recipes, import
 
 - `GET|POST /items/{id}/finds`, `POST /items/{id}/finds/{fid}/remove`
+- `GET /find-requests` (due/open research jobs for this group). Poll this on a schedule if the token has no webhook. Listing a due job stamps `fetched_at`.
 - `GET|POST /items/{id}/find-request`, pause/resume/cancel
+- `POST /find-requests/{id}/ack` (picked up), `POST /find-requests/{id}/complete` `{ "summary" }` (calls `lh_complete_find_run`: once becomes done; daily/weekly stay active with `next_run_at`)
+- Optional webhook: `PUT /me/webhook` `{ "url": "https://..." }` (group-wide write). Returns the HMAC secret **once**. `DELETE /me/webhook` clears it. On find-request created or resumed, List Hub POSTs `{ event, id, created_at, group_id, find_request }` (no secrets, no emails) with `X-List-Hub-Event`, `X-List-Hub-Timestamp`, and `X-List-Hub-Signature: sha256=<hex of HMAC-SHA256(secret, timestamp + "." + body)>`. HTTPS only; private/loopback/link-local/metadata IPs are rejected. Delivery is async (queued in Postgres, processed by `lh-agent-api`, a couple of retries with backoff) and never blocks the member's Start search. Agents that cannot receive webhooks (for example the consumer Claude app) should poll `GET /find-requests`.
 - `GET /history?limit=50`, `GET /repurchase`, `GET /possible-duplicates?name=`, `POST /repurchase/signal`, `POST|DELETE /repurchase/{item}/snooze`, `POST|DELETE /repurchase/{item}/never`. History `limit` is up to 200; pass `before=` (`next_before` from the previous page) for the next page. Repurchase rows include `due`, `on_list`, `nudge`, `never_ask`, `stale`, and `aliases` (not `possible_duplicates`). A nudge needs at least 3 purchases (2 gaps). It stops when days since last buy is more than about 3× the interval or 45 days, whichever is larger. `GET /possible-duplicates?name=X` compares **one** name against the group's names (pg_trgm `similarity()` on precomputed normalized names plus a generic-token stoplist: `kids`, `paper`, `organic`, `whole`, ...). A strict superset with a distinguishing head noun or brand is not suggested (Kids Motrin vs Kids Tylenol, butter vs Peanut butter, Paper towels vs Toilet paper, Chicken vs Chicken feed). Hyphen and word-order twins are (`Pull ups` vs `Pull-ups`, `Greek yogurt nonfat plain` vs `Nonfat plain Greek yogurt`). Informational only; never auto-merge. Call it before suggesting a merge. Ask the user, then `POST /aliases { "from", "to" }`. Last bought and "usually lasts" use `purchased_at`, not insert time. List-scoped tokens only see names on that list. History is purchases whose `item_id` is on that list. Snooze and never-ask are **group-wide write** (same as aliases); a one-list token gets `403`.
 - `GET /aliases`, `POST /aliases` `{ "from", "to" }` (write, group-wide; list-scoped tokens get `403` on POST/DELETE), `DELETE /aliases/{from}`. Aliases map one name key to a canonical name. Repurchase stats, last-bought, recents, and import matching follow them. List-scoped `GET /aliases` only returns aliases whose from or to name is on that list.
 - `POST /purchases/import` `{ "rows": [{ "item", "store", "purchased_at", "qty?", "price?", "order_ref?", "item_id?" }], "dry_run?", "skip?" }` (max 200). Write, group-wide only (`403` for list-scoped tokens). `qty` may be a string with a unit (`1.90 lb`, `2 ct`) and is stored as `qty_num` plus `qty_unit`. When a row maps to an item, the purchase copies that item's `category` / `subsection`. `price` may be `0`. `order_ref` may be a store-plus-datetime string (max 200). A bare date `YYYY-MM-DD` is noon in `America/Chicago`. Auto-match is an exact normalized key or an alias only; otherwise pass `item_id`. Contains/fuzzy is not used to auto-match. Unmatched rows still write purchase history (no list item, no `item_prefs` row) and include `suggestions` (token overlap, same as main; never auto-match). **TODO:** better receipt matching (head-noun, brand/synonym, IDF) comes in a later PR. **Idempotency:** unique on `(group_id, order_ref, receipt_key)` where `receipt_key` is the normalized **receipt name** (not the matched `item_id`, not `purchased_at`), **only when `order_ref` is set**. Re-sending that same triple skips. Rows without `order_ref` are **not** idempotent; the response `warnings` array says so. Duplicate lines of the same receipt name in one order are summed before insert. Different receipt names that map to the same `item_id` in one order become **one purchase with summed qty/price only when qty units match**; if units differ they stay separate rows. Re-sending folded names also skips. `dry_run` reports the same `imported` / `merged` / `skipped` counts as a real run (and per-row `would_import` / `would_merge`) without writing. Per-row errors go in `rejected`; valid rows still write unless `dry_run`. `skip` is capped at 50. Does **not** create `item_prefs` or set `preferred_store_id`. Does **not** check items off the current list.
@@ -235,7 +238,10 @@ No foreign keys, so the log outlives the item, list, and token. RLS: group membe
 | RPC | Returns |
 | --- | --- |
 | `lh_create_agent_token(name text, p_capability text default write, p_list_id uuid default null, p_group_id uuid default null)` | `{ id, name, label, token, capability, list_id, created_at, created_by }`. **Token only this once**. Pass `p_group_id` so a stale tab cannot mint a token for a different group. One-argument call still creates a group-wide write token. |
-| `lh_list_agent_tokens()` | `[{ id, name, label, created_by, created_at, last_used_at, revoked_at, capability, list_id, list_name }]` (active only). `capability`, `list_id`, and `list_name` tell you whether the token is read-only and whether it is locked to one list. |
+| `lh_list_agent_tokens()` | `[{ id, name, label, created_by, created_at, last_used_at, revoked_at, capability, list_id, list_name, webhook_url, webhook_configured, webhook_last_ok, webhook_last_attempt_at, webhook_last_status_code, webhook_last_error }]` (active only). Never returns the webhook secret. |
+| `lh_set_agent_webhook(p_token_id uuid, p_url text)` | `{ ok, id, url, secret, warning }`. **Secret only this once**. https only; private addresses refused. |
+| `lh_clear_agent_webhook(p_token_id uuid)` | `{ ok, id, cleared }` |
+| `lh_claim_find_request(p_request_id uuid, p_token_id uuid default null)` | stamps `fetched_at` on a pending/active request |
 | `lh_rename_agent_token(id uuid, label text)` | `{ ok, id, name, label }` (label 1 to 80 chars) |
 | `lh_agent_token_labels()` | `{ "<token id>": "<label>" }` for every token in the group, revoked included (so old items keep their label) |
 | `lh_revoke_agent_token(id uuid)` | `{ ok, id, revoked_at }` |
@@ -260,8 +266,8 @@ Deprecated aliases (`lh_create_own_household`, `lh_my_households`, `lh_set_activ
 ## Who added it (labels)
 
 - Member adds: the member's display name (Chris, Ellen).
-- Token adds: a short **via** label, e.g. `via Shopping Buddy` (the token's current label, shortened).
-- Shopping Buddy bot (service role, no token): `via Shopping Buddy`. Also the fallback when a token label cannot be loaded.
+- Token adds: a short **via** label, e.g. `via Grok Bot` (the token's current label, shortened).
+- Service role with no token: `via AI` (or the stored `created_by`). Also the fallback when a token label cannot be loaded. Historical rows may still say Shopping Buddy.
 
 ## Token format and scope
 

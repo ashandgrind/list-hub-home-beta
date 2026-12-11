@@ -17,8 +17,9 @@ PR #17 and PR #18 are merged. Production runs on the dedicated Supabase project 
    - `supabase/migrations/20261210130000_list_hub_recents_trips_aisles.sql`
    - `supabase/migrations/20261210140000_list_hub_agent_fixes.sql`
    - `supabase/migrations/20261210150000_list_hub_agent_safety.sql` (applied and live)
+   - `supabase/migrations/20261211120000_list_hub_find_webhooks.sql` (OpenAPI 1.11.0; unapplied on production — apply only when the owner says yes)
 
-   These build the whole schema on an empty project (tables, RLS, `lh_*` RPCs and views, invite-only, groups, Kroger location setting). Historical incrementals live in `supabase/migrations-archive/` and must not be applied to a new project.
+   These build the whole schema on an empty project (tables, RLS, `lh_*` RPCs and views, invite-only, groups, Kroger location setting, optional agent webhooks). Historical incrementals live in `supabase/migrations-archive/` and must not be applied to a new project. Do not apply `20261211120000` to production until the owner says yes.
 4. Deploy edge functions (JWT verification as in `supabase/config.toml`):
 
    ```bash

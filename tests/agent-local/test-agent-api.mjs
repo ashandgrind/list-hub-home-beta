@@ -119,10 +119,10 @@ try {
     assert(!("qty" in r.json.item) && !("notes" in r.json.item) && !("category" in r.json.item), `legacy fields ${JSON.stringify(r.json.item)}`);
   });
 
-  await check("fallback: a service-role insert with no token is still Shopping Buddy", async () => {
+  await check("fallback: a service-role insert with no token is Assistant", async () => {
     const r = await rest("/lh_items", { method: "POST", body: { list_id: IDS.needs, name: "Bot item" }, prefer: "return=representation" });
     assert(r.status === 201, `insert -> ${r.status} ${JSON.stringify(r.json)}`);
-    assert(r.json[0].created_by === "Shopping Buddy" && r.json[0].added_by_kind === "assistant", `row ${JSON.stringify(r.json[0])}`);
+    assert(r.json[0].created_by === "Assistant" && r.json[0].added_by_kind === "assistant", `row ${JSON.stringify(r.json[0])}`);
   });
 
   await check("lockdown: anon and authenticated cannot execute lh_agent_* (except token_labels for members)", async () => {
@@ -153,7 +153,7 @@ try {
 
   await check("openapi: version bumped and add body documents quantity/store/note", async () => {
     const r = await fetch(`${s.apiBase}/openapi.json`).then((x) => x.json());
-    assert(r.info.version === "1.10.0", `version ${r.info.version}`);
+    assert(r.info.version === "1.11.0", `version ${r.info.version}`);
     const props = Object.keys(r.components.schemas.AddBody.properties);
     assert(["name", "quantity", "store", "note"].every((k) => props.includes(k)), `AddBody has ${props}`);
     const tripProps = Object.keys((r.components.schemas.TripBody && r.components.schemas.TripBody.properties) || {});

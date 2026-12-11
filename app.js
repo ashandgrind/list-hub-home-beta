@@ -78,7 +78,7 @@ function lhAuthRedirect() {
         if (e.added_by_kind === "unknown") return "";
         var t = String(e.created_by || "").trim();
         if (!t || /^unknown$/i.test(t)) return "";
-        if (e.added_by_kind === "assistant" || /shopping\s*buddy/i.test(t) || /^assistant$/i.test(t)) return "Shopping Buddy";
+        if (/^assistant$/i.test(t)) return "AI";
         if (/^chris$/i.test(t)) return "Chris";
         if (/^ellen$/i.test(t)) return "Ellen";
         return titleCaseLabel(t)
@@ -87,7 +87,7 @@ function lhAuthRedirect() {
     function shortActorLabel(label) {
         var t = String(label || "").trim();
         if (!t) return "";
-        if (/shopping\s*buddy/i.test(t) || /^assistant$/i.test(t)) return "Shopping Buddy";
+        if (/^assistant$/i.test(t)) return "AI";
         var words = t.split(/\s+/);
         if (t.length > 22 && words.length > 2) t = words.slice(0, 2).join(" ");
         return titleCaseLabel(t)
@@ -96,7 +96,7 @@ function lhAuthRedirect() {
     function actorPhrase(e) {
         var label = adderLabel(e);
         if (!label) return "";
-        if (e && (e.added_by_token_id || e.added_by_kind === "assistant" || /shopping\s*buddy/i.test(label))) {
+        if (e && (e.added_by_token_id || e.added_by_kind === "assistant")) {
             return "via " + shortActorLabel(label)
         }
         return label
@@ -237,24 +237,42 @@ function lhAuthRedirect() {
     }
 
     function requestIsOpen(e) {
-        return e && ("pending" === e.status || "active" === e.status || "paused" === e.status)
+        return window.LHFindStatus ? LHFindStatus.isOpen(e) : e && ("pending" === e.status || "active" === e.status || "paused" === e.status)
+    }
+
+    function connectedAgents() {
+        return (w.agentTokens || []).filter(function(t) {
+            return t && !t.revoked_at
+        })
     }
 
     function requestStatusLine(e) {
-        if (!e) return "Shopping Buddy is not searching this item.";
-        var t = e.last_run_at ? relTime(e.last_run_at) : "",
-            n = e.next_run_at ? relWhen(e.next_run_at) : "";
-        if ("cancelled" === e.status) return "Search stopped.";
-        if ("done" === e.status) return "One-time search finished" + (t ? " " + t : "") + ".";
-        if ("paused" === e.status) return "Paused · was searching " + freqPhrase(e.frequency) + (t ? " · last run " + t : "") + ".";
-        if ("pending" === e.status && !e.last_run_at) return "once" === e.frequency ? "Queued — Shopping Buddy will search once shortly." : "Queued — searching " + freqPhrase(e.frequency) + " starting shortly.";
-        var i = ["Searching " + freqPhrase(e.frequency)];
-        return t && i.push("last run " + t), n && "done" !== e.status && i.push("next run " + n), i.join(", ")
+        return window.LHFindStatus ? LHFindStatus.requestStatusLine(e, connectedAgents()) : (e ? "Search is on." : "No agent is searching this item.")
     }
 
     function requestBadge(e) {
-        if (!requestIsOpen(e)) return "";
-        return "paused" === e.status ? "Paused" : "once" === e.frequency ? "Finding" : "daily" === e.frequency ? "Daily" : "Weekly"
+        return window.LHFindStatus ? LHFindStatus.requestBadge(e) : ""
+    }
+
+    function kickFindWebhooks(requestId) {
+        try {
+            var cfg = window.LH_CONFIG || {},
+                sess = w.session;
+            if (!cfg.supabaseUrl || !sess || !sess.access_token || !requestId) return;
+            fetch(String(cfg.supabaseUrl).replace(/\/$/, "") + "/functions/v1/lh-agent-api/webhooks/deliver", {
+                method: "POST",
+                headers: {
+                    Authorization: "Bearer " + sess.access_token,
+                    apikey: cfg.supabaseAnonKey || "",
+                    "Content-Type": "application/json"
+                },
+                body: JSON.stringify({
+                    find_request_id: requestId,
+                    group_id: hhId()
+                }),
+                keepalive: !0
+            }).catch(function() {})
+        } catch (err) {}
     }
 
     async function loadTokenLabels() {
@@ -286,6 +304,10 @@ function lhAuthRedirect() {
             })
         } catch (e) {}
         await loadTokenLabels();
+        try {
+            var listedTok = await _().rpc("lh_list_agent_tokens");
+            if (!listedTok.error && Array.isArray(listedTok.data)) w.agentTokens = listedTok.data
+        } catch (e) {}
         try {
             var hh = await _().from("lh_groups").select("id,name").limit(1);
             if (hh.error) hh = await _().from("lh_households").select("id,name").limit(1);
@@ -358,7 +380,7 @@ function lhAuthRedirect() {
         U('<div class="modal-top"><strong>' + h(e.name) + '</strong><button class="btn ghost sm" data-close>Close</button></div><div class="detail-head">' + p("Category", h((catOf(e).emoji || "📦") + " " + catOf(e).label)) + p("Added", h(c || "—") + (o ? " · " + h(o) : " · adder unknown")) + (i ? p("Preferred store", h(i.name)) : "") + (e.preferred_source ? p("Preferred source", h(e.preferred_source)) : "") + "</div>" + (n ? '<div class="deal-card"><div class="deal-price">Best find · $' + h(money(n.price)) + '</div><div class="deal-sub">' + h(n.title) + (n.source ? " · " + h(n.source) : "") + "</div>" + (d ? '<div class="deal-cmp">' + h(d) + "</div>" : "") + (n.url ? '<a class="deal-link" href="' + h(n.url) + '" target="_blank" rel="noopener">Open listing</a>' : "") + "</div>" : null != e.target_price ? '<div class="deal-card muted">No priced finds yet. Target $' + h(money(e.target_price)) + ".</div>" : '<div class="deal-card muted">No finds yet — log a deal below.</div>') + reqHtml + '<form id="wish-edit" class="wish-form"><label class="field"><span>Notes / description</span><textarea id="wish-notes" rows="3" placeholder="What you want, size, must-haves…">' + h(e.notes || "") + '</textarea></label><label class="field"><span>Target price (USD)</span><input id="wish-price" inputmode="decimal" enterkeyhint="done" placeholder="e.g. 400" value="' + h(null != e.target_price ? String(e.target_price) : "") + '"></label><label class="field"><span>Preferred store</span><select id="wish-store" class="sel">' + ee(e.preferred_store_id) + '</select></label><label class="field"><span>Preferred source / seller</span><input id="wish-source" placeholder="Amazon, eBay, FB Marketplace…" value="' + h(e.preferred_source || "") + '"></label><label class="field"><span>Product links <small>(one per line, optional “Label URL”)</small></span><textarea id="wish-links" rows="3" placeholder="https://…">' + h(formatLinks(e.product_links)) + "</textarea></label>" + (links.length ? '<div class="link-list">' + links.map(function(e) {
             return '<a href="' + h(e.url) + '" target="_blank" rel="noopener">' + h(e.label || e.url) + "</a>"
         }).join("") + "</div>" : "") + '<button class="btn primary" type="submit" id="wish-save">Save details</button></form><div class="finds-block"><div class="group-title"><span>Finds · ' + t.length + "</span></div>" + (t.length ? t.map(function(e) {
-            var t = e.found_by_kind === "assistant" || /shopping\s*buddy/i.test(e.found_by || "") ? "Shopping Buddy" : e.found_by && !/^unknown$/i.test(e.found_by) ? e.found_by : "",
+            var t = e.found_by && !/^unknown$/i.test(e.found_by) ? e.found_by : e.found_by_kind === "assistant" ? "AI" : "",
                 n = e.found_at ? new Date(e.found_at) : null,
                 a = n && !isNaN(n) ? n.toLocaleString(undefined, {
                     month: "short",
@@ -367,7 +389,7 @@ function lhAuthRedirect() {
                     minute: "2-digit"
                 }) : "";
             return '<article class="find-card" data-find="' + e.id + '"><div class="find-top"><strong>' + h(e.title) + "</strong>" + (null != e.price ? '<span class="find-price">$' + h(money(e.price)) + "</span>" : "") + '</div><div class="item-meta">' + (e.source ? '<span class="badge">' + h(e.source) + "</span>" : "") + (e.condition ? '<span class="badge">' + h(e.condition) + "</span>" : "") + (t ? '<span class="badge who">' + h(t) + "</span>" : "") + (a ? '<span class="badge">' + h(a) + "</span>" : "") + "</div>" + (e.notes ? '<p class="find-notes">' + h(e.notes) + "</p>" : "") + '<div class="find-actions">' + (e.url ? '<a class="btn sm" href="' + h(e.url) + '" target="_blank" rel="noopener">Open</a>' : "") + '<button type="button" class="btn ghost sm" data-delfind="' + e.id + '">Remove</button></div></article>'
-        }).join("") : '<p class="hint">Nothing logged yet. Add a listing you or Shopping Buddy found.</p>') + '<form id="find-add" class="wish-form"><div class="group-title"><span>Log a find</span></div><label class="field"><span>Title</span><input id="find-title" required placeholder="Listing title" enterkeyhint="next"></label><div class="find-grid"><label class="field"><span>Price</span><input id="find-price" inputmode="decimal" placeholder="0.00"></label><label class="field"><span>Condition</span><select id="find-cond" class="sel"><option value="">—</option><option value="new">New</option><option value="used">Used</option><option value="refurb">Refurb</option></select></label></div><label class="field"><span>Source / seller</span><input id="find-source" placeholder="Amazon, eBay, FB Marketplace, Best Buy…"></label><label class="field"><span>URL</span><input id="find-url" inputmode="url" autocomplete="off" placeholder="https://"></label><label class="field"><span>Notes</span><input id="find-notes" placeholder="Optional"></label><button class="btn accent" type="submit">Add find</button></form></div>');
+        }).join("") : '<p class="hint">Nothing logged yet. Add a listing you or a connected AI found.</p>') + '<form id="find-add" class="wish-form"><div class="group-title"><span>Log a find</span></div><label class="field"><span>Title</span><input id="find-title" required placeholder="Listing title" enterkeyhint="next"></label><div class="find-grid"><label class="field"><span>Price</span><input id="find-price" inputmode="decimal" placeholder="0.00"></label><label class="field"><span>Condition</span><select id="find-cond" class="sel"><option value="">—</option><option value="new">New</option><option value="used">Used</option><option value="refurb">Refurb</option></select></label></div><label class="field"><span>Source / seller</span><input id="find-source" placeholder="Amazon, eBay, FB Marketplace, Best Buy…"></label><label class="field"><span>URL</span><input id="find-url" inputmode="url" autocomplete="off" placeholder="https://"></label><label class="field"><span>Notes</span><input id="find-notes" placeholder="Optional"></label><button class="btn accent" type="submit">Add find</button></form></div>');
         var m = l("#wish-store");
         m && m.addEventListener("change", async function() {
             if ("__add__" === this.value) {
@@ -467,7 +489,9 @@ function lhAuthRedirect() {
         }, i || {});
         var s = await _().from("lh_find_requests").update(o).eq("id", t.id).select("*").single();
         if (s.error) return g(s.error.message, !0);
-        rememberRequest(s.data), se(), f("paused" === n ? "Search paused" : "pending" === n ? "Search resumed" : "Search stopped"), openWish(e)
+        rememberRequest(s.data), se(), f("paused" === n ? "Search paused" : "pending" === n ? "Search resumed" : "Search stopped");
+        if ("pending" === n) kickFindWebhooks(s.data && s.data.id);
+        openWish(e)
     }
 
     function openFindOptions(e) {
@@ -476,14 +500,42 @@ function lhAuthRedirect() {
             i = n && n.frequency || "once",
             o = n && null != n.max_price ? String(n.max_price) : "",
             s = n && n.condition_pref || "any",
-            c = n && n.notes || "";
-        U('<div class="modal-top"><strong>Find options</strong><button class="btn ghost sm" data-close>Close</button></div><p class="hint">Ask Shopping Buddy to look for “' + h(e.name) + '”. Once now runs as soon as the assistant polls; Daily and Weekly keep searching.</p><form id="find-opts" class="wish-form"><div class="field"><span>How often</span><div class="freq-row" id="find-freq">' + [["once", "Once now"], ["daily", "Daily"], ["weekly", "Weekly"]].map(function(e) {
+            c = n && n.notes || "",
+            agents = (window.LHFindStatus ? LHFindStatus.connectedWriteAgents(connectedAgents()) : connectedAgents()),
+            statusNow = requestStatusLine(n || t),
+            intro = window.LHFindStatus ? LHFindStatus.sheetIntro(e.name, connectedAgents(), n && n.assigned_token_id) : "",
+            noAgent = !agents.length,
+            assignedPick = n && n.assigned_token_id || (1 === agents.length ? agents[0].id : "");
+        var agentPickHtml = noAgent ? "" : '<div class="field"><span>Who should search</span><div class="freq-row agent-pick" id="find-agent">' +
+            (agents.length > 1 ? '<button type="button" class="chip-btn' + (assignedPick ? "" : " on") + '" data-agent="">Any connected agent</button>' : "") +
+            agents.map(function(tok) {
+                var label = window.LHFindStatus ? LHFindStatus.agentDisplayName(tok) : (tok.label || tok.name);
+                return '<button type="button" class="chip-btn' + (assignedPick === tok.id ? " on" : "") + '" data-agent="' + h(tok.id) + '">' + h(label) + "</button>"
+            }).join("") + "</div></div>";
+        U('<div class="modal-top"><strong>Find options</strong><button class="btn ghost sm" data-close>Close</button></div>' +
+            (n || t ? '<p class="req-status find-sheet-status">' + h(statusNow) + "</p>" : "") +
+            '<p class="hint" id="find-sheet-intro">' + h(intro) + "</p>" +
+            (noAgent ? '<p class="hint"><button type="button" class="btn primary" id="find-goto-agents">Connect an AI in Menu</button></p>' : "") +
+            '<form id="find-opts" class="wish-form"' + (noAgent ? " hidden" : "") + ">" + agentPickHtml +
+            '<div class="field"><span>How often</span><div class="freq-row" id="find-freq">' + [["once", "Once now"], ["daily", "Daily"], ["weekly", "Weekly"]].map(function(e) {
             return '<button type="button" class="chip-btn' + (e[0] === i ? " on" : "") + '" data-freq="' + e[0] + '">' + e[1] + "</button>"
         }).join("") + '</div></div><label class="field"><span>Max price (optional)</span><input id="find-max" inputmode="decimal" enterkeyhint="next" placeholder="e.g. 400" value="' + h(o) + '"></label><div class="field"><span>Condition</span><div class="freq-row" id="find-condpref">' + [["any", "Any"], ["new", "New"], ["used", "Used"]].map(function(e) {
             return '<button type="button" class="chip-btn' + (e[0] === s ? " on" : "") + '" data-cond="' + e[0] + '">' + e[1] + "</button>"
-        }).join("") + '</div></div><label class="field"><span>Notes for Shopping Buddy</span><textarea id="find-req-notes" rows="3" placeholder="Size, must-haves, avoid…">' + h(c) + '</textarea></label><button class="btn primary" type="submit">' + (n ? "Update search" : "Start search") + "</button></form>");
+        }).join("") + '</div></div><label class="field"><span>Notes for the agent</span><textarea id="find-req-notes" rows="3" placeholder="Size, must-haves, avoid…">' + h(c) + '</textarea></label><button class="btn primary" type="submit">' + (n ? "Update search" : "Start search") + "</button></form>");
         var freqPick = i,
-            condPick = s;
+            condPick = s,
+            agentPick = assignedPick;
+        l("#find-goto-agents") && (l("#find-goto-agents").onclick = function() {
+            openAgentSettings()
+        });
+        u("#find-agent [data-agent]").forEach(function(btn) {
+            btn.onclick = function() {
+                agentPick = btn.getAttribute("data-agent") || "";
+                u("#find-agent [data-agent]").forEach(function(t) {
+                    t.classList.toggle("on", t === btn)
+                })
+            }
+        });
         u("#find-freq [data-freq]").forEach(function(e) {
             e.onclick = function() {
                 freqPick = e.dataset.freq, u("#find-freq [data-freq]").forEach(function(t) {
@@ -498,25 +550,33 @@ function lhAuthRedirect() {
                 })
             }
         });
-        l("#find-opts").onsubmit = async function(t) {
-            t.preventDefault();
-            var n = l("#find-max").value.trim(),
-                i = "" === n ? null : Number(n.replace(/[$,]/g, ""));
-            if (n && !isFinite(i)) return f("Max price should be a number");
-            var o = {
+        var form = l("#find-opts");
+        form && (form.onsubmit = async function(ev) {
+            ev.preventDefault();
+            if (noAgent) return f("Connect an AI agent in Menu first.");
+            var maxRaw = l("#find-max").value.trim(),
+                maxN = "" === maxRaw ? null : Number(maxRaw.replace(/[$,]/g, ""));
+            if (maxRaw && !isFinite(maxN)) return f("Max price should be a number");
+            var row = {
                 item_id: e.id,
                 group_id: hhId(),
                 frequency: freqPick,
-                max_price: i,
+                max_price: maxN,
                 condition_pref: condPick && "any" !== condPick ? condPick : "any",
                 notes: l("#find-req-notes").value.trim() || null,
-                status: "pending"
+                status: "pending",
+                next_run_at: (new Date).toISOString(),
+                assigned_token_id: agentPick || null
             };
             this.querySelector("[type=submit]").disabled = !0;
-            var s = await _().from("lh_find_requests").insert(o).select("*").single();
-            if (this.querySelector("[type=submit]").disabled = !1, s.error) return g(s.error.message, !0);
-            rememberRequest(s.data), se(), N(), f("once" === freqPick ? "Shopping Buddy will search once" : "Searching " + freqPhrase(freqPick)), openWish(e)
-        }
+            var inserted = await _().from("lh_find_requests").insert(row).select("*").single();
+            this.querySelector("[type=submit]").disabled = !1;
+            if (inserted.error) return g(inserted.error.message, !0);
+            rememberRequest(inserted.data), se(), N();
+            kickFindWebhooks(inserted.data && inserted.data.id);
+            f(window.LHFindStatus ? LHFindStatus.startSearchToast(freqPick, connectedAgents(), agentPick || null) : "Search started");
+            openWish(e)
+        })
     }
 
     function f(t, n) {
@@ -674,6 +734,7 @@ function lhAuthRedirect() {
         findsByItem: {},
         findRequests: [],
         reqByItem: {},
+        agentTokens: [],
         loadedAt: 0,
         pending: null
     };
@@ -3148,6 +3209,7 @@ function lhAuthRedirect() {
                 "- \"mark the milk bought\": GET /list, find the id of the item whose name matches (check the name before you use the id), POST /items/{id}/status with {\"status\":\"bought\"}.",
                 "- \"invite Ellen, ellen@example.com\": POST /invites with email and display_name. Show the lhi_ token once, in full, and tell them to share it with Ellen yourself. You did not email her.",
                 "- \"set up Kroger aisles\": GET /me first. If kroger_aisles.enabled is true, say so. If not, ask for their Kroger location id. Only PUT /kroger-aisles once they give it.",
+                "- \"look for a camping chair under $40\": GET /find-requests (due jobs for this group). For each, research using item_name, max_price, condition, notes. POST /items/{id}/finds for each listing, then POST /find-requests/{id}/complete with a short summary. POST /find-requests/{id}/ack if you picked it up but are still looking. If this token has a webhook, List Hub POSTs find_request.created and find_request.resumed when someone starts or resumes a search. If it does not, poll GET /find-requests on a schedule or when the user opens a chat. PUT /me/webhook { \"url\" } (group-wide write) sets an https wake URL and returns the HMAC secret once.",
                 "",
                 "How to answer",
                 "- Lead with the result in one or two sentences. Keep it under about 80 words unless you are showing a list.",
@@ -3208,9 +3270,13 @@ function lhAuthRedirect() {
                 "GET /items/{id}/finds",
                 "POST /items/{id}/finds   { \"title\": \"...\", \"price?\": 0 }",
                 "POST /items/{id}/finds/{fid}/remove",
+                "GET /find-requests   due jobs (poll if you have no webhook)",
                 "GET /items/{id}/find-request",
                 "POST /items/{id}/find-request   { \"frequency\": \"weekly\" }",
                 "POST /items/{id}/find-request/pause   also /resume and /cancel",
+                "POST /find-requests/{id}/ack   picked up",
+                "POST /find-requests/{id}/complete   { \"summary\": \"...\" }",
+                "PUT /me/webhook   { \"url\": \"https://...\" }  secret once; DELETE clears. Group-wide write.",
                 "GET /lookup?code=",
                 "POST /repurchase/signal   { \"name\": \"milk\" }",
                 "POST /purchases/import   { \"rows\": [{ \"item\", \"store\", \"purchased_at\", \"qty?\", \"price?\", \"order_ref?\", \"item_id?\" }], \"dry_run?\": false, \"skip?\": [\"fuel\"] }  max 200. qty may be 1.90 lb or 2 ct. Same group + order_ref + receipt_key (normalized receipt name) skips. Not item_id or purchased_at. No order_ref: not idempotent (warnings). Units must match to fold. Does not check off the list. Does not set prefs. Write, group-wide.",
@@ -3350,6 +3416,7 @@ function lhAuthRedirect() {
         }
 
         var agentSettingsFresh = null;
+        var agentWebhookFresh = null;
         /* TV and embed: read-only embed tokens (lhe_) for /listhub/embed. Like agent
            tokens, a fresh link lives in memory for this page session only and is never stored. */
         var embedSettingsFresh = null;
@@ -3501,6 +3568,7 @@ function lhAuthRedirect() {
                         });
                         if (revoked.error) return f(agentRpcErrorMessage(revoked.error), 5e3);
                         if (agentSettingsFresh && agentSettingsFresh.id === tokenId) agentSettingsFresh = null;
+                        if (agentWebhookFresh && agentWebhookFresh.id === tokenId) agentWebhookFresh = null;
                         f("Token revoked.");
                         openAgentSettings()
                     } catch (err) {
@@ -3509,6 +3577,49 @@ function lhAuthRedirect() {
                         btn.disabled = !1
                     }
                 }
+            });
+            u("#sheet [data-webhook-set]").forEach(function(btn) {
+                btn.onclick = async function() {
+                    var tokenId = btn.getAttribute("data-webhook-set"),
+                        input = l('#sheet [data-webhook-url="' + tokenId + '"]'),
+                        url = (input && input.value || "").trim();
+                    if (!url) return f("Paste an https webhook URL first.");
+                    btn.disabled = !0;
+                    try {
+                        var set = await _().rpc("lh_set_agent_webhook", { p_token_id: tokenId, p_url: url });
+                        if (set.error) return f(agentRpcErrorMessage(set.error), 6e3);
+                        agentWebhookFresh = { id: tokenId, url: set.data && set.data.url, secret: set.data && set.data.secret };
+                        f("Webhook saved. Copy the secret now — it will not be shown again.", 6e3);
+                        openAgentSettings()
+                    } catch (err) {
+                        f(agentRpcErrorMessage(err), 6e3)
+                    } finally {
+                        btn.disabled = !1
+                    }
+                }
+            });
+            u("#sheet [data-webhook-clear]").forEach(function(btn) {
+                btn.onclick = async function() {
+                    var tokenId = btn.getAttribute("data-webhook-clear");
+                    btn.disabled = !0;
+                    try {
+                        var cleared = await _().rpc("lh_clear_agent_webhook", { p_token_id: tokenId });
+                        if (cleared.error) return f(agentRpcErrorMessage(cleared.error), 5e3);
+                        if (agentWebhookFresh && agentWebhookFresh.id === tokenId) agentWebhookFresh = null;
+                        f("Webhook cleared. This agent will poll instead.");
+                        openAgentSettings()
+                    } catch (err) {
+                        f(agentRpcErrorMessage(err), 5e3)
+                    } finally {
+                        btn.disabled = !1
+                    }
+                }
+            });
+            l("#agent-copy-webhook-secret") && (l("#agent-copy-webhook-secret").onclick = function() {
+                if (!agentWebhookFresh || !agentWebhookFresh.secret) return;
+                copyTextToClipboard(agentWebhookFresh.secret).then(function(ok) {
+                    f(ok ? "Secret copied. It will not be shown again after you leave this screen." : "Couldn’t copy. Select the secret and copy it.")
+                })
             })
         }
 
@@ -4107,18 +4218,27 @@ function lhAuthRedirect() {
             var householdHtml = await householdSectionHtml();
             var embedHtml = await embedSectionHtml();
             var needsPassword = l("#setpw-btn") && !l("#setpw-btn").classList.contains("hidden");
+            w.agentTokens = listed;
             var tokenRows = listed.length ? listed.map(function(tok) {
                 var label = tok.label || tok.name || "Agent";
                 var nameNote = tok.name && tok.name !== label ? " · token name " + h(tok.name) : "";
                 var scopeNote = (tok.capability === "read" ? "read-only" : "read and write") + (tok.list_name ? " · " + tok.list_name : " · whole group");
-                return '<div class="agent-row" data-token-row="' + h(tok.id) + '"><div class="agent-row-main"><button type="button" class="agent-label" data-label-edit="' + h(tok.id) + '" data-label="' + h(label) + '" title="Tap to rename the label shown on items this agent adds">' + h(titleCaseLabel(label)) + ' <span class="agent-label-pen" aria-hidden="true">✎</span></button><p class="meta">' + h(scopeNote) + " · shows on items it adds" + nameNote + " · created " + h(agentWhen(tok.created_at)) + (tok.created_by ? " by " + h(tok.created_by) : "") + " · last used " + h(agentWhen(tok.last_used_at)) + "</p></div><button type=\"button\" class=\"btn ghost sm danger\" data-revoke=\"" + h(tok.id) + "\">Revoke</button></div>"
+                var hookLine = window.LHFindStatus ? LHFindStatus.webhookStatusLine(tok) : "";
+                var fresh = agentWebhookFresh && agentWebhookFresh.id === tok.id && agentWebhookFresh.secret;
+                var failClass = tok.webhook_last_ok === false ? " webhook-fail" : "";
+                return '<div class="agent-row' + failClass + '" data-token-row="' + h(tok.id) + '"><div class="agent-row-main"><button type="button" class="agent-label" data-label-edit="' + h(tok.id) + '" data-label="' + h(label) + '" title="Tap to rename the label shown on items this agent adds">' + h(titleCaseLabel(label)) + ' <span class="agent-label-pen" aria-hidden="true">✎</span></button><p class="meta">' + h(scopeNote) + " · shows on items it adds" + nameNote + " · created " + h(agentWhen(tok.created_at)) + (tok.created_by ? " by " + h(tok.created_by) : "") + " · last used " + h(agentWhen(tok.last_used_at)) + "</p>" +
+                    '<div class="webhook-block" id="webhook-' + h(tok.id) + '"><p class="meta webhook-status">' + h(hookLine) + "</p>" +
+                    '<div class="agent-create webhook-create"><input type="url" inputmode="url" autocomplete="off" placeholder="https://agent.example/wake" data-webhook-url="' + h(tok.id) + '" value="' + h(tok.webhook_url || "") + '"><button type="button" class="btn sm" data-webhook-set="' + h(tok.id) + '">Save webhook</button>' +
+                    (tok.webhook_url ? '<button type="button" class="btn ghost sm" data-webhook-clear="' + h(tok.id) + '">Clear</button>' : "") + "</div>" +
+                    (fresh ? '<div class="agent-once" id="webhook-fresh"><strong>Copy this webhook secret now.</strong> It will not be shown again.<code class="agent-token-value" id="webhook-secret-value">' + h(agentWebhookFresh.secret) + '</code><button type="button" class="btn sm" id="agent-copy-webhook-secret">Copy secret</button></div>' : "") +
+                    "</div></div><button type=\"button\" class=\"btn ghost sm danger\" data-revoke=\"" + h(tok.id) + "\">Revoke</button></div>"
             }).join("") : '<p class="hint">No active tokens yet.</p>';
             var listOpts = '<option value="">Whole group</option>' + (w.lists || []).filter(function(li) { return li.status !== "archived" }).map(function(li) {
                 return '<option value="' + h(li.id) + '">' + h(li.name) + "</option>"
             }).join("");
             U('<div class="modal-top"><strong>Menu</strong><button class="btn ghost sm" data-close>Close</button></div>' +
                 (needsPassword ? '<button type="button" class="btn wide" id="agent-setpw">🔑 Set a password</button>' : "") + householdHtml +
-                '<div class="agent-sec"><h3>AI agents</h3><p class="hint" style="margin-top:0">Create a named token so Claude, ChatGPT, Grok, or a custom agent can use this group. Pick read-only or read and write, and optionally lock it to one list. Existing group write tokens keep working. Items it adds show its label, and you can tap a label to rename it. The token is shown once, so copy it right away.</p>' +
+                '<div class="agent-sec"><h3>AI agents</h3><p class="hint" style="margin-top:0">Create a named token so Claude, ChatGPT, Grok, or a custom agent can use this group. Pick read-only or read and write, and optionally lock it to one list. Existing group write tokens keep working. Items it adds show its label, and you can tap a label to rename it. The token is shown once, so copy it right away. Optional https webhook: List Hub POSTs when someone starts or resumes a Find search, signed with a secret shown once. Agents that cannot receive webhooks should poll instead.</p>' +
                 '<div class="agent-create"><input id="agent-token-name" type="text" maxlength="80" placeholder="Name (Claude, ChatGPT…)" enterkeyhint="done"><button type="button" class="btn primary" id="agent-create-btn">Create</button></div>' +
                 '<div class="scope-row"><select id="agent-token-cap"><option value="write">Read and write</option><option value="read">Read only</option></select><select id="agent-token-list">' + listOpts + "</select></div>" +
                 (fresh && fresh.token ? '<div class="agent-once" id="agent-fresh"><strong>Copy this token now.</strong> It will not be shown again.<code class="agent-token-value">' + h(fresh.token) + '</code><button type="button" class="btn sm" id="agent-copy-fresh">Copy token</button></div>' : "") +
@@ -4144,6 +4264,9 @@ function lhAuthRedirect() {
             render: se,
             openWish: openWish,
             openFindOptions: openFindOptions,
+            requestStatusLine: requestStatusLine,
+            connectedAgents: connectedAgents,
+            kickFindWebhooks: kickFindWebhooks,
             adderLabel: adderLabel,
             actorPhrase: actorPhrase,
             formatOpenListMarkdown: formatOpenListMarkdown,

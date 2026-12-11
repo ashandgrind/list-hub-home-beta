@@ -1,4 +1,5 @@
 // Extra household actions for lh-agent-api. Does not mint tokens or change passwords.
+import { kickDeliverPending } from "./webhooks.ts";
 export type AgentToken = {
   id: string;
   group_id: string;
@@ -158,6 +159,11 @@ export function extraDiscoveryEndpoints() {
     "POST /items/{id}/find-request/pause",
     "POST /items/{id}/find-request/resume",
     "POST /items/{id}/find-request/cancel",
+    "GET /find-requests",
+    "POST /find-requests/{id}/ack",
+    "POST /find-requests/{id}/complete",
+    "PUT /me/webhook",
+    "DELETE /me/webhook",
     "POST /repurchase/signal",
     "POST /repurchase/{item}/snooze",
     "POST /repurchase/{item}/never",
@@ -813,14 +819,21 @@ export async function handleParity(c: ParityCtx): Promise<Response | null> {
     const got = await loadOwnedItem(c, findReqAction[1]);
     if (got.code !== 200) return c.json(req, got.code, got.body);
     const action = findReqAction[2].toLowerCase();
-    const next = action === "pause" ? "paused" : action === "resume" ? "active" : "cancelled";
     const { data: existing } = await c.hub.from("find_requests").select("id, status").eq("item_id", got.item.id).eq("group_id", token.group_id).order("created_at", { ascending: false }).limit(1).maybeSingle();
     if (!existing) return c.json(req, 404, { error: "not_found", message: "No find request for that item." });
     if (action === "resume" && !["paused", "pending"].includes(existing.status)) {
       return c.json(req, 400, { error: "bad_status", message: "Only paused or pending requests can be resumed." });
     }
-    const { data, error } = await c.hub.from("find_requests").update({ status: next, updated_at: new Date().toISOString() }).eq("id", existing.id).select("id, status, frequency, max_price, condition_pref, notes").maybeSingle();
+    const patch: Record<string, unknown> = { updated_at: new Date().toISOString() };
+    if (action === "pause") patch.status = "paused";
+    else if (action === "cancel") patch.status = "cancelled";
+    else {
+      patch.status = "pending";
+      patch.next_run_at = new Date().toISOString();
+    }
+    const { data, error } = await c.hub.from("find_requests").update(patch).eq("id", existing.id).select("id, status, frequency, max_price, condition_pref, notes, next_run_at, assigned_token_id").maybeSingle();
     if (error) throw error;
+    if (action === "resume") kickDeliverPending(c.svc, { requestId: existing.id, groupId: token.group_id });
     return c.json(req, 200, { ok: true, by: token.label, find_request: data });
   }
 
@@ -831,7 +844,7 @@ export async function handleParity(c: ParityCtx): Promise<Response | null> {
     if (method === "GET") {
       const { data, error } = await c.hub
         .from("find_requests")
-        .select("id, frequency, max_price, condition_pref, notes, status, last_run_at, next_run_at, last_summary, requested_by, created_at")
+        .select("id, frequency, max_price, condition_pref, notes, status, last_run_at, next_run_at, last_summary, requested_by, created_at, assigned_token_id, fetched_at, fetched_by_token_id, webhook_last_ok, webhook_last_attempt_at, webhook_last_status_code")
         .eq("item_id", got.item.id)
         .eq("group_id", token.group_id)
         .order("created_at", { ascending: false })
@@ -855,6 +868,12 @@ export async function handleParity(c: ParityCtx): Promise<Response | null> {
     if (cond && !["new", "used", "any"].includes(cond)) return c.json(req, 400, { error: "bad_condition", message: "condition must be new, used, or any." });
     const notes = c.optionalText(body?.notes, "notes", 240);
     if ("error" in notes) return c.json(req, 400, { error: "bad_note", message: notes.error });
+    let assigned: string | null = null;
+    if (body?.assigned_token_id) {
+      const id = String(body.assigned_token_id);
+      if (!UUID_RE.test(id)) return c.json(req, 400, { error: "bad_token", message: "assigned_token_id must be a uuid." });
+      assigned = id;
+    }
     const { data, error } = await c.hub
       .from("find_requests")
       .insert({
@@ -866,11 +885,126 @@ export async function handleParity(c: ParityCtx): Promise<Response | null> {
         condition_pref: cond || null,
         notes: notes.value,
         status: "pending",
+        next_run_at: new Date().toISOString(),
+        assigned_token_id: assigned,
       })
-      .select("id, frequency, max_price, condition_pref, notes, status, requested_by, created_at")
+      .select("id, frequency, max_price, condition_pref, notes, status, requested_by, created_at, assigned_token_id, next_run_at")
       .single();
     if (error) throw error;
+    kickDeliverPending(c.svc, { requestId: data.id, groupId: token.group_id });
     return c.json(req, 200, { ok: true, requested_by: token.label, find_request: data });
+  }
+
+  if (method === "GET" && path === "/find-requests") {
+    const due = String(url.searchParams.get("due") || "1") !== "0";
+    const statusFilter = String(url.searchParams.get("status") || (due ? "" : "open")).toLowerCase();
+    let q = c.hub
+      .from("find_requests")
+      .select("id, item_id, frequency, max_price, condition_pref, notes, status, last_run_at, next_run_at, last_summary, requested_by, created_at, assigned_token_id, fetched_at, fetched_by_token_id, webhook_last_ok")
+      .eq("group_id", token.group_id)
+      .order("created_at", { ascending: false })
+      .limit(80);
+    if (statusFilter === "open") q = q.in("status", ["pending", "active", "paused"]);
+    else if (["pending", "active", "paused", "done", "cancelled"].includes(statusFilter)) q = q.eq("status", statusFilter);
+    else q = q.in("status", ["pending", "active"]);
+    const { data, error } = await q;
+    if (error) throw error;
+    let rows = data || [];
+    if (due) {
+      const now = Date.now();
+      rows = rows.filter((r: any) => r.status === "pending" || (r.status === "active" && r.next_run_at && new Date(r.next_run_at).getTime() <= now));
+    }
+    if (token.list_id) {
+      const ids = await tokenListItemIds(c);
+      const allow = new Set(ids || []);
+      rows = rows.filter((r: any) => allow.has(r.item_id));
+    }
+    const itemIds = [...new Set(rows.map((r: any) => r.item_id).filter(Boolean))];
+    let names: Record<string, string> = {};
+    if (itemIds.length) {
+      const { data: items } = await c.hub.from("items").select("id, name").in("id", itemIds);
+      for (const it of items || []) names[it.id] = it.name;
+    }
+    const nowIso = new Date().toISOString();
+    for (const row of rows) {
+      if (row.status === "pending" || row.status === "active") {
+        c.hub.from("find_requests").update({
+          fetched_at: row.fetched_at || nowIso,
+          fetched_by_token_id: token.id,
+          updated_at: nowIso,
+        }).eq("id", row.id).then(() => {}, () => {});
+        if (!row.fetched_at) row.fetched_at = nowIso;
+        row.fetched_by_token_id = row.fetched_by_token_id || token.id;
+      }
+    }
+    return c.json(req, 200, {
+      count: rows.length,
+      due,
+      find_requests: rows.map((r: any) => ({
+        ...r,
+        item_name: names[r.item_id] || null,
+      })),
+    });
+  }
+
+  const findAck = path.match(/^\/find-requests\/([0-9a-f-]{36})\/ack$/i);
+  if (method === "POST" && findAck) {
+    const blocked = needWrite(c);
+    if (blocked) return blocked;
+    const claimed = await c.svc.rpc("lh_claim_find_request", { p_request_id: findAck[1], p_token_id: token.id });
+    if (claimed.error) {
+      const msg = String(claimed.error.message || claimed.error);
+      if (/not_found/i.test(msg)) return c.json(req, 404, { error: "not_found", message: "No find request with that id." });
+      if (/not_runnable/i.test(msg)) return c.json(req, 400, { error: "bad_status", message: "Only pending or active requests can be acknowledged." });
+      throw claimed.error;
+    }
+    return c.json(req, 200, { ok: true, by: token.label, find_request: claimed.data });
+  }
+
+  const findComplete = path.match(/^\/find-requests\/([0-9a-f-]{36})\/complete$/i);
+  if (method === "POST" && findComplete) {
+    const blocked = needWrite(c);
+    if (blocked) return blocked;
+    const body = await req.json().catch(() => ({}));
+    const summary = c.optionalText(body?.summary, "summary", 240);
+    if ("error" in summary) return c.json(req, 400, { error: "bad_note", message: summary.error });
+    const { data: existing } = await c.hub.from("find_requests").select("id, group_id, item_id, status").eq("id", findComplete[1]).eq("group_id", token.group_id).maybeSingle();
+    if (!existing) return c.json(req, 404, { error: "not_found", message: "No find request with that id." });
+    if (token.list_id) {
+      const got = await loadOwnedItem(c, existing.item_id);
+      if (got.code !== 200) return c.json(req, got.code, got.body);
+    }
+    const done = await c.svc.rpc("lh_complete_find_run", { p_request_id: existing.id, p_summary: summary.value });
+    if (done.error) {
+      const msg = String(done.error.message || done.error);
+      if (/not_runnable/i.test(msg)) return c.json(req, 400, { error: "bad_status", message: "Only pending or active requests can be completed." });
+      throw done.error;
+    }
+    const row = Array.isArray(done.data) ? done.data[0] : done.data;
+    return c.json(req, 200, { ok: true, by: token.label, find_request: row });
+  }
+
+  if ((method === "PUT" || method === "POST") && path === "/me/webhook") {
+    const blocked = needWrite(c) || needGroupWide(c, "set a webhook");
+    if (blocked) return blocked;
+    const body = await req.json().catch(() => ({}));
+    const url = typeof body?.url === "string" ? body.url.trim() : "";
+    if (!url) return c.json(req, 400, { error: "bad_url", message: "url is required and must be https." });
+    const set = await c.svc.rpc("lh_agent_set_webhook", { p_token_id: token.id, p_url: url });
+    if (set.error) {
+      const msg = String(set.error.message || set.error);
+      if (/https|private/i.test(msg)) return c.json(req, 400, { error: "bad_url", message: "url must be https and must not point at a private address." });
+      throw set.error;
+    }
+    return c.json(req, 200, set.data);
+  }
+
+  if (method === "DELETE" && path === "/me/webhook") {
+    const blocked = needWrite(c) || needGroupWide(c, "clear a webhook");
+    if (blocked) return blocked;
+    const cleared = await c.svc.rpc("lh_agent_clear_webhook", { p_token_id: token.id });
+    if (cleared.error) throw cleared.error;
+    return c.json(req, 200, cleared.data);
   }
 
   if (method === "GET" && path === "/members") {
@@ -1738,8 +1872,50 @@ export function mergeOpenApiPaths(paths: Record<string, unknown>) {
       },
     },
     "/items/{id}/find-request/pause": { post: { tags: ["wishlist"], summary: "Pause a find-request", responses: { ...ok, ...errs } } },
-    "/items/{id}/find-request/resume": { post: { tags: ["wishlist"], summary: "Resume a find-request", responses: { ...ok, ...errs } } },
+    "/items/{id}/find-request/resume": { post: { tags: ["wishlist"], summary: "Resume a find-request", description: "Sets status pending and next_run_at to now. If this token has a webhook, List Hub POSTs find_request.resumed without blocking.", responses: { ...ok, ...errs } } },
     "/items/{id}/find-request/cancel": { post: { tags: ["wishlist"], summary: "Cancel a find-request", responses: { ...ok, ...errs } } },
+    "/find-requests": {
+      get: {
+        tags: ["wishlist"],
+        summary: "Open or due find-requests for this group",
+        description: "Default due=1 returns pending jobs and active jobs whose next_run_at is due. status=open returns pending, active, and paused. Listing a due/open job stamps fetched_at so the app can show that this agent checked. Then log finds with POST /items/{id}/finds and POST /find-requests/{id}/complete.",
+        parameters: [
+          { name: "due", in: "query", schema: { type: "string", enum: ["0", "1"] }, description: "Default 1." },
+          { name: "status", in: "query", schema: { type: "string", enum: ["open", "pending", "active", "paused", "done", "cancelled"] } },
+        ],
+        responses: { ...ok, ...errs },
+      },
+    },
+    "/find-requests/{id}/ack": {
+      post: { tags: ["wishlist"], summary: "Mark a find-request picked up", description: "Write tokens. Sets fetched_at without finishing the run. Use complete after logging finds.", responses: { ...ok, ...errs } },
+    },
+    "/find-requests/{id}/complete": {
+      post: {
+        tags: ["wishlist"],
+        summary: "Finish a find-request run",
+        description: "Write tokens. Body { summary? }. once becomes done. daily/weekly stay active with next_run_at set.",
+        requestBody: { content: { "application/json": { schema: { type: "object", properties: { summary: { type: "string" } } } } } },
+        responses: { ...ok, ...errs },
+      },
+    },
+    "/me/webhook": {
+      put: {
+        tags: ["meta"],
+        summary: "Set this token's webhook URL",
+        description: "Group-wide write tokens. Body { url } must be https and must not point at a private address. Returns the HMAC secret once. List Hub POSTs find_request.created and find_request.resumed to this URL, signed with HMAC-SHA256 (X-List-Hub-Signature, X-List-Hub-Timestamp). Agents that cannot receive webhooks should poll GET /find-requests instead.",
+        requestBody: { content: { "application/json": { schema: { type: "object", required: ["url"], properties: { url: { type: "string" } } } } } },
+        responses: { ...ok, ...errs },
+      },
+      delete: { tags: ["meta"], summary: "Clear this token's webhook", description: "Group-wide write tokens.", responses: { ...ok, ...errs } },
+    },
+    "/webhooks/deliver": {
+      post: {
+        tags: ["meta"],
+        summary: "Process queued webhook deliveries",
+        description: "Signed-in group member JWT or an lh_ token. Does not block find-request writes; the app and API call this in the background after create/resume. Body { find_request_id? }.",
+        responses: { ...ok, ...errs },
+      },
+    },
     "/history": {
       get: {
         tags: ["items"],
