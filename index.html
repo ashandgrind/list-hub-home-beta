@@ -13,6 +13,7 @@
   <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.49.1/dist/umd/supabase.min.js" defer></script>
   <script src="categories.js" defer></script>
   <script src="rename-item.js" defer></script>
+  <script src="list-select.js" defer></script>
   <script src="app.js" defer></script>
   <script>
     !function () {
@@ -126,10 +127,13 @@
         <button id="signout-btn" class="btn ghost sm" type="button">Sign out</button>
       </div>
     </header>
-    <nav class="tabs" role="tablist">
-      <button class="tab active" data-kind="needs" type="button">List<span class="n" id="n-needs"></span></button>
-      <button class="tab" data-kind="wish" type="button">Wishlist<span class="n" id="n-wish"></span></button>
-    </nav>
+    <div class="list-switch" id="list-switch">
+      <nav class="list-switch-tabs tabs" id="list-tabs" role="tablist" aria-label="Lists"></nav>
+      <div class="list-switch-tools">
+        <button type="button" class="list-tool" id="list-menu-btn" aria-label="List options" title="Rename or archive">⋯</button>
+        <button type="button" class="list-tool add" id="list-new-btn" aria-label="New list" title="New list">+</button>
+      </div>
+    </div>
     <div id="area-bar" class="chips hidden"></div>
     <div id="trip-banners"></div>
     <form id="add-form" class="add-form" autocomplete="off">

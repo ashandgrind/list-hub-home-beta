@@ -656,6 +656,7 @@ function lhAuthRedirect() {
         who: "member",
         displayName: "",
         kind: localStorage.getItem("lh5-kind") || "needs",
+        listId: null,
         stores: [],
         lists: [],
         areas: [],
@@ -677,10 +678,11 @@ function lhAuthRedirect() {
         pending: null
     };
     window.__lh = {
-        version: "lh6.3",
+        version: "lh6.4",
         S: w,
         T: c,
         cats: window.LHCats,
+        lists: window.LHLists,
         catOf: function(e) {
             return catOf(e)
         }
@@ -746,7 +748,8 @@ function lhAuthRedirect() {
             })) w.hasSubcol = !0;
         (e.history || []).forEach(function(t) {
             t && t.name_key && t.subsection && (w.subcats[t.name_key] = t.subsection)
-        })
+        });
+        syncSelectedList()
     }
     async function lhBootstrap(groupId) {
         var e = await _().rpc("lh_bootstrap", groupId ? { p_group_id: groupId, p_household_id: groupId } : {});
@@ -899,7 +902,8 @@ function lhAuthRedirect() {
     var REQUIRED_IDS = [
         "login-email", "magic-btn", "barcode-btn", "scan-modal", "scan-close",
         "scan-file-btn", "scan-video", "scan-hint", "toast",
-        "setup", "setup-hh-name", "setup-create-btn", "signup-start-btn", "area-bar"
+        "setup", "setup-hh-name", "setup-create-btn", "signup-start-btn", "area-bar",
+        "list-switch", "list-tabs", "list-new-btn", "list-menu-btn"
     ];
     function missingRequiredId(root) {
         var doc = root || document;
@@ -928,6 +932,10 @@ function lhAuthRedirect() {
         var el = document.getElementById(id);
         if (!el) throw new Error("Cannot bind #" + id + " (HTML/JS mismatch)");
         return el;
+    }
+    if (!window.LHLists) {
+        showLoadError("list-select.js failed to load");
+        return;
     }
     var missingShellId = missingRequiredId();
     if (missingShellId) {
@@ -1279,6 +1287,86 @@ function lhAuthRedirect() {
         }
     }
 
+    function listsApi() {
+        return window.LHLists
+    }
+
+    function visibleSwitcherLists() {
+        return listsApi().visibleLists(w.lists, w.activeAreaId)
+    }
+
+    function savedListId() {
+        try {
+            return localStorage.getItem(listsApi().storageKey(hhId(), w.activeAreaId))
+        } catch (e) {
+            return null
+        }
+    }
+
+    function urlListId() {
+        try {
+            return listsApi().readUrlList(location.search, location.hash)
+        } catch (e) {
+            return null
+        }
+    }
+
+    function writeListUrl(list) {
+        try {
+            var url = new URL(location.href);
+            if (list && (list.slug || list.id)) url.searchParams.set("list", list.slug || list.id);
+            else url.searchParams.delete("list");
+            if (url.href !== location.href) history.replaceState(null, "", url.pathname + url.search + url.hash)
+        } catch (e) {}
+    }
+
+    function applySelectedList(list, opts) {
+        opts = opts || {};
+        if (!list) {
+            w.listId = null;
+            return null
+        }
+        w.listId = list.id;
+        w.kind = listsApi().featureKind(list.kind);
+        try {
+            localStorage.setItem(listsApi().storageKey(hhId(), w.activeAreaId), list.id)
+        } catch (e) {}
+        try {
+            localStorage.setItem("lh5-kind", w.kind)
+        } catch (e) {}
+        if (opts.writeUrl || urlListId()) writeListUrl(list);
+        return list
+    }
+
+    function syncSelectedList() {
+        if (!listsApi()) return null;
+        var picked = listsApi().pickList({
+            lists: w.lists,
+            areaId: w.activeAreaId,
+            urlId: urlListId(),
+            savedId: w.listId || savedListId(),
+            savedKind: w.kind
+        });
+        return applySelectedList(picked)
+    }
+
+    function currentList() {
+        var lists = visibleSwitcherLists();
+        return lists.find(function(t) {
+            return t.id === w.listId
+        }) || null
+    }
+
+    function ensureGroceryList() {
+        var cur = currentList();
+        if (cur && listsApi().isGroceryKind(cur.kind)) return cur;
+        var grocery = visibleSwitcherLists().find(function(t) {
+            return listsApi().isGroceryKind(t.kind)
+        }) || X("needs");
+        if (grocery) applySelectedList(grocery, { writeUrl: true });
+        return grocery
+    }
+
     function X(e) {
         var area = w.activeAreaId;
         var inArea = function(t) {
@@ -1298,6 +1386,16 @@ function lhAuthRedirect() {
         }) : null)
     }
 
+    function listByRef(ref) {
+        if (ref && typeof ref === "object") return ref;
+        if (!ref) return currentList() || syncSelectedList();
+        var byId = (w.lists || []).find(function(t) {
+            return t.id === ref && t.status !== "archived"
+        });
+        if (byId) return byId;
+        return X(ref)
+    }
+
     function Y(e) {
         return w.stores.find(function(t) {
             return t.id === e
@@ -1305,9 +1403,9 @@ function lhAuthRedirect() {
     }
 
     function K(e) {
-        var t = X(e);
-        return t ? w.items.filter(function(e) {
-            return e.list_id === t.id
+        var t = listByRef(e);
+        return t ? w.items.filter(function(item) {
+            return item.list_id === t.id
         }) : []
     }
 
@@ -1348,7 +1446,7 @@ function lhAuthRedirect() {
         return r.error ? (g(r.error.message, !0), null) : (w.stores.push(r.data), f("Added store " + r.data.name), r.data)
     }
     async function ne(e) {
-        var t = X(w.kind);
+        var t = currentList() || syncSelectedList();
         if (!t) return g("List not found - refresh", !0);
         var n = [];
         g("Adding" + (e.length > 1 ? " " + e.length : "") + "…");
@@ -1484,6 +1582,7 @@ function lhAuthRedirect() {
                         btn.onclick = function() {
                             w.activeAreaId = btn.getAttribute("data-area");
                             try { localStorage.setItem("lh-area:" + hhId(), w.activeAreaId) } catch (err) {}
+                            if (!currentList()) syncSelectedList();
                             se()
                         }
                     })
@@ -1492,12 +1591,34 @@ function lhAuthRedirect() {
                     areaBar.innerHTML = ""
                 }
             }
-            u(".tab").forEach(function(e) {
-                e.classList.toggle("active", e.dataset.kind === w.kind)
-            }), l("#n-needs").textContent = $("needs").length || "", l("#n-wish").textContent = $("wish").length || "";
+            if (!currentList()) syncSelectedList();
+            var tabs = l("#list-tabs");
+            if (tabs) {
+                var shown = visibleSwitcherLists();
+                var selected = currentList();
+                tabs.classList.toggle("few", shown.length <= 2);
+                tabs.innerHTML = shown.map(function(li) {
+                    var n = listsApi().openCount(w.items, li.id);
+                    var on = selected && li.id === selected.id;
+                    return '<button class="tab list-tab' + (on ? " active" : "") + '" data-kind="' + h(listsApi().featureKind(li.kind)) + '" data-list="' + h(li.id) + '" type="button" role="tab" aria-selected="' + (on ? "true" : "false") + '"><span class="list-tab-name">' + h(li.name) + "</span>" + (n ? '<span class="n">' + n + "</span>" : "") + "</button>"
+                }).join("");
+                u("#list-tabs [data-list]").forEach(function(btn) {
+                    btn.onclick = function() {
+                        var row = (w.lists || []).find(function(li) {
+                            return li.id === btn.getAttribute("data-list")
+                        });
+                        if (!row) return;
+                        applySelectedList(row, { writeUrl: true });
+                        se();
+                        try { btn.scrollIntoView({ inline: "nearest", block: "nearest", behavior: "smooth" }) } catch (err) {}
+                    }
+                });
+                var activeTab = l("#list-tabs .tab.active");
+                if (activeTab) try { activeTab.scrollIntoView({ inline: "nearest", block: "nearest" }) } catch (err) {}
+            }
             var e = l("#item-store"),
                 t = e.value;
-            e.innerHTML = ee(t), w.pending || (l("#item-name").placeholder = "wish" === w.kind ? "Add to wishlist…" : "Add item…"), l("#trip-banners").innerHTML = "needs" === w.kind ? w.trips.map(function(e) {
+            e.innerHTML = ee(t), w.pending || (l("#item-name").placeholder = listsApi().placeholder(currentList())), l("#trip-banners").innerHTML = "needs" === w.kind ? w.trips.map(function(e) {
                 var t = e.items.length,
                     n = e.items.filter(function(e) {
                         return e.checked
@@ -1508,7 +1629,7 @@ function lhAuthRedirect() {
                     le(e.dataset.trip)
                 }
             }), l("#plan-bar").classList.toggle("hidden", "needs" !== w.kind); l("#recipe-btn") && l("#recipe-btn").classList.toggle("hidden", "needs" !== w.kind);
-            var n = K(w.kind),
+            var n = K(),
                 o = n.filter(function(e) {
                     return "needed" === e.status
                 }),
@@ -1545,7 +1666,7 @@ function lhAuthRedirect() {
             }).join("") + "</section>" : "";
             var d = l("#items");
             if (n.length || low.length || tips) {
-                d.innerHTML = tips + lowHtml + (n.length || o.length ? LHCats.renderGroups(o, oe, catOf) + (o.length ? "" : '<div class="empty">All done here.</div>') : (low.length || tips ? "" : '<div class="empty">' + ("wish" === w.kind ? "Wishlist is empty. Add things you’d like someday." : "Nothing on the List. Add what you need. We'll sort it.") + "</div>")) + (s.length ? '<section class="group" id="recents"><div class="group-title"><span>Recents · ' + s.length + '</span><button class="btn ghost sm" id="clear-done" type="button">Clear</button></div>' + s.map(function(e) {
+                d.innerHTML = tips + lowHtml + (n.length || o.length ? LHCats.renderGroups(o, oe, catOf) + (o.length ? "" : '<div class="empty">All done here.</div>') : (low.length || tips ? "" : '<div class="empty">' + h(listsApi().emptyCopy(currentList())) + "</div>")) + (s.length ? '<section class="group" id="recents"><div class="group-title"><span>Recents · ' + s.length + '</span><button class="btn ghost sm" id="clear-done" type="button">Clear</button></div>' + s.map(function(e) {
                     var html = oe(e);
                     return e.one_off ? html.replace('data-id="' + e.id + '"', 'data-id="' + e.id + '" data-one-off="1"') : html
                 }).join("") + "</section>" : ""), u("#items .item").forEach(function(e) {
@@ -1660,12 +1781,12 @@ function lhAuthRedirect() {
                 bindAiTips();
                 var m = l("#clear-done");
                 m && (m.onclick = ce)
-            } else d.innerHTML = '<div class="empty">' + ("wish" === w.kind ? "Wishlist is empty. Add things you’d like someday." : "Nothing on the List. Add what you need — we’ll sort it.") + "</div>"
+            } else d.innerHTML = '<div class="empty">' + h(listsApi().emptyCopy(currentList())) + "</div>"
         }
         syncPlanBarPad()
     }
     async function ce() {
-        var e = K(w.kind).filter(function(e) {
+        var e = K().filter(function(e) {
             return "needed" !== e.status
         }).map(function(e) {
             return e.id
@@ -1691,13 +1812,13 @@ function lhAuthRedirect() {
         };
 
         function n() {
-            t.picked = {}, $("needs").forEach(function(e) {
+            t.picked = {}, $().forEach(function(e) {
                 t.storeId && e.preferred_store_id === t.storeId && (t.picked[e.id] = !0)
             })
         }
         n(),
             function e() {
-                var o = $("needs"),
+                var o = $(),
                     s = Object.keys(t.picked).filter(function(e) {
                         return t.picked[e]
                     }).length,
@@ -1727,7 +1848,7 @@ function lhAuthRedirect() {
                     }
                 }), u("#sheet [data-allcat]").forEach(function(n) {
                     n.onclick = function() {
-                        $("needs").forEach(function(e) {
+                        $().forEach(function(e) {
                             catOf(e).section === n.dataset.allcat && (t.picked[e.id] = !0)
                         }), e()
                     }
@@ -1857,7 +1978,7 @@ function lhAuthRedirect() {
                     e.items.forEach(function(e) {
                         e.item_id && (n[e.item_id] = 1)
                     });
-                    var i = $("needs").filter(function(e) {
+                    var i = $().filter(function(e) {
                             return !n[e.id]
                         }),
                         r = {};
@@ -2035,7 +2156,7 @@ function lhAuthRedirect() {
     function runningLowItems() {
         if (!rpMap || "wish" === w.kind) return [];
         var on = {};
-        $("needs").forEach(function(e) { on[p(e.name)] = 1 });
+        $().forEach(function(e) { on[p(e.name)] = 1 });
         var seen = {};
         var out = [];
         Object.keys(rpMap).forEach(function(k) {
@@ -2074,7 +2195,7 @@ function lhAuthRedirect() {
             var x = rpMap[k];
             if (x && x.name) add(x.name, !!dups[p(x.name)] || !!dups[p(x.name_key)]);
         });
-        $("needs").forEach(function(e) { add(e.name, !!dups[p(e.name)]) });
+        $().forEach(function(e) { add(e.name, !!dups[p(e.name)]) });
         names.sort(function(a, b) { return (b.hint ? 1 : 0) - (a.hint ? 1 : 0) || a.name.localeCompare(b.name) });
         return names
     }
@@ -2163,7 +2284,7 @@ function lhAuthRedirect() {
     function rcOnList(name) {
         var n = rcNorm(name);
         if (!n) return null;
-        return $("needs").find(function(e) {
+        return $().find(function(e) {
             var m = rcNorm(e.name);
             return m && (m === n || m.length >= 5 && (" " + n).slice(-(m.length + 1)) === " " + m)
         }) || null
@@ -2178,10 +2299,7 @@ function lhAuthRedirect() {
 
     function openRecipe(prefill, autostart) {
         if ("needs" !== w.kind) {
-            w.kind = "needs";
-            try {
-                localStorage.setItem("lh5-kind", "needs")
-            } catch (e) {}
+            ensureGroceryList();
             se()
         }
         rcState && rcState.ctl && rcState.ctl.abort();
@@ -2332,12 +2450,160 @@ function lhAuthRedirect() {
         if (!items.length) return;
         var b = l("#rc-add");
         b && (b.disabled = !0, b.textContent = "Adding " + items.length + "…");
-        "needs" !== w.kind && (w.kind = "needs", se());
+        "needs" !== w.kind && (ensureGroceryList(), se());
         var added = await ne(items);
         rcState = null, N();
         added && added.length && f("Added " + added.length + " item" + (1 === added.length ? "" : "s") + " from “" + (d.title || "recipe") + "”", 4500)
     }
     window.__lh.openRecipe = openRecipe;
+    function openCreateList() {
+        var areas = w.areas || [];
+        var areaOpts = areas.map(function(a) {
+            return '<option value="' + h(a.id) + '"' + (w.activeAreaId === a.id ? " selected" : "") + ">" + h(a.name) + "</option>"
+        }).join("");
+        U('<div class="modal-top"><strong>New list</strong><button class="btn ghost sm" data-close type="button">Close</button></div>' +
+            '<label class="field"><span>Name</span><input id="create-list-name" type="text" maxlength="80" placeholder="Gifts, Costco run…" enterkeyhint="done"></label>' +
+            '<p class="hint" style="margin:0 0 6px">Type</p>' +
+            '<div class="list-kind-row" role="group" aria-label="List type">' +
+            '<button type="button" class="chip-btn on" data-create-kind="needs">Grocery list</button>' +
+            '<button type="button" class="chip-btn" data-create-kind="wish">Wishlist</button>' +
+            "</div>" +
+            (areas.length ? '<label class="field"><span>Area</span><select id="create-list-area">' + areaOpts + "</select></label>" : "") +
+            '<p class="hint">Grocery lists get trips, running low, and store aisles. Wishlists get details and finds.</p>' +
+            '<div class="sheet-foot"><button class="btn primary" type="button" id="create-list-save">Create list</button></div>');
+        var kind = "needs";
+        u("#sheet [data-create-kind]").forEach(function(btn) {
+            btn.onclick = function() {
+                kind = btn.getAttribute("data-create-kind");
+                u("#sheet [data-create-kind]").forEach(function(b) {
+                    b.classList.toggle("on", b === btn)
+                })
+            }
+        });
+        var nameEl = l("#create-list-name");
+        setTimeout(function() {
+            nameEl && nameEl.focus()
+        }, 60);
+        l("#create-list-save").onclick = async function() {
+            var nm = (nameEl && nameEl.value || "").trim();
+            if (!nm) return f("Name the list first.");
+            var areaId = (l("#create-list-area") && l("#create-list-area").value) || w.activeAreaId || null;
+            var btn = l("#create-list-save");
+            btn.disabled = !0;
+            try {
+                var r = await _().rpc("lh_create_list", {
+                    p_name: nm,
+                    p_kind: kind,
+                    p_area_id: areaId,
+                    p_group_id: hhId()
+                });
+                if (r.error) return void f(r.error.message || "Could not create the list.", 6e3);
+                var boot = await lhBootstrap();
+                boot && boot.member && E(boot);
+                var createdId = r.data && r.data.id;
+                var created = (w.lists || []).find(function(li) {
+                    return li.id === createdId
+                });
+                if (created) applySelectedList(created, { writeUrl: !0 });
+                else syncSelectedList();
+                N();
+                se();
+                f("Added " + nm + ".")
+            } catch (err) {
+                f((err && err.message) || "Could not create the list.", 6e3)
+            } finally {
+                btn.disabled = !1
+            }
+        }
+    }
+
+    function openRenameList(list) {
+        if (!list) return;
+        U('<div class="modal-top"><strong>Rename list</strong><button class="btn ghost sm" data-close type="button">Close</button></div>' +
+            '<label class="field"><span>Name</span><input id="rename-list-name" type="text" maxlength="80" value="' + h(list.name) + '" enterkeyhint="done"></label>' +
+            '<div class="sheet-foot"><button class="btn primary" type="button" id="rename-list-save">Save</button></div>');
+        var inp = l("#rename-list-name");
+        setTimeout(function() {
+            if (inp) {
+                inp.focus();
+                inp.select && inp.select()
+            }
+        }, 60);
+        l("#rename-list-save").onclick = async function() {
+            var nm = (inp && inp.value || "").trim();
+            if (!nm) return f("Name the list first.");
+            var r = await _().rpc("lh_rename_list", {
+                p_id: list.id,
+                p_name: nm
+            });
+            if (r.error) return void f(r.error.message || "Could not rename.", 6e3);
+            var boot = await lhBootstrap();
+            boot && boot.member && E(boot);
+            applySelectedList((w.lists || []).find(function(li) {
+                return li.id === list.id
+            }) || list, { writeUrl: !0 });
+            N();
+            se();
+            f("Renamed list.")
+        }
+    }
+
+    function openArchiveList(list) {
+        if (!list) return;
+        U('<div class="modal-top"><strong>Archive “' + h(list.name) + '”?</strong><button class="btn ghost sm" data-close type="button">Close</button></div>' +
+            '<p class="hint" style="margin-top:0">It stays in the group but hides from the switcher. Restore it later from Menu.</p>' +
+            '<div class="sheet-foot"><button class="btn primary" type="button" id="archive-list-go">Archive</button><button class="btn ghost" type="button" data-close>Cancel</button></div>');
+        l("#archive-list-go").onclick = async function() {
+            var r = await _().rpc("lh_archive_list", {
+                p_id: list.id,
+                p_archived: !0
+            });
+            if (r.error) return void f(r.error.message || "Could not archive.", 6e3);
+            var boot = await lhBootstrap();
+            boot && boot.member && E(boot);
+            w.listId = null;
+            syncSelectedList();
+            N();
+            se();
+            f("List archived.")
+        }
+    }
+
+    function openListMenu() {
+        var cur = currentList();
+        var shown = visibleSwitcherLists();
+        var rows = shown.map(function(li) {
+            var n = listsApi().openCount(w.items, li.id);
+            var on = cur && li.id === cur.id;
+            return '<button type="button" class="list-pick' + (on ? " on" : "") + '" data-switch-list="' + h(li.id) + '"><div class="item-body"><div class="item-name">' + h(li.name) + '</div><div class="item-meta">' + h(listsApi().isWishKind(li.kind) ? "Wishlist" : "Grocery list") + "</div></div>" + (n ? '<span class="n">' + n + "</span>" : "") + "</button>"
+        }).join("");
+        U('<div class="modal-top"><strong>' + h(cur && cur.name || "Lists") + '</strong><button class="btn ghost sm" data-close type="button">Close</button></div>' +
+            (cur ? '<div class="invite-actions" style="margin:0 0 12px"><button type="button" class="btn ghost sm" id="switcher-rename-btn">Rename</button><button type="button" class="btn ghost sm" id="switcher-archive-btn">Archive</button></div>' : "") +
+            '<p class="hint" style="margin:0 0 4px">Switch list</p>' +
+            (rows || '<p class="hint">No open lists in this area.</p>') +
+            '<div class="sheet-foot"><button class="btn primary" type="button" id="switcher-new-btn">New list</button></div>');
+        u("#sheet [data-switch-list]").forEach(function(btn) {
+            btn.onclick = function() {
+                var row = (w.lists || []).find(function(li) {
+                    return li.id === btn.getAttribute("data-switch-list")
+                });
+                if (!row) return;
+                applySelectedList(row, { writeUrl: !0 });
+                N();
+                se()
+            }
+        });
+        l("#switcher-new-btn") && (l("#switcher-new-btn").onclick = function() {
+            openCreateList()
+        });
+        l("#switcher-rename-btn") && (l("#switcher-rename-btn").onclick = function() {
+            openRenameList(cur)
+        });
+        l("#switcher-archive-btn") && (l("#switcher-archive-btn").onclick = function() {
+            openArchiveList(cur)
+        })
+    }
+
     l("#add-form").onsubmit = async function(e) {
         e && e.preventDefault();
         var t = l("#item-name"),
@@ -2388,10 +2654,10 @@ function lhAuthRedirect() {
                     l("#item-name").value = "", t.classList.add("hidden"), ne(n)
                 }
             }(this.value)
-    }), u(".tab").forEach(function(e) {
-        e.onclick = function() {
-            w.kind = e.dataset.kind, localStorage.setItem("lh5-kind", w.kind), se()
-        }
+    }), l("#list-new-btn") && (l("#list-new-btn").onclick = function() {
+        openCreateList()
+    }), l("#list-menu-btn") && (l("#list-menu-btn").onclick = function() {
+        openListMenu()
     }), l("#plan-btn").onclick = function() {
         de()
     }, l("#menu-btn") && (l("#menu-btn").onclick = function() {
@@ -2925,7 +3191,8 @@ function lhAuthRedirect() {
         }
 
         function formatOpenListMarkdown(listKind) {
-            var openItems = $(listKind || "needs"),
+            var list = listKind ? X(listKind) : currentList();
+            var openItems = list ? $(list) : $(),
                 byStore = {},
                 storeNames = [];
             openItems.forEach(function(item) {
@@ -2942,7 +3209,7 @@ function lhAuthRedirect() {
                 if (right === "Any store") return -1;
                 return left.localeCompare(right)
             });
-            var title = "wish" === (listKind || "needs") ? "Wishlist" : "List",
+            var title = (list && list.name) || ("wish" === (listKind || w.kind || "needs") ? "Wishlist" : "List"),
                 lines = ["# List Hub - " + title, ""];
             if (!openItems.length) {
                 lines.push("_Nothing open._");
@@ -3321,7 +3588,7 @@ function lhAuthRedirect() {
             }).join("");
             return '<div class="agent-sec" id="households-sec"><h3>Your groups</h3><p class="hint" style="margin-top:0">' + (liveGroups.length > 1 ? "You belong to more than one. Tap to switch." : "You can start another group, or join one with an invite.") + "</p>" + switcher + archivedGroupRows +
                 '<div class="agent-create"><input id="own-hh-name" type="text" maxlength="80" placeholder="New group name"><button type="button" class="btn primary" id="own-hh-create-btn">Start another</button></div></div>' +
-                '<div class="agent-sec" id="areas-sec"><h3>Areas of life</h3><p class="hint" style="margin-top:0">Group lists by Home, Work, a two-person list, and so on. The List and Wishlist tabs follow the area you pick above the list.</p>' +
+                '<div class="agent-sec" id="areas-sec"><h3>Areas of life</h3><p class="hint" style="margin-top:0">Group lists by Home, Work, a two-person list, and so on. The list switcher shows every open list in the area you pick above the list.</p>' +
                 (areaRows || '<p class="hint">Home is created for you.</p>') +
                 '<div class="agent-create"><input id="area-name" type="text" maxlength="80" placeholder="Area name (Work, Just us…)"><button type="button" class="btn primary" id="area-create-btn">Add area</button></div>' +
                 '<div class="agent-create list-create" style="margin-top:8px"><input id="new-list-name" type="text" maxlength="80" placeholder="New list name"><select id="new-list-kind"><option value="needs">List</option><option value="wish">Wishlist</option></select><select id="new-list-area">' +
@@ -3510,6 +3777,8 @@ function lhAuthRedirect() {
                     if (r.error) return void f(inviteRpcError(r.error), 6e3);
                     var boot = await lhBootstrap();
                     boot && boot.member && E(boot);
+                    var created = (w.lists || []).find(function(li) { return li.id === (r.data && r.data.id) });
+                    if (created) applySelectedList(created, { writeUrl: !0 });
                     se();
                     f("Added " + nm + ".");
                     openAgentSettings()
@@ -3819,7 +4088,20 @@ function lhAuthRedirect() {
             formatOpenListMarkdown: formatOpenListMarkdown,
             openAgentSettings: openAgentSettings,
             embedPageUrl: embedPageUrl,
-            agentApiBaseUrl: agentApiBaseUrl
+            agentApiBaseUrl: agentApiBaseUrl,
+            currentList: currentList,
+            selectList: function(id) {
+                var row = (w.lists || []).find(function(li) { return li.id === id || li.slug === id });
+                if (!row) return null;
+                applySelectedList(row, { writeUrl: !0 });
+                se();
+                return row
+            },
+            openCreateList: openCreateList,
+            openListMenu: openListMenu,
+            openRenameList: openRenameList,
+            openArchiveList: openArchiveList,
+            visibleLists: visibleSwitcherLists
         },
         function e() {
             window.supabase && window.supabase.createClient ? async function() {

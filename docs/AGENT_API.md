@@ -35,7 +35,7 @@ Phase one adds invite-only signup (self-serve is behind a flag, default off), se
 
 Merging to `main` deploys the front end only (Vercel). Migrations and edge functions are `supabase` CLI on the dedicated project.
 
-1. Apply `supabase/migrations/` (`supabase db push`) on the empty project. That set is complete, including `20261210140000_list_hub_agent_fixes.sql` (live in production with `lh-agent-api` v5). `20261210150000_list_hub_agent_safety.sql` is the next file (OpenAPI 1.9.0); it is not applied on the live project yet. Apply the matching app and `lh-agent-api` together with the schema they need. There is no degrade path if the schema is missing.
+1. Apply `supabase/migrations/` (`supabase db push`) on the empty project. That set is complete, including `20261210140000_list_hub_agent_fixes.sql` and `20261210150000_list_hub_agent_safety.sql` (OpenAPI 1.9.0). Both are applied and live in production with `lh-agent-api`. Apply the matching app and `lh-agent-api` together with the schema they need. There is no degrade path if the schema is missing.
 
 2. Deploy the edge function with **JWT verification OFF**. Auth is the `lh_` bearer token, checked with the service role.
 
@@ -101,7 +101,7 @@ Group stores: `id`, `name`, `slug`, `kind`. Needed to pick a store for `/store-l
 
 ### `GET /lists`
 
-Lists this token can see (`id`, `name`, `slug`, `kind`, `area_id`). A list-scoped token returns that one list. Use these ids as `list_id` on `POST /items`.
+Lists this token can see (`id`, `name`, `slug`, `kind`, `area_id`). A list-scoped token returns that one list. Use these ids as `list_id` on `POST /items`. The web app now shows every open list in the switcher, not only the first needs list and first wish list.
 
 ### `GET /store-list?store=Publix&format=json|markdown`
 
@@ -187,7 +187,7 @@ Batch add is `{ "items": [ { "name": "flour" } ], "list_id": "..." }` (max 40). 
 
 ### `POST /lists` / `GET|POST /areas` / `POST /stores` / `PATCH|DELETE /stores/{id}` / `GET|PUT|DELETE /stores/{id}/aisles`
 
-Group-wide write tokens only (list-scoped tokens get `403`). Limits: 30 lists, 20 areas, 40 stores, 40 aisle names. Creating a list or store credits the token label on the response. A duplicate store name (case-insensitive) is refused: `POST /stores` returns **200** with the existing store and `existing: true`. `{id}` on store and aisle paths may be the store id, name, or slug.
+Group-wide write tokens only (list-scoped tokens get `403`). Limits: 30 lists, 20 areas, 40 stores, 40 aisle names. Creating a list or store credits the token label on the response. The web app shows **every open list** in the active group/area (not only the original List and Wishlist). A list created here, including extras such as a second wish-kind “Gifts” list, appears in the list switcher so people can open it, add to it, rename it, or archive it. Pass `list_id` on `POST /items` when adding to a list that is not the oldest needs list. A duplicate store name (case-insensitive) is refused: `POST /stores` returns **200** with the existing store and `existing: true`. `{id}` on store and aisle paths may be the store id, name, or slug.
 
 `PATCH /stores/{id}` `{ "name": "Publix Midtown" }` renames the store and **recomputes its slug** from the new name. If that slug is already taken in the group, the previous slug is kept. A duplicate **name** (case-insensitive) returns **400** `duplicate_store`. Denormalized `store_name` on trips, purchases, recents, and items is updated.
 
