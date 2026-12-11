@@ -144,16 +144,16 @@ Creating a request inserts a row (status `pending`, `next_run_at = now()`). One 
 
 Status on the item is derived from real data, for example:
 
-- `Waiting for Grok Bot to check` — queued, not fetched, no successful webhook
-- `Sent to Grok Bot` — webhook delivery succeeded
-- `Couldn’t reach Grok Bot (HTTP 500)` — webhook failed; the agent can still poll
-- `Last checked 2h ago · Next check tomorrow` — after `complete_find_run`
+- `Waiting for Grok Bot to check`: queued, not fetched, no successful webhook
+- `Sent to Grok Bot`: webhook delivery succeeded
+- `Couldn’t reach Grok Bot (HTTP 500)`: webhook failed; the agent can still poll
+- `Last checked 2h ago · Next check tomorrow`: after `complete_find_run` (the summary is the line under this, not inside it)
 
 ### Webhooks (optional)
 
-A group member can set an https webhook URL on an agent token in Menu, AI agents. Whole-group write tokens can `PUT /me/webhook`. The plaintext HMAC secret is shown **once**. Secrets live in `list_hub.agent_webhooks` (no SELECT for members).
+Any group member can set an https webhook URL on an agent token in Menu, AI agents, the same as creating a token (`lh_create_agent_token` is not admin-only). Write tokens can `PUT /me/webhook` for themselves. List-locked tokens only receive jobs for items on that list. The plaintext HMAC secret is shown **once**. Secrets live in `list_hub.agent_webhooks` (no SELECT for members).
 
-On `find_request.created` and `find_request.resumed`, a trigger **enqueues** a row in `list_hub.webhook_deliveries`. Delivery is **not** done inside the database: `lh-agent-api` POSTs the JSON (HMAC-SHA256, timestamp header, https only, SSRF checks, short timeout, a couple of retries). The app kicks `/webhooks/deliver` with `keepalive` after Start / Resume so the member is not blocked on the agent's URL. If no webhook is set, nothing breaks; agents poll `GET /find-requests`.
+On `find_request.created` and `find_request.resumed`, a trigger **enqueues** a row in `list_hub.webhook_deliveries`. Delivery is **not** done inside the database: `lh-agent-api` POSTs the JSON (HMAC-SHA256, timestamp header, https port 443, deny-by-default public-unicast SSRF, DNS pin to the checked IP with SNI/Host as the hostname, no redirects). Failed jobs retry later (up to 5 attempts, backoff from 30s to 1h). `payload.id` is the delivery row id and is stable across retries. The app kicks `/webhooks/deliver` with `keepalive` after Start / Resume so the member is not blocked on the agent's URL. If no webhook is set, nothing breaks; agents poll `GET /find-requests`.
 
 ### Table
 

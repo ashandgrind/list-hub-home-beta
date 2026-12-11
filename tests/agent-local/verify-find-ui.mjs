@@ -228,17 +228,34 @@ async function run(tag, viewport, touch) {
     await page.locator("#webhook-secret-value").waitFor({ timeout: 8000 });
     const secret = await page.locator("#webhook-secret-value").textContent();
     record(`${tag}: webhook secret shown once`, /^whsec_/.test((secret || "").trim()), `secret="${secret}"`);
+    await page.evaluate(() => {
+      const el = document.querySelector("#webhook-secret-value");
+      if (el) el.textContent = "whsec_test-secret-not-real_XXXXXXXX";
+      document.querySelectorAll(".toast").forEach((n) => n.remove());
+    });
     await page.locator("#webhook-fresh").scrollIntoViewIfNeeded();
     await shot(page, `${tag}-webhook-secret-once.png`);
 
-    s.sql(`update list_hub.agent_webhooks set last_ok = false, last_status_code = 502, last_error = 'http 502', last_attempt_at = now()
+    s.sql(`update list_hub.agent_webhooks set last_ok = false, last_status_code = 502, last_error = 'http_502', last_attempt_at = now()
            where token_id='${IDS.token}'`);
     await closeSheet(page, touch);
+    await page.reload({ waitUntil: "domcontentloaded" });
+    await page.waitForFunction(() => {
+      const app = document.getElementById("app");
+      return app && !app.classList.contains("hidden") && document.querySelector("#items .item");
+    }, null, { timeout: 25000 });
     await tapOrClick(page, page.locator("#menu-btn"), touch);
     await page.locator("#sheet .webhook-status").first().waitFor({ timeout: 8000 });
     const fail = await page.locator("#sheet .webhook-status").first().textContent();
     const failRow = await page.locator("#sheet .agent-row.webhook-fail").count();
+    const onceBox = await page.locator("#webhook-fresh").count();
     record(`${tag}: webhook failure state`, /failed|HTTP 502/i.test(fail || "") && failRow > 0, `line="${fail}" failRow=${failRow}`);
+    record(`${tag}: failure shot has no once-secret`, onceBox === 0, `onceBox=${onceBox}`);
+    await page.evaluate(() => {
+      document.querySelectorAll(".toast").forEach((n) => n.remove());
+      const once = document.querySelector("#webhook-fresh");
+      if (once) once.remove();
+    });
     await page.locator("#sheet .webhook-block").first().scrollIntoViewIfNeeded();
     await shot(page, `${tag}-webhook-failure.png`);
 

@@ -1,6 +1,9 @@
+// Bundled from supabase/functions/_shared (Supabase deploys that folder with every function).
 import {
   deliverWithRetries,
   findRequestEventPayload,
+  classifyWebhookError,
+  WEBHOOK_IN_PROCESS_ATTEMPTS,
 } from "../_shared/webhooks.js";
 
 type RpcClient = {
@@ -51,15 +54,14 @@ export async function processWebhookJobs(svc: RpcClient, jobs: WebhookJob[], fet
       eventType: job.event_type,
       payload,
       fetchImpl,
-      maxAttempts: 3,
+      maxAttempts: WEBHOOK_IN_PROCESS_ATTEMPTS,
     });
-    // In-process retries already happened. Do not requeue: failed is terminal
-    // until a later create/resume enqueues a new job.
+    const category = sent.category || classifyWebhookError(sent.error, sent.status || 0, !!sent.skipped);
     const rec = await svc.rpc("lh_webhook_record", {
       p_id: job.id,
       p_ok: !!sent.ok,
       p_status_code: sent.status || null,
-      p_error: sent.error || null,
+      p_error: sent.ok ? null : category,
       p_retry: false,
     });
     if (rec.error) console.error("lh-agent-api webhook record", rec.error.message);

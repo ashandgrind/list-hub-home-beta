@@ -96,10 +96,7 @@
     if (!who.count) {
       return noAgentHint();
     }
-    var look = who.count === 1
-      ? "Ask " + who.phrase + " to look for “" + name + "”."
-      : "Ask " + who.phrase + " to look for “" + name + "”.";
-    return look + " Once now starts as soon as an agent checks or a webhook wakes it. Daily and Weekly keep searching. Agents without a webhook poll on a schedule or when you open a chat.";
+    return "Ask " + who.phrase + " to look for “" + name + "”. Once now starts as soon as an agent checks or a webhook wakes it. Daily and Weekly keep searching. Agents without a webhook poll on a schedule or when you open a chat.";
   }
 
   function requestStatusLine(req, tokens, nowMs) {
@@ -118,7 +115,6 @@
 
     if (req.last_run_at) {
       var parts = ["Last checked " + (last || relTime(req.last_run_at, nowMs))];
-      if (req.last_summary) parts.push(String(req.last_summary));
       if (req.frequency !== "once" && next) parts.push("Next check " + next);
       return parts.join(" · ");
     }
@@ -144,7 +140,7 @@
   function startSearchToast(freq, tokens, assignedId) {
     var who = agentPhrase(tokens, assignedId);
     if (!who.count) return "Connect an AI agent in Menu first.";
-    if (freq === "once") return "Sent to " + who.phrase + " — waiting for it to check";
+    if (freq === "once") return "Sent to " + who.phrase + ". Waiting for it to check.";
     return "Searching " + freqPhrase(freq) + " · waiting for " + who.phrase;
   }
 

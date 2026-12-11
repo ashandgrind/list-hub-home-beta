@@ -1,10 +1,12 @@
 // Shared webhook helpers for List Hub. Deno (lh-agent-api) and Node tests import this.
-// No secrets, emails, or private IPs in payloads. HTTPS only.
+// No secrets, emails, or private IPs in payloads. HTTPS, port 443, public unicast only.
+// supabase functions deploy bundles this folder as supabase/functions/_shared.
 
 export const WEBHOOK_MAX_AGE_SEC = 5 * 60;
 export const WEBHOOK_TIMEOUT_MS = 4000;
-export const WEBHOOK_MAX_ATTEMPTS = 3;
-export const WEBHOOK_BACKOFF_MS = [0, 400, 1600];
+export const WEBHOOK_MAX_ATTEMPTS = 5;
+export const WEBHOOK_IN_PROCESS_ATTEMPTS = 1;
+export const WEBHOOK_BACKOFF_MS = [0];
 export const SIGNATURE_HEADER = "x-list-hub-signature";
 export const TIMESTAMP_HEADER = "x-list-hub-timestamp";
 export const EVENT_HEADER = "x-list-hub-event";
@@ -26,13 +28,18 @@ export function isIpv4(host) {
 }
 
 export function isIpv6(host) {
-  return host.includes(":");
+  const s = String(host || "").replace(/^\[|\]$/g, "");
+  return s.includes(":");
 }
 
 export function ipv4ToInt(ip) {
-  const p = ip.split(".").map((n) => Number(n));
+  const p = String(ip || "").split(".").map((n) => Number(n));
   if (p.length !== 4 || p.some((n) => !Number.isInteger(n) || n < 0 || n > 255)) return null;
   return ((p[0] << 24) >>> 0) + (p[1] << 16) + (p[2] << 8) + p[3];
+}
+
+export function ipv4FromInt(n) {
+  return [(n >>> 24) & 255, (n >>> 16) & 255, (n >>> 8) & 255, n & 255].join(".");
 }
 
 export function inIpv4Range(ip, cidr, bits) {
@@ -43,52 +50,127 @@ export function inIpv4Range(ip, cidr, bits) {
   return (n & mask) === (base & mask);
 }
 
+export function isPublicUnicastIpv4(ip) {
+  const n = typeof ip === "number" ? ip : ipv4ToInt(ip);
+  if (n == null) return false;
+  const a = (n >>> 24) & 255;
+  const b = (n >>> 16) & 255;
+  const c = (n >>> 8) & 255;
+  if (a === 0) return false;
+  if (a === 10) return false;
+  if (a === 100 && b >= 64 && b <= 127) return false;
+  if (a === 127) return false;
+  if (a === 169 && b === 254) return false;
+  if (a === 172 && b >= 16 && b <= 31) return false;
+  if (a === 192 && b === 0 && c === 0) return false;
+  if (a === 192 && b === 0 && c === 2) return false;
+  if (a === 192 && b === 88 && c === 99) return false;
+  if (a === 192 && b === 168) return false;
+  if (a === 198 && (b === 18 || b === 19)) return false;
+  if (a === 198 && b === 51 && c === 100) return false;
+  if (a === 203 && b === 0 && c === 113) return false;
+  if (a >= 224) return false;
+  return true;
+}
+
+export function parseIpv6Hextets(host) {
+  let s = String(host || "").trim().toLowerCase().replace(/^\[|\]$/g, "");
+  if (!s) return null;
+  const dotted = /:(\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3})$/.exec(s);
+  if (dotted) {
+    const n = ipv4ToInt(dotted[1]);
+    if (n == null) return null;
+    s = s.slice(0, dotted.index + 1) + ((n >>> 16) & 0xffff).toString(16) + ":" + (n & 0xffff).toString(16);
+  }
+  if ((s.match(/::/g) || []).length > 1) return null;
+  let head;
+  let tail;
+  if (s.includes("::")) {
+    const parts = s.split("::");
+    head = parts[0] ? parts[0].split(":") : [];
+    tail = parts[1] ? parts[1].split(":") : [];
+  } else {
+    head = s.split(":");
+    tail = [];
+  }
+  head = head.filter((x) => x !== "");
+  tail = tail.filter((x) => x !== "");
+  const fill = 8 - head.length - tail.length;
+  if (fill < 0) return null;
+  if (!s.includes("::") && fill !== 0) return null;
+  const toks = [...head, ...Array(fill).fill("0"), ...tail];
+  if (toks.length !== 8) return null;
+  const hextets = toks.map((t) => parseInt(t, 16));
+  if (hextets.some((n) => !Number.isInteger(n) || n < 0 || n > 0xffff)) return null;
+  return hextets;
+}
+
+export function ipv6EmbeddedIpv4(hextets) {
+  if (!hextets || hextets.length !== 8) return null;
+  const last = ((hextets[6] << 16) + hextets[7]) >>> 0;
+  const mapped = hextets[0] === 0 && hextets[1] === 0 && hextets[2] === 0 && hextets[3] === 0 && hextets[4] === 0 && hextets[5] === 0xffff;
+  const compatible = hextets[0] === 0 && hextets[1] === 0 && hextets[2] === 0 && hextets[3] === 0 && hextets[4] === 0 && hextets[5] === 0;
+  const nat64 = hextets[0] === 0x64 && hextets[1] === 0xff9b && hextets[2] === 0 && hextets[3] === 0 && hextets[4] === 0 && hextets[5] === 0;
+  if (mapped || compatible || nat64) return last;
+  if (hextets[0] === 0x2002) return ((hextets[1] << 16) + hextets[2]) >>> 0;
+  return null;
+}
+
+export function isPublicUnicastIpv6(ip) {
+  const hextets = parseIpv6Hextets(ip);
+  if (!hextets) return false;
+  const embedded = ipv6EmbeddedIpv4(hextets);
+  if (embedded != null) return isPublicUnicastIpv4(embedded);
+  if ((hextets[0] & 0xff00) === 0xff00) return false;
+  if ((hextets[0] & 0xffc0) === 0xfe80) return false;
+  if ((hextets[0] & 0xfe00) === 0xfc00) return false;
+  if (hextets[0] === 0x2001 && hextets[1] === 0x0db8) return false;
+  if (hextets[0] === 0x0100 && hextets[1] === 0 && hextets[2] === 0 && hextets[3] === 0) return false;
+  if ((hextets[0] & 0xe000) !== 0x2000) return false;
+  return true;
+}
+
+export function isPublicUnicastIp(ip) {
+  const s = String(ip || "").trim().toLowerCase().replace(/^\[|\]$/g, "");
+  if (!s) return false;
+  if (isIpv4(s)) return isPublicUnicastIpv4(s);
+  if (s.includes(":")) return isPublicUnicastIpv6(s);
+  return false;
+}
+
 export function isPrivateIpv4(ip) {
-  if (ip === "0.0.0.0" || ip === "255.255.255.255") return true;
-  return (
-    inIpv4Range(ip, "10.0.0.0", 8) ||
-    inIpv4Range(ip, "127.0.0.0", 8) ||
-    inIpv4Range(ip, "169.254.0.0", 16) ||
-    inIpv4Range(ip, "172.16.0.0", 12) ||
-    inIpv4Range(ip, "192.168.0.0", 16) ||
-    inIpv4Range(ip, "100.64.0.0", 10) ||
-    inIpv4Range(ip, "192.0.2.0", 24) ||
-    inIpv4Range(ip, "198.51.100.0", 24) ||
-    inIpv4Range(ip, "203.0.113.0", 24)
-  );
+  return !isPublicUnicastIpv4(ip);
 }
 
 export function isPrivateIpv6(ip) {
-  const s = String(ip || "").toLowerCase().replace(/^\[|\]$/g, "");
-  if (s === "::" || s === "::1" || s === "0:0:0:0:0:0:0:0" || s === "0:0:0:0:0:0:0:1") return true;
-  if (s.startsWith("fe80:") || s.startsWith("fec0:") || s.startsWith("fc") || s.startsWith("fd")) return true;
-  if (s.startsWith("::ffff:")) {
-    const v4 = s.slice("::ffff:".length);
-    if (isIpv4(v4)) return isPrivateIpv4(v4);
-  }
-  return false;
+  return !isPublicUnicastIpv6(ip);
 }
 
 export function isPrivateIp(ip) {
+  return !isPublicUnicastIp(ip);
+}
+
+export function isLoopbackIp(ip) {
   const s = String(ip || "").trim().toLowerCase().replace(/^\[|\]$/g, "");
-  if (!s) return true;
-  if (isIpv4(s)) return isPrivateIpv4(s);
-  if (isIpv6(s)) return isPrivateIpv6(s);
-  return false;
+  if (isIpv4(s)) return inIpv4Range(s, "127.0.0.0", 8);
+  const hextets = parseIpv6Hextets(s);
+  if (!hextets) return false;
+  const embedded = ipv6EmbeddedIpv4(hextets);
+  if (embedded != null) return inIpv4Range(ipv4FromInt(embedded), "127.0.0.0", 8);
+  return hextets.every((n, i) => (i === 7 ? n === 1 : n === 0));
 }
 
 export function hostLooksUnsafe(host) {
-  const h = String(host || "").trim().toLowerCase().replace(/\.$/, "");
+  const h = String(host || "").trim().toLowerCase().replace(/\.$/, "").replace(/^\[|\]$/g, "");
   if (!h) return true;
   if (BLOCKED_HOSTS.has(h)) return true;
   if (h.endsWith(".localhost") || h.endsWith(".local") || h.endsWith(".internal") || h.endsWith(".lan") || h.endsWith(".home")) return true;
   if (h.endsWith(".localdomain")) return true;
-  if (isIpv4(h) && isPrivateIpv4(h)) return true;
-  if (isIpv6(h) && isPrivateIpv6(h)) return true;
+  if (isIpv4(h) || h.includes(":")) return !isPublicUnicastIp(h);
   return false;
 }
 
-export function parseWebhookUrl(raw) {
+export function parseWebhookUrl(raw, opts = {}) {
   const value = String(raw || "").trim();
   if (!value) return { ok: false, error: "url is required." };
   if (value.length > 500) return { ok: false, error: "url is too long." };
@@ -102,8 +184,22 @@ export function parseWebhookUrl(raw) {
   if (u.username || u.password) return { ok: false, error: "url must not include a username or password." };
   const host = (u.hostname || "").replace(/^\[|\]$/g, "").toLowerCase();
   if (!host) return { ok: false, error: "url host is missing." };
-  if (hostLooksUnsafe(host)) return { ok: false, error: "url must not point at a private, loopback, or metadata address." };
-  return { ok: true, url: u.href, host, port: u.port || "443" };
+  const port = u.port || "443";
+  const loopbackOk = !!(opts.testAllowLoopback && (hostLooksLoopbackHost(host)));
+  if (port !== "443" && !loopbackOk) return { ok: false, error: "url must use port 443." };
+  if (loopbackOk) {
+    /* test receiver on loopback only */
+  } else if (hostLooksUnsafe(host)) {
+    return { ok: false, error: "url must not point at a private, loopback, or metadata address." };
+  }
+  return { ok: true, url: u.href, host, port: Number(port) || 443, pathname: u.pathname || "/", search: u.search || "" };
+}
+
+function hostLooksLoopbackHost(host) {
+  const h = String(host || "").toLowerCase().replace(/^\[|\]$/g, "");
+  if (h === "localhost" || h.endsWith(".localhost")) return true;
+  if (isIpv4(h) && inIpv4Range(h, "127.0.0.0", 8)) return true;
+  return isLoopbackIp(h);
 }
 
 export async function defaultLookup(host) {
@@ -127,23 +223,35 @@ export async function defaultLookup(host) {
   }
 }
 
-export async function assertSafeWebhookUrl(raw, lookupFn) {
-  const parsed = parseWebhookUrl(raw);
+export async function assertSafeWebhookUrl(raw, lookupFn, opts = {}) {
+  const parsed = parseWebhookUrl(raw, opts);
   if (!parsed.ok) return parsed;
   const lookup = lookupFn || defaultLookup;
   let ips;
   try {
     ips = await lookup(parsed.host);
   } catch {
-    return { ok: false, error: "could not resolve webhook host." };
+    return { ok: false, error: "could not resolve webhook host.", category: "dns" };
   }
-  if (!ips || !ips.length) return { ok: false, error: "could not resolve webhook host." };
+  if (!ips || !ips.length) return { ok: false, error: "could not resolve webhook host.", category: "dns" };
+  const allowLoopback = !!opts.testAllowLoopback;
   for (const ip of ips) {
-    if (isPrivateIp(ip) || hostLooksUnsafe(ip)) {
-      return { ok: false, error: "url must not resolve to a private, loopback, or metadata address." };
+    if (allowLoopback && isLoopbackIp(ip)) continue;
+    if (!isPublicUnicastIp(ip) || hostLooksUnsafe(ip)) {
+      return { ok: false, error: "url must not resolve to a private, loopback, or metadata address.", category: "blocked" };
     }
   }
-  return { ok: true, url: parsed.url, host: parsed.host, ips };
+  return { ok: true, url: parsed.url, host: parsed.host, port: parsed.port, pathname: parsed.pathname, search: parsed.search, ips };
+}
+
+export function classifyWebhookError(err, status, skipped) {
+  if (status >= 100 && status <= 999) return `http_${status}`;
+  const m = String(err || "").toLowerCase();
+  if (skipped || /private|loopback|metadata|must be https|must use port|must not point|must not resolve|must not include/.test(m)) return "blocked";
+  if (/timeout|abort/.test(m)) return "timeout";
+  if (/enotfound|resolve|dns|getaddrinfo|nxdomain/.test(m)) return "dns";
+  if (/cert|tls|ssl|unable to verify|unauthoriz|alert/.test(m)) return "tls";
+  return "network";
 }
 
 export async function hmacSha256Hex(secret, message) {
@@ -219,36 +327,175 @@ export function findRequestEventPayload({ event, deliveryId, groupId, request, i
   };
 }
 
-export async function deliverOnce({ url, secret, eventType, payload, fetchImpl, lookupFn, timeoutMs }) {
-  const safe = await assertSafeWebhookUrl(url, lookupFn);
-  if (!safe.ok) return { ok: false, status: 0, error: safe.error, skipped: true };
+function parseHttpStatus(buf) {
+  const m = /^HTTP\/1\.[01] (\d{3})/.exec(String(buf || ""));
+  return m ? Number(m[1]) : 0;
+}
+
+async function denoPinnedPost({ ip, host, port, path, search, body, headers, timeoutMs }) {
+  const conn = await Deno.connect({ hostname: ip, port: Number(port) || 443 });
+  let tls;
+  try {
+    tls = await Deno.startTls(conn, { hostname: host });
+  } catch (err) {
+    try { conn.close(); } catch { /* */ }
+    throw err;
+  }
+  const headLines = [
+    `POST ${path || "/"}${search || ""} HTTP/1.1`,
+    `Host: ${host}`,
+    `Content-Length: ${new TextEncoder().encode(body).length}`,
+    "Connection: close",
+  ];
+  for (const [k, v] of Object.entries(headers || {})) headLines.push(`${k}: ${v}`);
+  const reqBytes = new TextEncoder().encode(headLines.join("\r\n") + "\r\n\r\n" + body);
+  if (tls.write) await tls.write(reqBytes);
+  else {
+    const writer = tls.writable.getWriter();
+    await writer.write(reqBytes);
+    await writer.close();
+  }
+  const chunks = [];
+  const deadline = Date.now() + (timeoutMs || WEBHOOK_TIMEOUT_MS);
+  try {
+    if (tls.read) {
+      while (Date.now() < deadline) {
+        const buf = new Uint8Array(4096);
+        const n = await tls.read(buf);
+        if (n == null || n === 0) break;
+        chunks.push(buf.slice(0, n));
+      }
+    } else {
+      const reader = tls.readable.getReader();
+      try {
+        while (Date.now() < deadline) {
+          const remain = Math.max(1, deadline - Date.now());
+          const got = await Promise.race([
+            reader.read(),
+            new Promise((_, rej) => setTimeout(() => rej(new Error("timeout")), remain)),
+          ]);
+          if (got.done) break;
+          chunks.push(got.value);
+        }
+      } finally {
+        try { reader.releaseLock(); } catch { /* */ }
+      }
+    }
+  } finally {
+    try { tls.close(); } catch { /* */ }
+  }
+  let len = 0;
+  for (const c of chunks) len += c.length;
+  const out = new Uint8Array(len);
+  let o = 0;
+  for (const c of chunks) { out.set(c, o); o += c.length; }
+  return parseHttpStatus(new TextDecoder().decode(out));
+}
+
+async function nodePinnedPost({ ip, host, port, path, search, body, headers, timeoutMs, allowInsecureTls }) {
+  const tls = await import("node:tls");
+  const payload = String(body || "");
+  return new Promise((resolve, reject) => {
+    const sock = tls.connect({
+      host: ip,
+      port: Number(port) || 443,
+      servername: host,
+      rejectUnauthorized: !allowInsecureTls,
+      ALPNProtocols: ["http/1.1"],
+    }, () => {
+      const lines = [
+        `POST ${path || "/"}${search || ""} HTTP/1.1`,
+        `Host: ${host}`,
+        `Content-Length: ${Buffer.byteLength(payload)}`,
+        "Connection: close",
+      ];
+      for (const [k, v] of Object.entries(headers || {})) lines.push(`${k}: ${v}`);
+      sock.write(lines.join("\r\n") + "\r\n\r\n" + payload);
+    });
+    let buf = "";
+    sock.setEncoding("utf8");
+    sock.setTimeout(timeoutMs || WEBHOOK_TIMEOUT_MS, () => {
+      sock.destroy();
+      reject(new Error("timeout"));
+    });
+    sock.on("data", (d) => { buf += d; });
+    sock.on("end", () => resolve(parseHttpStatus(buf)));
+    sock.on("error", reject);
+  });
+}
+
+export async function pinnedHttpsPost(opts) {
+  if (typeof Deno !== "undefined" && Deno.connect && Deno.startTls) {
+    return denoPinnedPost(opts);
+  }
+  return nodePinnedPost(opts);
+}
+
+export async function deliverOnce({ url, secret, eventType, payload, fetchImpl, lookupFn, timeoutMs, testAllowLoopback, testAllowInsecureTls }) {
+  const opts = { testAllowLoopback: !!testAllowLoopback };
+  const safe = await assertSafeWebhookUrl(url, lookupFn, opts);
+  if (!safe.ok) {
+    const category = safe.category || classifyWebhookError(safe.error, 0, true);
+    return { ok: false, status: 0, error: category, skipped: true, category };
+  }
   const body = typeof payload === "string" ? payload : JSON.stringify(payload);
   const ts = Math.floor(Date.now() / 1000);
   const headers = await signedHeaders(secret, ts, body, eventType);
-  const ac = new AbortController();
   const ms = timeoutMs == null ? WEBHOOK_TIMEOUT_MS : timeoutMs;
-  const timer = setTimeout(() => ac.abort(), ms);
   try {
-    const res = await (fetchImpl || fetch)(safe.url, {
-      method: "POST",
-      headers,
-      body,
-      redirect: "error",
-      signal: ac.signal,
-    });
-    const ok = res.status >= 200 && res.status < 300;
-    return { ok, status: res.status, error: ok ? null : `http ${res.status}` };
+    let status;
+    if (fetchImpl) {
+      const ac = new AbortController();
+      const timer = setTimeout(() => ac.abort(), ms);
+      try {
+        const res = await fetchImpl(safe.url, {
+          method: "POST",
+          headers,
+          body,
+          redirect: "error",
+          signal: ac.signal,
+        });
+        status = res.status;
+      } finally {
+        clearTimeout(timer);
+      }
+    } else {
+      let lastErr = new Error("no address");
+      status = 0;
+      for (const ip of safe.ips) {
+        try {
+          status = await pinnedHttpsPost({
+            ip,
+            host: safe.host,
+            port: safe.port,
+            path: safe.pathname,
+            search: safe.search,
+            body,
+            headers,
+            timeoutMs: ms,
+            allowInsecureTls: !!testAllowInsecureTls,
+          });
+          lastErr = null;
+          break;
+        } catch (err) {
+          lastErr = err;
+        }
+      }
+      if (lastErr) throw lastErr;
+    }
+    const ok = status >= 200 && status < 300;
+    const category = ok ? null : classifyWebhookError(null, status, false);
+    return { ok, status, error: category, category };
   } catch (err) {
     const msg = err && err.name === "AbortError" ? "timeout" : String(err && err.message || err);
-    return { ok: false, status: 0, error: msg };
-  } finally {
-    clearTimeout(timer);
+    const category = classifyWebhookError(msg, 0, false);
+    return { ok: false, status: 0, error: category, category };
   }
 }
 
 export async function deliverWithRetries(opts) {
   let last = { ok: false, status: 0, error: "not attempted" };
-  const attempts = opts.maxAttempts == null ? WEBHOOK_MAX_ATTEMPTS : opts.maxAttempts;
+  const attempts = opts.maxAttempts == null ? WEBHOOK_IN_PROCESS_ATTEMPTS : opts.maxAttempts;
   const backoff = opts.backoffMs || WEBHOOK_BACKOFF_MS;
   const sleep = opts.sleep || ((ms) => new Promise((r) => setTimeout(r, ms)));
   for (let i = 0; i < attempts; i++) {

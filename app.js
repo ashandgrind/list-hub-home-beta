@@ -514,7 +514,7 @@ function lhAuthRedirect() {
             }).join("") + "</div></div>";
         U('<div class="modal-top"><strong>Find options</strong><button class="btn ghost sm" data-close>Close</button></div>' +
             (n || t ? '<p class="req-status find-sheet-status">' + h(statusNow) + "</p>" : "") +
-            '<p class="hint" id="find-sheet-intro">' + h(intro) + "</p>" +
+            '<p class="hint find-sheet-intro" id="find-sheet-intro">' + h(intro) + "</p>" +
             (noAgent ? '<p class="hint"><button type="button" class="btn primary" id="find-goto-agents">Connect an AI in Menu</button></p>' : "") +
             '<form id="find-opts" class="wish-form"' + (noAgent ? " hidden" : "") + ">" + agentPickHtml +
             '<div class="field"><span>How often</span><div class="freq-row" id="find-freq">' + [["once", "Once now"], ["daily", "Daily"], ["weekly", "Weekly"]].map(function(e) {
@@ -3209,7 +3209,7 @@ function lhAuthRedirect() {
                 "- \"mark the milk bought\": GET /list, find the id of the item whose name matches (check the name before you use the id), POST /items/{id}/status with {\"status\":\"bought\"}.",
                 "- \"invite Ellen, ellen@example.com\": POST /invites with email and display_name. Show the lhi_ token once, in full, and tell them to share it with Ellen yourself. You did not email her.",
                 "- \"set up Kroger aisles\": GET /me first. If kroger_aisles.enabled is true, say so. If not, ask for their Kroger location id. Only PUT /kroger-aisles once they give it.",
-                "- \"look for a camping chair under $40\": GET /find-requests (due jobs for this group). For each, research using item_name, max_price, condition, notes. POST /items/{id}/finds for each listing, then POST /find-requests/{id}/complete with a short summary. POST /find-requests/{id}/ack if you picked it up but are still looking. If this token has a webhook, List Hub POSTs find_request.created and find_request.resumed when someone starts or resumes a search. If it does not, poll GET /find-requests on a schedule or when the user opens a chat. PUT /me/webhook { \"url\" } (group-wide write) sets an https wake URL and returns the HMAC secret once.",
+                "- \"look for a camping chair under $40\": GET /find-requests (due jobs for this group). For each, research using item_name, max_price, condition, notes. POST /items/{id}/finds for each listing, then POST /find-requests/{id}/complete with a short summary. POST /find-requests/{id}/ack if you picked it up but are still looking. If this token has a webhook, List Hub POSTs find_request.created and find_request.resumed when someone starts or resumes a search. If it does not, poll GET /find-requests on a schedule or when the user opens a chat. PUT /me/webhook { \"url\" } (write tokens; list-locked only for that list) sets an https wake URL and returns the HMAC secret once.",
                 "",
                 "How to answer",
                 "- Lead with the result in one or two sentences. Keep it under about 80 words unless you are showing a list.",
@@ -3276,7 +3276,7 @@ function lhAuthRedirect() {
                 "POST /items/{id}/find-request/pause   also /resume and /cancel",
                 "POST /find-requests/{id}/ack   picked up",
                 "POST /find-requests/{id}/complete   { \"summary\": \"...\" }",
-                "PUT /me/webhook   { \"url\": \"https://...\" }  secret once; DELETE clears. Group-wide write.",
+                "PUT /me/webhook   { \"url\": \"https://...\" }  secret once; DELETE clears. Write tokens. payload.id is stable for dedupe.",
                 "GET /lookup?code=",
                 "POST /repurchase/signal   { \"name\": \"milk\" }",
                 "POST /purchases/import   { \"rows\": [{ \"item\", \"store\", \"purchased_at\", \"qty?\", \"price?\", \"order_ref?\", \"item_id?\" }], \"dry_run?\": false, \"skip?\": [\"fuel\"] }  max 200. qty may be 1.90 lb or 2 ct. Same group + order_ref + receipt_key (normalized receipt name) skips. Not item_id or purchased_at. No order_ref: not idempotent (warnings). Units must match to fold. Does not check off the list. Does not set prefs. Write, group-wide.",
@@ -3589,7 +3589,7 @@ function lhAuthRedirect() {
                         var set = await _().rpc("lh_set_agent_webhook", { p_token_id: tokenId, p_url: url });
                         if (set.error) return f(agentRpcErrorMessage(set.error), 6e3);
                         agentWebhookFresh = { id: tokenId, url: set.data && set.data.url, secret: set.data && set.data.secret };
-                        f("Webhook saved. Copy the secret now — it will not be shown again.", 6e3);
+                        f("Webhook saved. Copy the secret now. It will not be shown again.", 6e3);
                         openAgentSettings()
                     } catch (err) {
                         f(agentRpcErrorMessage(err), 6e3)
@@ -4226,12 +4226,16 @@ function lhAuthRedirect() {
                 var hookLine = window.LHFindStatus ? LHFindStatus.webhookStatusLine(tok) : "";
                 var fresh = agentWebhookFresh && agentWebhookFresh.id === tok.id && agentWebhookFresh.secret;
                 var failClass = tok.webhook_last_ok === false ? " webhook-fail" : "";
-                return '<div class="agent-row' + failClass + '" data-token-row="' + h(tok.id) + '"><div class="agent-row-main"><button type="button" class="agent-label" data-label-edit="' + h(tok.id) + '" data-label="' + h(label) + '" title="Tap to rename the label shown on items this agent adds">' + h(titleCaseLabel(label)) + ' <span class="agent-label-pen" aria-hidden="true">✎</span></button><p class="meta">' + h(scopeNote) + " · shows on items it adds" + nameNote + " · created " + h(agentWhen(tok.created_at)) + (tok.created_by ? " by " + h(tok.created_by) : "") + " · last used " + h(agentWhen(tok.last_used_at)) + "</p>" +
-                    '<div class="webhook-block" id="webhook-' + h(tok.id) + '"><p class="meta webhook-status">' + h(hookLine) + "</p>" +
+                var canWebhook = String(tok.capability || "write").toLowerCase() !== "read";
+                var webhookHtml = canWebhook
+                    ? '<div class="webhook-block" id="webhook-' + h(tok.id) + '"><p class="meta webhook-status">' + h(hookLine) + (tok.list_id ? " Wakes this agent only for items on this list." : "") + "</p>" +
                     '<div class="agent-create webhook-create"><input type="url" inputmode="url" autocomplete="off" placeholder="https://agent.example/wake" data-webhook-url="' + h(tok.id) + '" value="' + h(tok.webhook_url || "") + '"><button type="button" class="btn sm" data-webhook-set="' + h(tok.id) + '">Save webhook</button>' +
                     (tok.webhook_url ? '<button type="button" class="btn ghost sm" data-webhook-clear="' + h(tok.id) + '">Clear</button>' : "") + "</div>" +
-                    (fresh ? '<div class="agent-once" id="webhook-fresh"><strong>Copy this webhook secret now.</strong> It will not be shown again.<code class="agent-token-value" id="webhook-secret-value">' + h(agentWebhookFresh.secret) + '</code><button type="button" class="btn sm" id="agent-copy-webhook-secret">Copy secret</button></div>' : "") +
-                    "</div></div><button type=\"button\" class=\"btn ghost sm danger\" data-revoke=\"" + h(tok.id) + "\">Revoke</button></div>"
+                    (fresh ? '<div class="agent-once" id="webhook-fresh"><strong>Copy this webhook secret now.</strong> It will not be shown again.<code class="agent-token-value" id="webhook-secret-value">' + h(agentWebhookFresh.secret) + '</code><button type="button" class="btn sm" id="agent-copy-webhook-secret">Copy secret</button></div>' : "") + "</div>"
+                    : "";
+                return '<div class="agent-row' + failClass + '" data-token-row="' + h(tok.id) + '"><div class="agent-row-main"><button type="button" class="agent-label" data-label-edit="' + h(tok.id) + '" data-label="' + h(label) + '" title="Tap to rename the label shown on items this agent adds">' + h(titleCaseLabel(label)) + ' <span class="agent-label-pen" aria-hidden="true">✎</span></button><p class="meta">' + h(scopeNote) + " · shows on items it adds" + nameNote + " · created " + h(agentWhen(tok.created_at)) + (tok.created_by ? " by " + h(tok.created_by) : "") + " · last used " + h(agentWhen(tok.last_used_at)) + "</p>" +
+                    webhookHtml +
+                    "</div><button type=\"button\" class=\"btn ghost sm danger\" data-revoke=\"" + h(tok.id) + "\">Revoke</button></div>"
             }).join("") : '<p class="hint">No active tokens yet.</p>';
             var listOpts = '<option value="">Whole group</option>' + (w.lists || []).filter(function(li) { return li.status !== "archived" }).map(function(li) {
                 return '<option value="' + h(li.id) + '">' + h(li.name) + "</option>"

@@ -18,7 +18,8 @@ node scripts/test-find-status.mjs           # find-request status copy (no hardc
 node tests/agent-local/test-config.mjs      # no hardcoded Supabase URL/key
 node tests/agent-local/test-move.mjs        # export / dry-run / import / verify
 node tests/agent-local/test-agent-api.mjs   # API checks
-node tests/agent-local/test-webhooks.mjs    # find-request webhooks, SSRF, HMAC
+node tests/agent-local/test-webhooks.mjs    # find-request webhooks, SSRF, HMAC, https e2e
+LH_SKIP_STACK=1 node tests/agent-local/test-webhooks.mjs  # unit + https e2e only (CI)
 node tests/agent-local/test-agent-parity.mjs # household action parity
 node tests/agent-local/test-agent-fixes.mjs  # real-agent-test API fixes
 node tests/agent-local/verify-recents-ui.mjs # Recents, Trip list, aisle drag screenshots

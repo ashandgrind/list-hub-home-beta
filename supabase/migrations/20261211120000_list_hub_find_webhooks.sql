@@ -317,7 +317,7 @@ CREATE TABLE IF NOT EXISTS list_hub.webhook_deliveries (
 );
 
 COMMENT ON TABLE list_hub.webhook_deliveries IS
-  'Outbound webhook jobs. Enqueued on find_request.created / find_request.resumed. Processed asynchronously by lh-agent-api.';
+  'Outbound webhook jobs. Enqueued on find_request.created / find_request.resumed. Processed asynchronously by lh-agent-api. id is stable across retries so receivers can dedupe on payload.id.';
 
 CREATE INDEX IF NOT EXISTS webhook_deliveries_due_idx
   ON list_hub.webhook_deliveries (status, next_attempt_at)
@@ -330,8 +330,135 @@ REVOKE ALL ON TABLE list_hub.webhook_deliveries FROM PUBLIC, anon, authenticated
 GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE list_hub.webhook_deliveries TO postgres, service_role;
 
 -- ---------------------------------------------------------------------------
--- 4. URL checks (hostname / IP-literal SSRF). DNS rebinding is checked at delivery.
+-- 4. URL checks (hostname / IP-literal SSRF). Deny-by-default: only public
+-- unicast IPv4/IPv6 literals pass. DNS rebinding is pinned at delivery.
 -- ---------------------------------------------------------------------------
+CREATE OR REPLACE FUNCTION list_hub.ipv4_octets_public(a int, b int, c int, d int)
+RETURNS boolean
+LANGUAGE plpgsql
+IMMUTABLE
+SET search_path TO ''
+AS $$
+BEGIN
+  IF a IS NULL OR b IS NULL OR c IS NULL OR d IS NULL THEN RETURN false; END IF;
+  IF a NOT BETWEEN 0 AND 255 OR b NOT BETWEEN 0 AND 255 OR c NOT BETWEEN 0 AND 255 OR d NOT BETWEEN 0 AND 255 THEN
+    RETURN false;
+  END IF;
+  IF a = 0 THEN RETURN false; END IF;
+  IF a = 10 THEN RETURN false; END IF;
+  IF a = 100 AND b BETWEEN 64 AND 127 THEN RETURN false; END IF;
+  IF a = 127 THEN RETURN false; END IF;
+  IF a = 169 AND b = 254 THEN RETURN false; END IF;
+  IF a = 172 AND b BETWEEN 16 AND 31 THEN RETURN false; END IF;
+  IF a = 192 AND b = 0 AND c = 0 THEN RETURN false; END IF;
+  IF a = 192 AND b = 0 AND c = 2 THEN RETURN false; END IF;
+  IF a = 192 AND b = 88 AND c = 99 THEN RETURN false; END IF;
+  IF a = 192 AND b = 168 THEN RETURN false; END IF;
+  IF a = 198 AND b BETWEEN 18 AND 19 THEN RETURN false; END IF;
+  IF a = 198 AND b = 51 AND c = 100 THEN RETURN false; END IF;
+  IF a = 203 AND b = 0 AND c = 113 THEN RETURN false; END IF;
+  IF a >= 224 THEN RETURN false; END IF;
+  RETURN true;
+END;
+$$;
+
+CREATE OR REPLACE FUNCTION list_hub.ipv4_text_public(p_ip text)
+RETURNS boolean
+LANGUAGE plpgsql
+IMMUTABLE
+SET search_path TO ''
+AS $$
+DECLARE
+  parts text[];
+BEGIN
+  IF p_ip IS NULL OR p_ip !~ '^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$' THEN RETURN false; END IF;
+  parts := string_to_array(p_ip, '.');
+  RETURN list_hub.ipv4_octets_public(parts[1]::int, parts[2]::int, parts[3]::int, parts[4]::int);
+END;
+$$;
+
+CREATE OR REPLACE FUNCTION list_hub.ipv6_hextets(p_host text)
+RETURNS integer[]
+LANGUAGE plpgsql
+IMMUTABLE
+SET search_path TO ''
+AS $$
+DECLARE
+  h text := lower(trim(both '[]' from trim(coalesce(p_host, ''))));
+  v4 text;
+  v4parts text[];
+  hi int; lo int;
+  lefts text[]; rights text[];
+  fill int;
+  out int[] := ARRAY[]::int[];
+  i int;
+  tok text;
+BEGIN
+  IF h IS NULL OR h = '' THEN RETURN NULL; END IF;
+  IF h ~ ':[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$' THEN
+    v4 := substring(h from ':([0-9]+\.[0-9]+\.[0-9]+\.[0-9]+)$');
+    v4parts := string_to_array(v4, '.');
+    IF v4parts[1]::int > 255 OR v4parts[2]::int > 255 OR v4parts[3]::int > 255 OR v4parts[4]::int > 255 THEN
+      RETURN NULL;
+    END IF;
+    hi := v4parts[1]::int * 256 + v4parts[2]::int;
+    lo := v4parts[3]::int * 256 + v4parts[4]::int;
+    h := regexp_replace(h, ':[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$', ':' || to_hex(hi) || ':' || to_hex(lo));
+  END IF;
+  IF h LIKE '%::%::%' THEN RETURN NULL; END IF;
+  IF position('::' in h) > 0 THEN
+    IF split_part(h, '::', 1) = '' THEN lefts := ARRAY[]::text[]; ELSE lefts := string_to_array(split_part(h, '::', 1), ':'); END IF;
+    IF split_part(h, '::', 2) = '' THEN rights := ARRAY[]::text[]; ELSE rights := string_to_array(split_part(h, '::', 2), ':'); END IF;
+    lefts := ARRAY(SELECT x FROM unnest(coalesce(lefts, ARRAY[]::text[])) AS x WHERE x <> '');
+    rights := ARRAY(SELECT x FROM unnest(coalesce(rights, ARRAY[]::text[])) AS x WHERE x <> '');
+    fill := 8 - coalesce(array_length(lefts, 1), 0) - coalesce(array_length(rights, 1), 0);
+    IF fill < 0 THEN RETURN NULL; END IF;
+    FOREACH tok IN ARRAY coalesce(lefts, ARRAY[]::text[]) LOOP
+      out := out || (('x' || lpad(tok, 4, '0'))::bit(16)::int);
+    END LOOP;
+    FOR i IN 1..fill LOOP out := out || 0; END LOOP;
+    FOREACH tok IN ARRAY coalesce(rights, ARRAY[]::text[]) LOOP
+      out := out || (('x' || lpad(tok, 4, '0'))::bit(16)::int);
+    END LOOP;
+  ELSE
+    lefts := string_to_array(h, ':');
+    IF coalesce(array_length(lefts, 1), 0) <> 8 THEN RETURN NULL; END IF;
+    FOREACH tok IN ARRAY lefts LOOP
+      out := out || (('x' || lpad(tok, 4, '0'))::bit(16)::int);
+    END LOOP;
+  END IF;
+  IF coalesce(array_length(out, 1), 0) <> 8 THEN RETURN NULL; END IF;
+  RETURN out;
+END;
+$$;
+
+CREATE OR REPLACE FUNCTION list_hub.ipv6_embedded_ipv4(h int[])
+RETURNS int[]
+LANGUAGE plpgsql
+IMMUTABLE
+SET search_path TO ''
+AS $$
+DECLARE
+  last_hi int; last_lo int;
+BEGIN
+  IF h IS NULL OR array_length(h, 1) <> 8 THEN RETURN NULL; END IF;
+  last_hi := h[7]; last_lo := h[8];
+  IF h[1] = 0 AND h[2] = 0 AND h[3] = 0 AND h[4] = 0 AND h[5] = 0 AND h[6] = 65535 THEN
+    RETURN ARRAY[last_hi / 256, last_hi % 256, last_lo / 256, last_lo % 256];
+  END IF;
+  IF h[1] = 0 AND h[2] = 0 AND h[3] = 0 AND h[4] = 0 AND h[5] = 0 AND h[6] = 0 THEN
+    RETURN ARRAY[last_hi / 256, last_hi % 256, last_lo / 256, last_lo % 256];
+  END IF;
+  IF h[1] = 100 AND h[2] = 65435 AND h[3] = 0 AND h[4] = 0 AND h[5] = 0 AND h[6] = 0 THEN
+    RETURN ARRAY[last_hi / 256, last_hi % 256, last_lo / 256, last_lo % 256];
+  END IF;
+  IF h[1] = 8194 THEN
+    RETURN ARRAY[h[2] / 256, h[2] % 256, h[3] / 256, h[3] % 256];
+  END IF;
+  RETURN NULL;
+END;
+$$;
+
 CREATE OR REPLACE FUNCTION list_hub.webhook_host_unsafe(p_host text)
 RETURNS boolean
 LANGUAGE plpgsql
@@ -340,8 +467,9 @@ SET search_path TO ''
 AS $$
 DECLARE
   h text := lower(trim(both from coalesce(p_host, '')));
-  a int; b int; c int; d int;
-  parts text[];
+  hex int[];
+  emb int[];
+  addr inet;
 BEGIN
   IF h = '' THEN RETURN true; END IF;
   h := trim(both '[]' from h);
@@ -353,29 +481,42 @@ BEGIN
     RETURN true;
   END IF;
   IF h ~ '^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$' THEN
-    parts := string_to_array(h, '.');
-    a := parts[1]::int; b := parts[2]::int; c := parts[3]::int; d := parts[4]::int;
-    IF a > 255 OR b > 255 OR c > 255 OR d > 255 THEN RETURN true; END IF;
-    IF a = 0 OR a = 10 OR a = 127 THEN RETURN true; END IF;
-    IF a = 169 AND b = 254 THEN RETURN true; END IF;
-    IF a = 172 AND b BETWEEN 16 AND 31 THEN RETURN true; END IF;
-    IF a = 192 AND b = 168 THEN RETURN true; END IF;
-    IF a = 100 AND b BETWEEN 64 AND 127 THEN RETURN true; END IF;
-    IF a = 192 AND b = 0 AND c = 2 THEN RETURN true; END IF;
-    IF a = 198 AND b = 51 AND c = 100 THEN RETURN true; END IF;
-    IF a = 203 AND b = 0 AND c = 113 THEN RETURN true; END IF;
+    RETURN NOT list_hub.ipv4_text_public(h);
   END IF;
   IF position(':' in h) > 0 THEN
-    IF h IN ('::', '::1', '0:0:0:0:0:0:0:0', '0:0:0:0:0:0:0:1') THEN RETURN true; END IF;
-    IF h LIKE 'fe80:%' OR h LIKE 'fec0:%' OR h LIKE 'fc%' OR h LIKE 'fd%' OR h LIKE '::ffff:%' THEN
-      RETURN true;
+    BEGIN
+      addr := h::inet;
+      h := host(addr);
+    EXCEPTION WHEN OTHERS THEN
+      addr := NULL;
+    END;
+    hex := list_hub.ipv6_hextets(h);
+    IF hex IS NULL THEN RETURN true; END IF;
+    emb := list_hub.ipv6_embedded_ipv4(hex);
+    IF emb IS NOT NULL THEN
+      RETURN NOT list_hub.ipv4_octets_public(emb[1], emb[2], emb[3], emb[4]);
     END IF;
+    IF (hex[1] & 65280) = 65280 THEN RETURN true; END IF;
+    IF (hex[1] & 65472) = 65152 THEN RETURN true; END IF;
+    IF (hex[1] & 65024) = 64512 THEN RETURN true; END IF;
+    IF hex[1] = 8193 AND hex[2] = 3512 THEN RETURN true; END IF;
+    IF hex[1] = 256 AND hex[2] = 0 AND hex[3] = 0 AND hex[4] = 0 THEN RETURN true; END IF;
+    IF (hex[1] & 57344) <> 8192 THEN RETURN true; END IF;
+    RETURN false;
   END IF;
   RETURN false;
 END;
 $$;
 
+REVOKE ALL ON FUNCTION list_hub.ipv4_octets_public(int, int, int, int) FROM PUBLIC, anon;
+REVOKE ALL ON FUNCTION list_hub.ipv4_text_public(text) FROM PUBLIC, anon;
+REVOKE ALL ON FUNCTION list_hub.ipv6_hextets(text) FROM PUBLIC, anon;
+REVOKE ALL ON FUNCTION list_hub.ipv6_embedded_ipv4(int[]) FROM PUBLIC, anon;
 REVOKE ALL ON FUNCTION list_hub.webhook_host_unsafe(text) FROM PUBLIC, anon, authenticated;
+GRANT EXECUTE ON FUNCTION list_hub.ipv4_octets_public(int, int, int, int) TO postgres, service_role, authenticated;
+GRANT EXECUTE ON FUNCTION list_hub.ipv4_text_public(text) TO postgres, service_role, authenticated;
+GRANT EXECUTE ON FUNCTION list_hub.ipv6_hextets(text) TO postgres, service_role, authenticated;
+GRANT EXECUTE ON FUNCTION list_hub.ipv6_embedded_ipv4(int[]) TO postgres, service_role, authenticated;
 GRANT EXECUTE ON FUNCTION list_hub.webhook_host_unsafe(text) TO postgres, service_role, authenticated;
 
 CREATE OR REPLACE FUNCTION list_hub.webhook_url_ok(p_url text)
@@ -389,6 +530,7 @@ DECLARE
   rest text;
   hostport text;
   host text;
+  port text := '443';
 BEGIN
   IF char_length(u) < 12 OR char_length(u) > 500 THEN RETURN false; END IF;
   IF u !~* '^https://' THEN RETURN false; END IF;
@@ -396,15 +538,17 @@ BEGIN
   rest := substr(u, 9);
   hostport := split_part(split_part(split_part(rest, '/', 1), '?', 1), '#', 1);
   host := hostport;
-  IF host LIKE '[%]' THEN
-    host := trim(both '[]' from host);
-  ELSIF host ~ '^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+:' THEN
-    host := split_part(host, ':', 1);
-  ELSIF host LIKE '%]:%' THEN
+  IF host LIKE '[%]%' THEN
     host := trim(both '[]' from split_part(host, ']', 1));
-  ELSIF host ~ '^[A-Za-z0-9.-]+:[0-9]+$' THEN
-    host := split_part(host, ':', 1);
+    IF hostport LIKE '%]:%' THEN
+      port := split_part(hostport, ']:', 2);
+    END IF;
+  ELSIF hostport ~ ':[0-9]+$' AND hostport NOT LIKE '%]%:' THEN
+    port := substring(hostport from ':([0-9]+)$');
+    host := regexp_replace(hostport, ':[0-9]+$', '');
   END IF;
+  IF port IS NULL OR port = '' THEN port := '443'; END IF;
+  IF port <> '443' THEN RETURN false; END IF;
   IF host IS NULL OR host = '' THEN RETURN false; END IF;
   IF list_hub.webhook_host_unsafe(host) THEN RETURN false; END IF;
   RETURN true;
@@ -462,9 +606,11 @@ BEGIN
     w.group_id, w.token_id, NEW.id, v_event, v_payload, 'queued', now()
   FROM list_hub.agent_webhooks w
   JOIN list_hub.agent_tokens t ON t.id = w.token_id
+  JOIN list_hub.items i ON i.id = NEW.item_id
   WHERE w.group_id = NEW.group_id
     AND t.revoked_at IS NULL
     AND coalesce(t.capability, 'write') = 'write'
+    AND (t.list_id IS NULL OR t.list_id = i.list_id)
     AND (NEW.assigned_token_id IS NULL OR t.id = NEW.assigned_token_id);
 
   RETURN NEW;
@@ -506,6 +652,9 @@ BEGIN
      AND t.revoked_at IS NULL;
   IF v_token.id IS NULL THEN
     RAISE EXCEPTION 'not_found' USING ERRCODE = 'P0002';
+  END IF;
+  IF coalesce(v_token.capability, 'write') <> 'write' THEN
+    RAISE EXCEPTION 'forbidden' USING ERRCODE = '42501';
   END IF;
   IF NOT list_hub.webhook_url_ok(v_url) THEN
     RAISE EXCEPTION 'url must be https and must not point at a private address' USING ERRCODE = '22023';
@@ -588,9 +737,6 @@ BEGIN
   IF v_token.id IS NULL THEN
     RAISE EXCEPTION 'not_found' USING ERRCODE = 'P0002';
   END IF;
-  IF v_token.list_id IS NOT NULL THEN
-    RAISE EXCEPTION 'forbidden' USING ERRCODE = '42501';
-  END IF;
   IF coalesce(v_token.capability, 'write') <> 'write' THEN
     RAISE EXCEPTION 'forbidden' USING ERRCODE = '42501';
   END IF;
@@ -626,9 +772,6 @@ BEGIN
   IF v_token.id IS NULL THEN
     RAISE EXCEPTION 'not_found' USING ERRCODE = 'P0002';
   END IF;
-  IF v_token.list_id IS NOT NULL THEN
-    RAISE EXCEPTION 'forbidden' USING ERRCODE = '42501';
-  END IF;
   DELETE FROM list_hub.agent_webhooks w WHERE w.token_id = v_token.id;
   RETURN json_build_object('ok', true, 'id', v_token.id, 'cleared', true);
 END;
@@ -640,32 +783,51 @@ $$;
 CREATE OR REPLACE FUNCTION public.lh_webhook_pending(p_request_id uuid DEFAULT NULL, p_group_id uuid DEFAULT NULL)
 RETURNS json
 LANGUAGE plpgsql
-STABLE
+VOLATILE
 SECURITY DEFINER
 SET search_path TO ''
 AS $$
+DECLARE
+  v_out json;
 BEGIN
   IF NOT list_hub.actor_is_service_role() AND current_user NOT IN ('postgres', 'supabase_admin') THEN
     RAISE EXCEPTION 'not_allowed' USING ERRCODE = '42501';
   END IF;
-  RETURN coalesce((
-    SELECT json_agg(row_to_json(t) ORDER BY t.created_at)
+  WITH upd AS (
+    UPDATE list_hub.webhook_deliveries d
+       SET status = 'sending', last_attempt_at = now()
+      FROM (
+         SELECT d2.id
+           FROM list_hub.webhook_deliveries d2
+           JOIN list_hub.agent_webhooks w ON w.token_id = d2.token_id
+           JOIN list_hub.agent_tokens tok ON tok.id = d2.token_id
+          WHERE (
+                 (d2.status IN ('queued', 'failed') AND d2.next_attempt_at <= now() AND d2.attempt_count < 5)
+              OR (d2.status = 'sending' AND coalesce(d2.last_attempt_at, d2.created_at) < now() - interval '2 minutes' AND d2.attempt_count < 5)
+            )
+            AND tok.revoked_at IS NULL
+            AND (p_request_id IS NULL OR d2.find_request_id = p_request_id)
+            AND (p_group_id IS NULL OR d2.group_id = p_group_id)
+          ORDER BY d2.next_attempt_at, d2.created_at
+          FOR UPDATE OF d2 SKIP LOCKED
+          LIMIT 40
+      ) due
+     WHERE d.id = due.id
+    RETURNING d.id, d.group_id, d.token_id, d.find_request_id, d.event_type, d.payload,
+              d.status, d.attempt_count, d.next_attempt_at, d.created_at
+  )
+  SELECT coalesce(json_agg(row_to_json(t) ORDER BY t.created_at), '[]'::json)
+    INTO v_out
     FROM (
-      SELECT d.id, d.group_id, d.token_id, d.find_request_id, d.event_type, d.payload,
-             d.status, d.attempt_count, d.next_attempt_at, d.created_at,
+      SELECT u.id, u.group_id, u.token_id, u.find_request_id, u.event_type, u.payload,
+             u.status, u.attempt_count, u.next_attempt_at, u.created_at,
              w.url, w.secret,
              coalesce(tok.label, tok.name) AS agent_label
-        FROM list_hub.webhook_deliveries d
-        JOIN list_hub.agent_webhooks w ON w.token_id = d.token_id
-        JOIN list_hub.agent_tokens tok ON tok.id = d.token_id
-       WHERE d.status = 'queued'
-         AND d.next_attempt_at <= now()
-         AND tok.revoked_at IS NULL
-         AND (p_request_id IS NULL OR d.find_request_id = p_request_id)
-         AND (p_group_id IS NULL OR d.group_id = p_group_id)
-       LIMIT 40
-    ) t
-  ), '[]'::json);
+        FROM upd u
+        JOIN list_hub.agent_webhooks w ON w.token_id = u.token_id
+        JOIN list_hub.agent_tokens tok ON tok.id = u.token_id
+    ) t;
+  RETURN v_out;
 END;
 $$;
 
@@ -685,6 +847,9 @@ DECLARE
   v_row list_hub.webhook_deliveries;
   v_now timestamptz := now();
   v_next text;
+  v_attempts int;
+  v_err text := left(nullif(trim(p_error), ''), 40);
+  v_delay interval;
 BEGIN
   IF NOT list_hub.actor_is_service_role() AND current_user NOT IN ('postgres', 'supabase_admin') THEN
     RAISE EXCEPTION 'not_allowed' USING ERRCODE = '42501';
@@ -693,20 +858,24 @@ BEGIN
   IF v_row.id IS NULL THEN
     RAISE EXCEPTION 'not_found' USING ERRCODE = 'P0002';
   END IF;
-  v_next := CASE
-    WHEN p_ok THEN 'delivered'
-    WHEN p_retry AND v_row.attempt_count + 1 < 3 THEN 'queued'
-    ELSE 'failed'
+  v_attempts := v_row.attempt_count + 1;
+  v_next := CASE WHEN p_ok THEN 'delivered' ELSE 'failed' END;
+  v_delay := CASE v_attempts
+    WHEN 1 THEN interval '30 seconds'
+    WHEN 2 THEN interval '2 minutes'
+    WHEN 3 THEN interval '10 minutes'
+    ELSE interval '1 hour'
   END;
   UPDATE list_hub.webhook_deliveries
      SET status = v_next,
-         attempt_count = attempt_count + 1,
+         attempt_count = v_attempts,
          last_attempt_at = v_now,
          last_status_code = p_status_code,
          last_ok = p_ok,
-         last_error = left(nullif(trim(p_error), ''), 200),
+         last_error = v_err,
          next_attempt_at = CASE
-           WHEN v_next = 'queued' THEN v_now + make_interval(secs => 8 * (attempt_count + 1))
+           WHEN p_ok THEN next_attempt_at
+           WHEN v_attempts < 5 THEN v_now + v_delay
            ELSE next_attempt_at
          END
    WHERE id = p_id
@@ -716,7 +885,7 @@ BEGIN
      SET last_attempt_at = v_now,
          last_status_code = p_status_code,
          last_ok = p_ok,
-         last_error = left(nullif(trim(p_error), ''), 200),
+         last_error = v_err,
          updated_at = v_now
    WHERE token_id = v_row.token_id;
 
@@ -724,12 +893,8 @@ BEGIN
     UPDATE list_hub.find_requests r
        SET webhook_last_attempt_at = v_now,
            webhook_last_status_code = p_status_code,
-           webhook_last_ok = CASE
-             WHEN p_ok THEN true
-             WHEN r.webhook_last_ok IS TRUE THEN true
-             ELSE false
-           END,
-           webhook_last_error = CASE WHEN p_ok THEN NULL ELSE left(nullif(trim(p_error), ''), 200) END,
+           webhook_last_ok = p_ok,
+           webhook_last_error = CASE WHEN p_ok THEN NULL ELSE v_err END,
            updated_at = v_now
      WHERE r.id = v_row.find_request_id;
   END IF;
@@ -753,6 +918,8 @@ AS $$
 DECLARE
   v_member list_hub.members;
   v_row list_hub.find_requests;
+  v_tok list_hub.agent_tokens;
+  v_item_list uuid;
   v_token uuid := p_token_id;
 BEGIN
   SELECT * INTO v_row FROM list_hub.find_requests WHERE id = p_request_id;
@@ -760,7 +927,23 @@ BEGIN
     RAISE EXCEPTION 'not_found' USING ERRCODE = 'P0002';
   END IF;
   IF list_hub.actor_is_service_role() OR current_user IN ('postgres', 'supabase_admin') THEN
-    NULL;
+    IF v_token IS NULL THEN
+      RAISE EXCEPTION 'not_found' USING ERRCODE = 'P0002';
+    END IF;
+    SELECT * INTO v_tok FROM list_hub.agent_tokens t
+     WHERE t.id = v_token AND t.revoked_at IS NULL;
+    IF v_tok.id IS NULL OR v_tok.group_id IS DISTINCT FROM v_row.group_id THEN
+      RAISE EXCEPTION 'not_found' USING ERRCODE = 'P0002';
+    END IF;
+    IF v_tok.list_id IS NOT NULL THEN
+      SELECT i.list_id INTO v_item_list FROM list_hub.items i WHERE i.id = v_row.item_id;
+      IF v_item_list IS DISTINCT FROM v_tok.list_id THEN
+        RAISE EXCEPTION 'not_found' USING ERRCODE = 'P0002';
+      END IF;
+    END IF;
+    IF v_row.assigned_token_id IS NOT NULL AND v_row.assigned_token_id IS DISTINCT FROM v_tok.id THEN
+      RAISE EXCEPTION 'not_found' USING ERRCODE = 'P0002';
+    END IF;
   ELSE
     SELECT * INTO v_member FROM list_hub.current_member_row();
     IF v_member.group_id IS NULL OR v_member.group_id <> v_row.group_id THEN

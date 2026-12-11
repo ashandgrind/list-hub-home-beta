@@ -47,6 +47,17 @@ assert.match(
   }, [grok], now),
   /Last checked 2h ago/,
 );
+assert.doesNotMatch(
+  S.requestStatusLine({
+    status: "active",
+    frequency: "daily",
+    last_run_at: "2026-12-11T10:00:00Z",
+    next_run_at: "2026-12-12T10:00:00Z",
+    last_summary: "Logged 2 eBay listings",
+  }, [grok], now),
+  /Logged 2 eBay/,
+);
+assert.doesNotMatch(S.startSearchToast("once", [grok]), /[—–]/);
 assert.match(
   S.requestStatusLine({
     status: "active",

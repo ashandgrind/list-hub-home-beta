@@ -925,16 +925,14 @@ export async function handleParity(c: ParityCtx): Promise<Response | null> {
       const { data: items } = await c.hub.from("items").select("id, name").in("id", itemIds);
       for (const it of items || []) names[it.id] = it.name;
     }
-    const nowIso = new Date().toISOString();
     for (const row of rows) {
       if (row.status === "pending" || row.status === "active") {
-        c.hub.from("find_requests").update({
-          fetched_at: row.fetched_at || nowIso,
-          fetched_by_token_id: token.id,
-          updated_at: nowIso,
-        }).eq("id", row.id).then(() => {}, () => {});
-        if (!row.fetched_at) row.fetched_at = nowIso;
-        row.fetched_by_token_id = row.fetched_by_token_id || token.id;
+        const stamped = await c.svc.rpc("lh_claim_find_request", { p_request_id: row.id, p_token_id: token.id });
+        if (!stamped.error && stamped.data) {
+          const data = stamped.data as { fetched_at?: string; fetched_by_token_id?: string };
+          if (data.fetched_at) row.fetched_at = data.fetched_at;
+          if (data.fetched_by_token_id) row.fetched_by_token_id = data.fetched_by_token_id;
+        }
       }
     }
     return c.json(req, 200, {
@@ -985,7 +983,7 @@ export async function handleParity(c: ParityCtx): Promise<Response | null> {
   }
 
   if ((method === "PUT" || method === "POST") && path === "/me/webhook") {
-    const blocked = needWrite(c) || needGroupWide(c, "set a webhook");
+    const blocked = needWrite(c);
     if (blocked) return blocked;
     const body = await req.json().catch(() => ({}));
     const url = typeof body?.url === "string" ? body.url.trim() : "";
@@ -1000,7 +998,7 @@ export async function handleParity(c: ParityCtx): Promise<Response | null> {
   }
 
   if (method === "DELETE" && path === "/me/webhook") {
-    const blocked = needWrite(c) || needGroupWide(c, "clear a webhook");
+    const blocked = needWrite(c);
     if (blocked) return blocked;
     const cleared = await c.svc.rpc("lh_agent_clear_webhook", { p_token_id: token.id });
     if (cleared.error) throw cleared.error;
@@ -1878,7 +1876,7 @@ export function mergeOpenApiPaths(paths: Record<string, unknown>) {
       get: {
         tags: ["wishlist"],
         summary: "Open or due find-requests for this group",
-        description: "Default due=1 returns pending jobs and active jobs whose next_run_at is due. status=open returns pending, active, and paused. Listing a due/open job stamps fetched_at so the app can show that this agent checked. Then log finds with POST /items/{id}/finds and POST /find-requests/{id}/complete.",
+        description: "Default due=1 returns pending jobs and active jobs whose next_run_at is due. status=open returns pending, active, and paused. Listing a due pending/active job stamps fetched_at via lh_claim_find_request (scoped to this token's group and list). Then log finds with POST /items/{id}/finds and POST /find-requests/{id}/complete.",
         parameters: [
           { name: "due", in: "query", schema: { type: "string", enum: ["0", "1"] }, description: "Default 1." },
           { name: "status", in: "query", schema: { type: "string", enum: ["open", "pending", "active", "paused", "done", "cancelled"] } },
@@ -1902,7 +1900,7 @@ export function mergeOpenApiPaths(paths: Record<string, unknown>) {
       put: {
         tags: ["meta"],
         summary: "Set this token's webhook URL",
-        description: "Group-wide write tokens. Body { url } must be https and must not point at a private address. Returns the HMAC secret once. List Hub POSTs find_request.created and find_request.resumed to this URL, signed with HMAC-SHA256 (X-List-Hub-Signature, X-List-Hub-Timestamp). Agents that cannot receive webhooks should poll GET /find-requests instead.",
+        description: "Write tokens (list-locked tokens only receive jobs for that list). Body { url } must be https on port 443 and must not point at a private address. Returns the HMAC secret once. List Hub POSTs find_request.created and find_request.resumed, signed with HMAC-SHA256 (X-List-Hub-Signature, X-List-Hub-Timestamp). payload.id is the delivery id and is stable across retries. Agents that cannot receive webhooks should poll GET /find-requests instead.",
         requestBody: { content: { "application/json": { schema: { type: "object", required: ["url"], properties: { url: { type: "string" } } } } } },
         responses: { ...ok, ...errs },
       },

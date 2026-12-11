@@ -1408,6 +1408,9 @@ body:has(.app.has-plan-bar) .toast {
     font-weight: 650;
     line-height: 1.35
 }
+.find-sheet-intro {
+    margin: 0 0 16px
+}
 .agent-pick {
     grid-template-columns: 1fr;
 }
