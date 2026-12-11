@@ -337,36 +337,156 @@ html:has(.app.has-plan-bar) {
     flex: 0 0 auto
 }
 
-.tabs {
-    display: grid;
-    grid-template-columns: 1fr 1fr;
-    gap: 8px;
-    background: var(--bg2);
-    padding: 6px;
-    border-radius: 14px;
-    border: 1px solid var(--line);
-    margin-bottom: 12px
+.list-switch {
+    display: flex;
+    align-items: stretch;
+    gap: 6px;
+    margin-bottom: 12px;
+    min-width: 0;
+    width: 100%;
+    max-width: 100%
 }
 
-.tab {
+.list-switch-tabs,
+.tabs {
+    display: flex;
+    gap: 6px;
+    flex: 1 1 auto;
+    min-width: 0;
+    overflow-x: auto;
+    overflow-y: hidden;
+    -webkit-overflow-scrolling: touch;
+    scrollbar-width: none;
+    overscroll-behavior-x: contain;
+    scroll-snap-type: x proximity;
+    background: var(--bg2);
+    padding: 5px;
+    border-radius: 14px;
+    border: 1px solid var(--line)
+}
+
+.list-switch-tabs::-webkit-scrollbar,
+.tabs::-webkit-scrollbar {
+    display: none
+}
+
+.list-switch-tabs.few {
+    display: grid;
+    grid-auto-flow: column;
+    grid-auto-columns: 1fr;
+    overflow: hidden;
+    scroll-snap-type: none
+}
+
+.tab,
+.list-tab {
+    display: inline-flex;
+    align-items: baseline;
+    justify-content: center;
+    gap: 4px;
     border: 0;
     background: transparent;
     color: var(--muted);
     border-radius: 10px;
-    padding: 10px 8px;
+    padding: 10px 10px;
     cursor: pointer;
-    font-weight: 650
+    font-weight: 650;
+    white-space: nowrap;
+    flex: 0 0 auto;
+    scroll-snap-align: start;
+    max-width: min(72vw, 240px);
+    overflow: hidden;
+    line-height: 1.15
 }
 
-.tab.active {
+.list-tab-name {
+    overflow: hidden;
+    text-overflow: ellipsis
+}
+
+.list-switch-tabs.few .tab,
+.list-switch-tabs.few .list-tab {
+    max-width: none;
+    width: 100%
+}
+
+.tab.active,
+.list-tab.active {
     background: var(--card);
     color: var(--text)
 }
 
-.tab .n {
+.tab .n,
+.list-tab .n {
     opacity: .7;
     font-weight: 500;
     margin-left: 4px
+}
+
+.list-switch-tools {
+    display: flex;
+    flex: 0 0 auto;
+    gap: 4px
+}
+
+.list-tool {
+    width: 40px;
+    min-height: 42px;
+    border: 1px solid var(--line);
+    background: var(--bg2);
+    color: var(--text);
+    border-radius: 14px;
+    cursor: pointer;
+    font-weight: 700;
+    font-size: 1.15rem;
+    line-height: 1;
+    flex: 0 0 40px
+}
+
+.list-tool.add {
+    color: var(--accent);
+    border-color: rgba(61, 214, 140, .4)
+}
+
+.list-kind-row {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 8px;
+    margin: 8px 0 14px
+}
+
+.list-kind-row .chip-btn {
+    text-align: center;
+    padding: 12px 10px;
+    font-weight: 650
+}
+
+.list-pick {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    width: 100%;
+    border: 0;
+    background: transparent;
+    text-align: left;
+    padding: 12px 4px;
+    border-bottom: 1px solid var(--line);
+    cursor: pointer;
+    color: inherit
+}
+
+.list-pick:last-child {
+    border-bottom: 0
+}
+
+.list-pick.on .item-name {
+    color: var(--accent)
+}
+
+.list-pick .n {
+    color: var(--muted);
+    font-weight: 500
 }
 
 .trip-banner {
