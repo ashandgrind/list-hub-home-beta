@@ -256,7 +256,7 @@ try {
     if (!allView.names.includes("Eggs") || !allView.names.includes("New PC") || !allView.names.includes("Lego set")) {
       fail(label + " All names", JSON.stringify(allView.names));
     }
-    if (!allView.tags.includes("Gifts") || !allView.tags.includes("List")) fail(label + " list tags", JSON.stringify(allView.tags));
+    if (allView.tags.length) fail(label + " grouped rows still show list tags", JSON.stringify(allView.tags));
     if (allView.dashes) fail(label + " em/en dash in All view", "");
     const chipFit = await page.evaluate(function () {
       var sc = document.getElementById("list-switcher-scroller");
