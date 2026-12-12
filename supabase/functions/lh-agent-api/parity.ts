@@ -203,17 +203,29 @@ function gidOf(row: { group_id?: string | null; household_id?: string | null } |
   return String((row && (row.group_id || row.household_id)) || "");
 }
 
+function listVisibleToToken(token: AgentToken, list: { id: string; visibility?: string | null }) {
+  if (token.list_id) return list.id === token.list_id;
+  return String(list.visibility || "group").toLowerCase() === "group";
+}
+
 async function loadOwnedList(c: ParityCtx, listId: string) {
   if (!UUID_RE.test(listId)) return { code: 400 as const, body: { error: "bad_id", message: "id must be a uuid." } };
   let { data: list, error } = await c.hub
     .from("lists")
-    .select("id, group_id, household_id, slug, name, kind, status, area_id")
+    .select("id, group_id, household_id, slug, name, kind, status, area_id, visibility")
     .eq("id", listId)
     .maybeSingle();
   if (error && /group_id/i.test(error.message || "")) {
     ({ data: list, error } = await c.hub
       .from("lists")
-      .select("id, household_id, slug, name, kind, status, area_id")
+      .select("id, household_id, slug, name, kind, status, area_id, visibility")
+      .eq("id", listId)
+      .maybeSingle());
+  }
+  if (error && /visibility/i.test(error.message || "")) {
+    ({ data: list, error } = await c.hub
+      .from("lists")
+      .select("id, group_id, household_id, slug, name, kind, status, area_id")
       .eq("id", listId)
       .maybeSingle());
   }
@@ -221,7 +233,7 @@ async function loadOwnedList(c: ParityCtx, listId: string) {
   if (!list || gidOf(list) !== c.token.group_id) {
     return { code: 404 as const, body: { error: "not_found", message: "No list with that id for this token." } };
   }
-  if (c.token.list_id && list.id !== c.token.list_id) {
+  if (!listVisibleToToken(c.token, list)) {
     return { code: 404 as const, body: { error: "not_found", message: "No list with that id for this token." } };
   }
   return { code: 200 as const, list };
@@ -399,14 +411,14 @@ async function loadOwnedItem(c: ParityCtx, itemId: string) {
   const { data: item, error } = await c.hub.from("items").select(ITEM_SELECT).eq("id", itemId).maybeSingle();
   if (error) throw error;
   if (!item) return { code: 404 as const, body: { error: "not_found", message: "No item with that id." } };
-  let { data: list } = await c.hub.from("lists").select("id, group_id, household_id, kind, name").eq("id", item.list_id).maybeSingle();
-  if (!list) ({ data: list } = await c.hub.from("lists").select("id, household_id, kind, name").eq("id", item.list_id).maybeSingle());
+  let { data: list } = await c.hub.from("lists").select("id, group_id, household_id, kind, name, visibility").eq("id", item.list_id).maybeSingle();
+  if (!list) ({ data: list } = await c.hub.from("lists").select("id, household_id, kind, name, visibility").eq("id", item.list_id).maybeSingle());
   const gid = String((list && (list.group_id || list.household_id)) || "");
   if (!list || gid !== c.token.group_id) {
     return { code: 404 as const, body: { error: "not_found", message: "No item with that id on this group." } };
   }
-  if (c.token.list_id && item.list_id !== c.token.list_id) {
-    return { code: 404 as const, body: { error: "not_found", message: "No item with that id on this list." } };
+  if (!listVisibleToToken(c.token, list)) {
+    return { code: 404 as const, body: { error: "not_found", message: "No item with that id on this group." } };
   }
   return { code: 200 as const, item, list };
 }
@@ -1887,7 +1899,7 @@ export function mergeOpenApiPaths(paths: Record<string, unknown>) {
     },
     "/lists": {
       ...(paths["/lists"] as object),
-      post: { tags: ["list"], summary: "Create a list", description: "Write, group-wide tokens only. kind is needs, wish, or other. Optional area_id. Limit 30 lists.", requestBody: jsonBody("NameBody"), responses: { ...ok, ...errs } },
+      post: { tags: ["list"], summary: "Create a list", description: "Write, group-wide tokens only. kind is needs, wish, or other. Optional area_id. Limit 30 lists. Agent-created lists are visibility=group (everyone in the group). Private and specific-people lists are created in the app.", requestBody: jsonBody("NameBody"), responses: { ...ok, ...errs } },
     },
     "/lists/{id}": {
       patch: {

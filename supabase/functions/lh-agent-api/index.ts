@@ -608,34 +608,42 @@ function toStoreMarkdown(storeName: string, rows: ReturnType<typeof exportItem>[
   return lines.join("\n");
 }
 
+function listVisibleToToken(token: AgentToken, list: { id: string; visibility?: string | null }) {
+  if (token.list_id) return list.id === token.list_id;
+  return String(list.visibility || "group").toLowerCase() === "group";
+}
+
 async function loadGroupLists(token: AgentToken) {
-  let query = hub
+  let lists: any[] | null = null;
+  let error: { message?: string } | null = null;
+  ({ data: lists, error } = await hub
     .from("lists")
-    .select("id, group_id, household_id, slug, name, kind, status, area_id, created_at")
+    .select("id, group_id, household_id, slug, name, kind, status, area_id, created_at, visibility, created_by")
     .eq("group_id", token.group_id)
-    .neq("status", "archived");
-  let { data: lists, error } = await query;
+    .neq("status", "archived"));
   if (error && /group_id/i.test(error.message || "")) {
     ({ data: lists, error } = await hub
       .from("lists")
-      .select("id, household_id, slug, name, kind, status, area_id, created_at")
+      .select("id, household_id, slug, name, kind, status, area_id, created_at, visibility, created_by")
       .eq("household_id", token.household_id)
       .neq("status", "archived"));
   }
+  if (error && /visibility|created_by/i.test(error.message || "")) {
+    ({ data: lists, error } = await hub
+      .from("lists")
+      .select("id, group_id, household_id, slug, name, kind, status, area_id, created_at")
+      .eq("group_id", token.group_id)
+      .neq("status", "archived"));
+    if (error && /group_id/i.test(error.message || "")) {
+      ({ data: lists, error } = await hub
+        .from("lists")
+        .select("id, household_id, slug, name, kind, status, area_id, created_at")
+        .eq("household_id", token.household_id)
+        .neq("status", "archived"));
+    }
+  }
   if (error) throw error;
-  let rows = lists || [];
-  if (token.list_id) rows = rows.filter((row: { id: string }) => row.id === token.list_id);
-  return rows as {
-    id: string;
-    group_id?: string;
-    household_id?: string;
-    slug: string;
-    name: string;
-    kind: string;
-    status: string;
-    area_id: string | null;
-    created_at?: string;
-  }[];
+  return (lists || []).filter((row: { id: string; visibility?: string | null }) => listVisibleToToken(token, row));
 }
 
 async function loadOpenItems(token: AgentToken, wish: boolean, opts: { listId?: string | null; status?: string; kind?: string | null; allKinds?: boolean } = {}) {
@@ -727,15 +735,15 @@ async function updateItemStatus(token: AgentToken, itemId: string, body: { statu
     .maybeSingle();
   if (error) throw error;
   if (!item) return { code: 404, body: { error: "not_found", message: "No item with that id." } };
-  let { data: list } = await hub.from("lists").select("id, group_id, household_id, name").eq("id", item.list_id).maybeSingle();
+  let { data: list } = await hub.from("lists").select("id, group_id, household_id, name, visibility").eq("id", item.list_id).maybeSingle();
   if (!list) {
-    ({ data: list } = await hub.from("lists").select("id, household_id, name").eq("id", item.list_id).maybeSingle());
+    ({ data: list } = await hub.from("lists").select("id, household_id, name, visibility").eq("id", item.list_id).maybeSingle());
   }
   if (!list || groupIdOf(list) !== groupId) {
     return { code: 404, body: { error: "not_found", message: "No item with that id on this group." } };
   }
-  if (token.list_id && item.list_id !== token.list_id) {
-    return { code: 404, body: { error: "not_found", message: "No item with that id on this list." } };
+  if (!listVisibleToToken(token, list)) {
+    return { code: 404, body: { error: "not_found", message: "No item with that id on this group." } };
   }
   let store: { id: string; name: string } | null = null;
   if (body.store != null && String(body.store).trim() !== "") {
@@ -1002,7 +1010,7 @@ function openApiSpec(req: Request) {
         get: {
           tags: ["list"],
           summary: "Lists this token can see",
-          description: "Returns id, name, slug, kind, area_id for every open list this token can see. The app shows each of these on its own switcher tab. A list-scoped token returns that one list. Use these ids as list_id on POST /items and as list_ids on POST /trips.",
+          description: "Returns id, name, slug, kind, area_id, visibility for every open list this token can see. Group-wide tokens only see lists with visibility=group (everyone in the group). Private and specific-people lists are omitted so another member's gift list is not leaked. A list-scoped token returns that one list even if it is private (minting required access). Use these ids as list_id on POST /items and as list_ids on POST /trips.",
           responses: {
             "200": { description: "Lists", content: { "application/json": { schema: { $ref: "#/components/schemas/ListsResult" } } } },
             "401": { $ref: "#/components/responses/Error" },
@@ -1058,7 +1066,7 @@ function openApiSpec(req: Request) {
           scheme: "bearer",
           bearerFormat: "lh_",
           description:
-            "Agent token from List Hub, Menu, AI agents. Prefix lh_. May be read or write, and may cover the whole group or one list. Existing group write tokens keep working.",
+            "Agent token from List Hub, Menu, AI agents. Prefix lh_. May be read or write, and may cover the whole group or one list. Group-wide tokens only see lists with visibility=group. A list-scoped token can access that one list even if it is private. Existing group write tokens keep working.",
         },
       },
       schemas: {
@@ -1811,7 +1819,14 @@ async function tokenMe(token: AgentToken) {
     group: groupObj,
     household: groupObj,
     kroger_aisles: kroger,
-    lists: lists.map((l) => ({ id: l.id, name: l.name, slug: l.slug, kind: l.kind, area_id: l.area_id })),
+    lists: lists.map((l) => ({
+      id: l.id,
+      name: l.name,
+      slug: l.slug,
+      kind: l.kind,
+      area_id: l.area_id,
+      visibility: l.visibility || "group",
+    })),
     stores: stores.map((s: { id: string; name: string; slug: string; kind: string }) => ({
       id: s.id,
       name: s.name,
@@ -1861,7 +1876,7 @@ function helperTips() {
     "First action is always GET /me. Tell the user first_run_brief from this response, speaking as I can, then wait until they pick.",
     "Read before you write. Before adding, call GET /list?format=json&status=open. Skip what is already on it. If every requested item is already there, skip the write and say so.",
     "Never say you added, marked, removed, or invited until that write came back ok.",
-    "The app shows every open list, including an All view. GET /lists then GET /items (every kind) or GET /list?list_id= / GET /wishlist?list_id= for one kind. POST /items with list_id to add. PATCH /items/{id} with list_id to move an item (same as the app Move to chips).",
+    "The app shows every open list this person can see, including an All view. GET /lists then GET /items (every kind) or GET /list?list_id= / GET /wishlist?list_id= for one kind. Group-wide tokens do not see private or specific-people lists. A list-scoped token can see that one list even if it is private. POST /items with list_id to add. PATCH /items/{id} with list_id to move an item (same as the app Move to chips).",
     "For a store run, use GET /store-list?store=... so items are in aisle order, then POST /trips with store and those item ids. item_ids may come from more than one list. Optional list_ids pulls every needed item from those lists. Checking a trip item off updates it on its own list.",
     "Use GET /recents for recently checked items (time, trip, store). Use GET /repurchase for restocks (it includes last purchase dates). Say last bought <Mon D> at <store>. Before suggesting a merge, GET /possible-duplicates?name=X (one name vs the group's names). Ask the user, then POST /aliases {from, to}. POST /repurchase/{item}/snooze or /never to dismiss a nudge on their behalf when they say so.",
     "Confirm before removing or clearing more than one item. A single matched item can be removed right away. Ask first for more than one item, a custom list delete, or a store delete. Store delete and custom list delete: call DELETE without confirm, show the preview, then ?confirm=true only after they say yes. If they ask to delete the built-in List or Wishlist, refuse and offer rename or archive (400 protected_list). clear-done only marks already-checked items bought; never use it to empty an open list.",

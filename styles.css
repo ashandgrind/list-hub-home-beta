@@ -491,6 +491,54 @@ html:has(.app.has-plan-bar) {
     margin-top: 2px
 }
 
+.list-lock {
+    display: inline-flex;
+    align-items: center;
+    margin-left: 5px;
+    color: var(--muted);
+    vertical-align: -1px
+}
+
+.list-lock-icon {
+    display: block
+}
+
+.tab-name .list-lock,
+.list-tag .list-lock,
+.list-pick .list-lock {
+    opacity: .8
+}
+
+.modal-top .list-lock {
+    margin-left: 8px
+}
+
+.access-picks {
+    margin-top: 2px
+}
+
+.access-members {
+    display: grid;
+    gap: 8px;
+    margin: 0 0 14px
+}
+
+.access-member {
+    display: flex;
+    gap: 8px;
+    align-items: center;
+    background: var(--bg2);
+    border: 1px solid var(--line);
+    border-radius: 10px;
+    padding: 10px 12px;
+    font-size: .9rem;
+    cursor: pointer
+}
+
+.access-member input {
+    margin: 0
+}
+
 .extra-lists {
     margin: 8px 0 12px
 }

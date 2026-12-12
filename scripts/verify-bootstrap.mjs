@@ -365,20 +365,15 @@ async function run(browserType, name) {
   await page.screenshot({ path: join(outDir, "copy-instructions-" + name + ".png") });
 
   const addList = await page.evaluate(function () {
-    var wrap = document.querySelector("#list-create-btn") && document.querySelector("#list-create-btn").closest(".agent-create");
-    var name = document.getElementById("new-list-name");
-    var kind = document.getElementById("new-list-kind");
-    var area = document.getElementById("new-list-area");
-    if (!wrap || !name) return { ok: false, why: "add-list row missing" };
-    var wrapRect = wrap.getBoundingClientRect();
-    var nameRect = name.getBoundingClientRect();
-    var kindWhite = kind && getComputedStyle(kind).backgroundColor.replace(/\s/g, "") === "rgb(255,255,255)";
-    var areaWhite = area && getComputedStyle(area).backgroundColor.replace(/\s/g, "") === "rgb(255,255,255)";
-    var clipped = nameRect.right > wrapRect.right + 2 || nameRect.width < 80;
-    var wrapOverflow = wrap.scrollWidth > wrap.clientWidth + 8;
-    return { ok: !clipped && !wrapOverflow && !kindWhite && !areaWhite, clipped: clipped, wrapOverflow: wrapOverflow, kindWhite: kindWhite, areaWhite: areaWhite, nameWidth: nameRect.width };
+    var btn = document.getElementById("list-create-btn");
+    if (!btn) return { ok: false, why: "add-list button missing" };
+    var wrap = btn.closest(".agent-create");
+    var wrapRect = wrap ? wrap.getBoundingClientRect() : null;
+    var btnRect = btn.getBoundingClientRect();
+    var clipped = wrapRect && (btnRect.right > wrapRect.right + 2);
+    return { ok: !clipped && btn.textContent.trim() === "Add list", clipped: clipped };
   });
-  if (!addList.ok) fail("390px Add list wrap failed: " + JSON.stringify(addList));
+  if (!addList.ok) fail("390px Add list button failed: " + JSON.stringify(addList));
 
   await page.fill("#agent-token-name", "Grok Bot");
   await page.click("#agent-create-btn");

@@ -12,7 +12,7 @@ Your first action is always `GET /me`. Tell the user `first_run_brief` from that
 
 ### Rules
 
-- Read before you write. Call `GET /lists`, then `GET /list?format=json&status=open` (and `GET /wishlist` for wish lists, or `GET /items` for every list like the app All view). The app shows every open list. Use `list_id` when adding so the item lands on the right one. Skip what is already on that list.
+- Read before you write. Call `GET /lists`, then `GET /list?format=json&status=open` (and `GET /wishlist` for wish lists, or `GET /items` for every list like the app All view). `GET /lists` is only the lists this token can see. Group-wide tokens do not see private or specific-people lists. A list-scoped token can see that one list even if it is private. Use `list_id` when adding so the item lands on the right one. Skip what is already on that list.
 - Never say you added, marked, removed, or invited until that write came back ok. After `GET /list`, if anything still needs adding or marking, the next step is that write. If every requested item is already on the list, skip the write, say so, and stop.
 - Confirm before removing or clearing more than one item. A single clearly matched item can be removed or marked bought right away. Ask first when several items match, when they asked to remove or clear more than one item, or for store deletes and custom list deletes. Store delete: call `DELETE /stores/{id}` without confirm, show the preview, then `?confirm=true` only after they say yes. Custom list delete: call `DELETE /lists/{id}` without confirm, show the preview (the list and its item count), then `?confirm=true` only after they say yes. That permanently deletes the list and its items. If they ask to delete the built-in List or Wishlist, refuse right away and offer to rename or archive it (`400 protected_list` on DELETE). `POST /items/clear-done` only marks items that are already checked or bought; never use it to empty an open list of needed items.
 - For a store run, `GET /store-list?store=...` then `POST /trips` with `store` and those item ids. `item_ids` may mix lists; optional `list_ids` pulls every needed item from those lists. Checking a trip item off updates it on its own list.
@@ -29,7 +29,7 @@ Tokens are created in the app: **Menu > AI agents**. The plaintext token is show
 
 Tables live in schema `list_hub`. OpenAPI version: `1.13.0`. Setup from zero: [HANDOFF.md](HANDOFF.md).
 
-The app shows **every open list** in the group (List, Wishlist, Gifts, and any list an agent creates), plus an All combined view. `GET /lists` is the catalog. `GET /items` returns items from every list this token can see, regardless of kind. `GET /list` without `list_id` still returns grocery items from every grocery list; `GET /wishlist` does the same for wish lists. Pass `list_id` when you mean one list.
+The app shows **every open list this person can see** (shared List, Wishlist, and any list they have access to), plus an All combined view. Custom lists can be `visibility=group` (everyone in the group, default), `private` (creator only), or `selected` (creator plus chosen members). Built-in List and Wishlist stay group-wide. `GET /lists` is the catalog **for this token**. Group-wide tokens only see `visibility=group` lists, so another member's private gift list is not leaked. A list-scoped token can see that one list even if it is private (minting already required access). Agent-created lists (`POST /lists`) stay group-visible. `GET /items` returns items from every list this token can see, regardless of kind. `GET /list` without `list_id` still returns grocery items from every grocery list this token can see; `GET /wishlist` does the same for wish lists. Pass `list_id` when you mean one list.
 
 Phase one adds invite-only signup (self-serve is behind a flag, default off), several groups per person, list areas, a store walk-list endpoint, scoped tokens (read vs write, whole group vs one list), and optional Kroger aisle lookup. Existing `lh_` tokens stay group-wide write. JSON still includes deprecated `household_id` / `household` aliases (still returned; removal in OpenAPI 2.0). Later a remote MCP server with OAuth can mint the same token rows.
 
@@ -37,7 +37,7 @@ Phase one adds invite-only signup (self-serve is behind a flag, default off), se
 
 Merging to `main` deploys the front end only (Vercel). Migrations and edge functions are `supabase` CLI on the dedicated project.
 
-1. Apply `supabase/migrations/` (`supabase db push`) on the empty project. That set is complete through `20261211120000_list_hub_find_webhooks.sql` (**applied and live**). Apply the matching app and `lh-agent-api` together with the schema they need. There is no degrade path if the schema is missing.
+1. Apply `supabase/migrations/` (`supabase db push`) on the empty project. That set is complete through `20261211120000_list_hub_find_webhooks.sql` (**applied and live**). Then `20261212120000_list_hub_list_visibility.sql` (OpenAPI 1.13.0, per-list visibility): apply only when the owner says yes, matching app + `lh-agent-api` together. There is no degrade path if the schema is missing.
 
 2. Deploy the edge function with **JWT verification OFF**. Auth is the `lh_` bearer token, checked with the service role.
 
@@ -114,7 +114,7 @@ Group stores: `id`, `name`, `slug`, `kind`. Needed to pick a store for `/store-l
 
 ### `GET /lists`
 
-Lists this token can see (`id`, `name`, `slug`, `kind`, `area_id`). The app shows each of these on its own switcher tab. A list-scoped token returns that one list. Use these ids as `list_id` on `POST /items` and as `list_ids` on `POST /trips`.
+Lists this token can see (`id`, `name`, `slug`, `kind`, `area_id`, `visibility`). Group-wide tokens only include `visibility=group` (shared household lists). Private and specific-people lists are omitted. A list-scoped token returns that one list even if it is private. Use these ids as `list_id` on `POST /items` and as `list_ids` on `POST /trips`.
 
 ### `GET /store-list?store=Publix&format=json|markdown`
 
