@@ -6,7 +6,7 @@ import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { createServer as createHttpsServer } from "node:https";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { startStack, TOKEN, IDS, memberJwt } from "./stack.mjs";
+import { startStack, TOKEN, IDS, memberJwt, SERVICE_JWT } from "./stack.mjs";
 import {
   parseWebhookUrl,
   isPrivateIp,
@@ -91,6 +91,12 @@ await check("SSRF: deny-by-default, IPv6 mapped/NAT64/6to4, special ranges, port
   assert(isPrivateIp("fc00::1"), "ula");
   assert(isPrivateIp("::"), "unspecified");
   assert(hostLooksUnsafe("foo.internal"), ".internal");
+  assert(hostLooksUnsafe("0x7f.1"), "hex ipv4 0x7f.1");
+  assert(hostLooksUnsafe("2130706433"), "integer ipv4");
+  assert(hostLooksUnsafe("127.1"), "short ipv4 127.1");
+  assert(parseWebhookUrl("https://0x7f.1/h").ok === false, "hex host url");
+  assert(parseWebhookUrl("https://2130706433/h").ok === false, "integer host url");
+  assert(parseWebhookUrl("https://127.1/h").ok === false, "short host url");
   const resolved = await assertSafeWebhookUrl("https://example.com/wake", async () => ["10.0.0.1"]);
   assert(resolved.ok === false, "resolved private IP should fail");
   const mapped = await assertSafeWebhookUrl("https://example.com/wake", async () => ["::ffff:127.0.0.1"]);
@@ -295,6 +301,12 @@ try {
     assert(s.sql(`select list_hub.webhook_url_ok('https://[::ffff:127.0.0.1]/x')`) === "f", "mapped url");
     assert(s.sql(`select list_hub.webhook_url_ok('https://example.com:8443/x')`) === "f", "port 8443");
     assert(s.sql(`select list_hub.webhook_url_ok('https://hooks.example.test/wake')`) === "t", "public url");
+    assert(s.sql(`select list_hub.webhook_url_ok('https://0x7f.1/h')`) === "f", "hex ipv4 url");
+    assert(s.sql(`select list_hub.webhook_url_ok('https://2130706433/h')`) === "f", "integer ipv4 url");
+    assert(s.sql(`select list_hub.webhook_url_ok('https://127.1/h')`) === "f", "short ipv4 url");
+    assert(s.sql(`select list_hub.webhook_host_unsafe('0x7f.1')`) === "t", "sql hex host");
+    assert(s.sql(`select list_hub.webhook_host_unsafe('2130706433')`) === "t", "sql integer host");
+    assert(s.sql(`select list_hub.webhook_host_unsafe('127.1')`) === "t", "sql short host");
   });
 
   await check("creating a find-request enqueues a delivery and GET /find-requests stamps fetched_at", async () => {
@@ -403,6 +415,35 @@ try {
     const sending = s.sql(`select status from list_hub.webhook_deliveries where id = '${jobId}'`);
     assert(Array.isArray(secondList) && secondList.length === 0, `second claim ${secondRaw} first=${firstRaw} status=${sending}`);
     assert(sending === "sending", `job status after claim; first=${firstRaw} status=${sending}`);
+  });
+
+  await check("sweep delivers a due retry without the original find_request_id", async () => {
+    s.sql(`update list_hub.webhook_deliveries set status = 'delivered' where group_id = '${IDS.group}'`);
+    const reqId = s.sql(`select id from list_hub.find_requests where item_id = '${IDS.wishItem}' order by created_at desc limit 1`);
+    assert(reqId, "missing find-request for sweep");
+    const jobId = s.sql(`insert into list_hub.webhook_deliveries
+      (group_id, token_id, find_request_id, event_type, payload, status, attempt_count, next_attempt_at, last_error)
+      values ('${IDS.group}', '${IDS.token}', '${reqId}', 'find_request.created', '{"id":"due-retry"}'::jsonb, 'failed', 1, now() - interval '1 minute', 'http_502')
+      returning id`);
+    const claimedRaw = sqlErr(s, `select coalesce(public.lh_webhook_pending(NULL, NULL)::text, 'null')`);
+    let claimed;
+    try { claimed = JSON.parse(claimedRaw); } catch { throw new Error(`sweep claim not json: ${claimedRaw}`); }
+    assert(Array.isArray(claimed) && claimed.some((j) => j.id === jobId), `global pending missed due retry ${claimedRaw}`);
+    s.sql(`update list_hub.webhook_deliveries
+              set status = 'failed', attempt_count = 1, next_attempt_at = now() - interval '1 second', last_error = 'http_502'
+            where id = '${jobId}'`);
+    const before = s.sql(`select status || '|' || attempt_count::text from list_hub.webhook_deliveries where id = '${jobId}'`);
+    assert(before === "failed|1", `reset before http sweep ${before}`);
+    const sweep = await fetch(`${s.apiBase}/webhooks/deliver`, {
+      method: "POST",
+      headers: { Authorization: `Bearer ${SERVICE_JWT}`, "Content-Type": "application/json" },
+      body: JSON.stringify({ sweep: true }),
+    }).then(async (r) => ({ status: r.status, json: await r.json().catch(() => null) }));
+    assert(sweep.status === 200 && sweep.json && sweep.json.sweep === true, JSON.stringify(sweep));
+    const after = s.sql(`select status || '|' || attempt_count::text from list_hub.webhook_deliveries where id = '${jobId}'`);
+    assert(after !== "failed|1" && after !== "sending|1", `http sweep did not process job ${after} ${JSON.stringify(sweep.json)}`);
+    const kickFn = s.sql(`select list_hub.webhook_sweep_kick()::text`);
+    assert(/not_configured/.test(kickFn), `sweep kick without vault ${kickFn}`);
   });
 
   await check("PUT /me/webhook and GET /me expose url not secret", async () => {

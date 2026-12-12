@@ -27,6 +27,16 @@ export function isIpv4(host) {
   return /^(?:\d{1,3}\.){3}\d{1,3}$/.test(host);
 }
 
+export function looksLikeNonStandardIpv4(host) {
+  const h = String(host || "").trim().toLowerCase().replace(/^\[|\]$/g, "");
+  if (!h) return false;
+  if (/^\d+$/.test(h)) return true;
+  if (/0x/.test(h)) return true;
+  if (/^(?:\d+\.){1,2}\d+$/.test(h)) return true;
+  if (/^(?:\d+\.){3}\d+$/.test(h) && /(^|\.)0[0-9]/.test(h)) return true;
+  return false;
+}
+
 export function isIpv6(host) {
   const s = String(host || "").replace(/^\[|\]$/g, "");
   return s.includes(":");
@@ -166,6 +176,7 @@ export function hostLooksUnsafe(host) {
   if (BLOCKED_HOSTS.has(h)) return true;
   if (h.endsWith(".localhost") || h.endsWith(".local") || h.endsWith(".internal") || h.endsWith(".lan") || h.endsWith(".home")) return true;
   if (h.endsWith(".localdomain")) return true;
+  if (looksLikeNonStandardIpv4(h)) return true;
   if (isIpv4(h) || h.includes(":")) return !isPublicUnicastIp(h);
   return false;
 }

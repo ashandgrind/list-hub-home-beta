@@ -162,8 +162,8 @@ if (!/GET \/items\/\{id\}/.test(snip) || !/PUT \/prefs/.test(snip) || !/GET \/ar
 const findMig = join(repo, "supabase/migrations/20261211120000_list_hub_find_webhooks.sql");
 try {
   const mig = readFileSync(findMig, "utf8");
-  if (!/agent_webhooks/.test(mig) || !/webhook_deliveries/.test(mig) || !/lh_set_agent_webhook/.test(mig)) {
-    results.push(["20261211120000 find webhooks migration", "FAIL", "missing tables or RPCs"]);
+  if (!/agent_webhooks/.test(mig) || !/webhook_deliveries/.test(mig) || !/lh_set_agent_webhook/.test(mig) || !/webhook_sweep_kick/.test(mig)) {
+    results.push(["20261211120000 find webhooks migration", "FAIL", "missing tables, RPCs, or webhook_sweep_kick"]);
   } else results.push(["20261211120000 find webhooks migration", "PASS", ""]);
 } catch {
   results.push(["20261211120000 find webhooks migration", "FAIL", "file missing"]);

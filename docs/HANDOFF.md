@@ -44,9 +44,21 @@ PR #17 and PR #18 are merged. Production runs on the dedicated Supabase project 
    - `LISTHUB_ALLOWED_ORIGINS` comma-separated (categorize, recipe import, barcode lookup)
    - `KROGER_CLIENT_ID`, `KROGER_CLIENT_SECRET` for aisle lookup later
    - `XAI_API_KEY` for auto-categorize and recipe import
+   - `LISTHUB_WEBHOOK_SWEEP_SECRET` (optional; global webhook sweep header `X-List-Hub-Sweep`)
 
-7. Auth Site URL and redirect URLs: the new app origin (and `/listhub/` if you serve under that path).
-8. Move data with `scripts/move-list-hub.mjs` (below), then smoke-test sign-in, lists, embed, and one agent token.
+7. **Webhook retry cron (one-time, after applying `20261211120000`).** The migration defines `list_hub.webhook_sweep_kick()` and schedules `pg_cron` job `lh-webhook-retry-sweep` (`* * * * *`) when `pg_cron` and `pg_net` are available. Until Vault (or GUC) is set, that function returns `{ skipped: "not_configured" }` and does not call out. Store:
+
+   ```sql
+   select vault.create_secret(
+     'https://<project-ref>.supabase.co/functions/v1/lh-agent-api/webhooks/deliver',
+     'lh_webhook_sweep_url');
+   select vault.create_secret('<SERVICE_ROLE_JWT>', 'lh_webhook_sweep_key');
+   ```
+
+   Enable **pg_cron** and **pg_net** in Database → Extensions if the migration logged that they were missing. Confirm: `select * from cron.job where jobname = 'lh-webhook-retry-sweep';` and `select list_hub.webhook_sweep_kick();`. Do not use a Vercel cron. Group kicks (Start / Resume / `POST /webhooks/deliver`) still retry that group's due jobs without this step.
+
+8. Auth Site URL and redirect URLs: the new app origin (and `/listhub/` if you serve under that path).
+9. Move data with `scripts/move-list-hub.mjs` (below), then smoke-test sign-in, lists, embed, and one agent token.
 
 ## Data move
 

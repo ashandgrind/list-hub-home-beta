@@ -4,7 +4,8 @@
 --
 -- Adds: optional https webhook per agent token (secret stored off member-readable
 -- tables), delivery queue + status, find-request assignment/fetched fields,
--- member RPCs to set/clear a webhook, service_role delivery helpers, and
+-- member RPCs to set/clear a webhook, service_role delivery helpers, a guarded
+-- pg_cron + pg_net retry sweep (no-op until vault/GUC URL+key exist), and
 -- agent-neutral defaults (no hardcoded bot name on new rows).
 --
 -- Security: hosted Supabase default-grants EXECUTE on new functions to anon and
@@ -476,6 +477,10 @@ BEGIN
   IF h IN ('localhost', 'localhost.localdomain', 'metadata.google.internal', 'metadata', 'internal') THEN
     RETURN true;
   END IF;
+  IF h ~ '^[0-9]+$' THEN RETURN true; END IF;
+  IF h ~* '0x' THEN RETURN true; END IF;
+  IF h ~ '^[0-9]+(\.[0-9]+){1,2}$' THEN RETURN true; END IF;
+  IF h ~ '^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$' AND h ~ '(^|\.)0[0-9]' THEN RETURN true; END IF;
   IF h LIKE '%.localhost' OR h LIKE '%.local' OR h LIKE '%.internal' OR h LIKE '%.lan'
      OR h LIKE '%.home' OR h LIKE '%.localdomain' THEN
     RETURN true;
@@ -779,6 +784,9 @@ $$;
 
 -- ---------------------------------------------------------------------------
 -- 7. Service-role delivery helpers
+-- Claim due queued/failed/stale-sending rows (next_attempt_at <= now(),
+-- attempt_count < 5) with FOR UPDATE SKIP LOCKED. Pass NULL, NULL for a
+-- global due-retry sweep; pass only p_group_id for a group-wide kick.
 -- ---------------------------------------------------------------------------
 CREATE OR REPLACE FUNCTION public.lh_webhook_pending(p_request_id uuid DEFAULT NULL, p_group_id uuid DEFAULT NULL)
 RETURNS json
@@ -1167,6 +1175,122 @@ REVOKE ALL ON FUNCTION public.lh_agent_webhook_status(uuid) FROM PUBLIC, anon, a
 GRANT EXECUTE ON FUNCTION public.lh_agent_set_webhook(uuid, text) TO service_role;
 GRANT EXECUTE ON FUNCTION public.lh_agent_clear_webhook(uuid) TO service_role;
 GRANT EXECUTE ON FUNCTION public.lh_agent_webhook_status(uuid) TO service_role;
+
+-- ---------------------------------------------------------------------------
+-- 11. Automatic due-retry sweep (pg_cron + pg_net, guarded)
+-- One-time setup after apply (hosted): store the public agent URL and the
+-- service-role JWT in Vault, then the minute cron can POST {sweep:true}.
+--   select vault.create_secret(
+--     'https://<project-ref>.supabase.co/functions/v1/lh-agent-api/webhooks/deliver',
+--     'lh_webhook_sweep_url');
+--   select vault.create_secret('<SERVICE_ROLE_JWT>', 'lh_webhook_sweep_key');
+-- Optional instead of Vault (weaker): GUCs app.lh_webhook_sweep_url and
+-- app.lh_webhook_sweep_key. Optional edge secret LISTHUB_WEBHOOK_SWEEP_SECRET
+-- (header X-List-Hub-Sweep) if you do not want to put the service role in Vault.
+-- If pg_cron or pg_net is missing, this block is a no-op; group kicks still
+-- claim due retries for that group.
+-- ---------------------------------------------------------------------------
+CREATE OR REPLACE FUNCTION list_hub.webhook_sweep_kick()
+RETURNS json
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path TO ''
+AS $$
+DECLARE
+  v_url text;
+  v_key text;
+  v_id bigint;
+BEGIN
+  BEGIN
+    SELECT ds.decrypted_secret INTO v_url
+      FROM vault.decrypted_secrets ds
+     WHERE ds.name = 'lh_webhook_sweep_url'
+     LIMIT 1;
+  EXCEPTION WHEN undefined_table THEN
+    v_url := NULL;
+  WHEN undefined_object THEN
+    v_url := NULL;
+  END;
+  BEGIN
+    SELECT ds.decrypted_secret INTO v_key
+      FROM vault.decrypted_secrets ds
+     WHERE ds.name = 'lh_webhook_sweep_key'
+     LIMIT 1;
+  EXCEPTION WHEN undefined_table THEN
+    v_key := NULL;
+  WHEN undefined_object THEN
+    v_key := NULL;
+  END;
+  IF v_url IS NULL OR btrim(v_url) = '' THEN
+    v_url := nullif(current_setting('app.lh_webhook_sweep_url', true), '');
+  END IF;
+  IF v_key IS NULL OR btrim(v_key) = '' THEN
+    v_key := nullif(current_setting('app.lh_webhook_sweep_key', true), '');
+  END IF;
+  IF v_url IS NULL OR btrim(v_url) = '' OR v_key IS NULL OR btrim(v_key) = '' THEN
+    RETURN json_build_object('ok', false, 'skipped', 'not_configured');
+  END IF;
+  BEGIN
+    SELECT net.http_post(
+      url := btrim(v_url),
+      headers := jsonb_build_object(
+        'Authorization', 'Bearer ' || btrim(v_key),
+        'Content-Type', 'application/json'
+      ),
+      body := jsonb_build_object('sweep', true)
+    ) INTO v_id;
+  EXCEPTION
+    WHEN undefined_function THEN
+      RETURN json_build_object('ok', false, 'skipped', 'pg_net_missing');
+    WHEN undefined_object THEN
+      RETURN json_build_object('ok', false, 'skipped', 'pg_net_missing');
+    WHEN OTHERS THEN
+      RETURN json_build_object('ok', false, 'error', SQLERRM);
+  END;
+  RETURN json_build_object('ok', true, 'request_id', v_id);
+END;
+$$;
+
+REVOKE ALL ON FUNCTION list_hub.webhook_sweep_kick() FROM PUBLIC, anon, authenticated;
+GRANT EXECUTE ON FUNCTION list_hub.webhook_sweep_kick() TO postgres, service_role;
+DO $$
+BEGIN
+  IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'supabase_admin') THEN
+    EXECUTE 'GRANT EXECUTE ON FUNCTION list_hub.webhook_sweep_kick() TO supabase_admin';
+  END IF;
+END
+$$;
+
+DO $$
+BEGIN
+  BEGIN
+    CREATE EXTENSION IF NOT EXISTS pg_net;
+  EXCEPTION WHEN OTHERS THEN
+    RAISE NOTICE 'pg_net not available: %', SQLERRM;
+  END;
+  BEGIN
+    CREATE EXTENSION IF NOT EXISTS pg_cron;
+  EXCEPTION WHEN OTHERS THEN
+    RAISE NOTICE 'pg_cron not available: %', SQLERRM;
+  END;
+  IF to_regprocedure('cron.schedule(text, text, text)') IS NOT NULL THEN
+    BEGIN
+      PERFORM cron.unschedule('lh-webhook-retry-sweep');
+    EXCEPTION WHEN OTHERS THEN
+      NULL;
+    END;
+    PERFORM cron.schedule(
+      'lh-webhook-retry-sweep',
+      '* * * * *',
+      $cron$SELECT list_hub.webhook_sweep_kick();$cron$
+    );
+  ELSE
+    RAISE NOTICE 'lh webhook retry cron not scheduled (pg_cron missing)';
+  END IF;
+EXCEPTION WHEN OTHERS THEN
+  RAISE NOTICE 'lh webhook retry cron not installed: %', SQLERRM;
+END
+$$;
 
 DO $$
 DECLARE r record;

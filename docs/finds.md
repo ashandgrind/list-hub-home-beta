@@ -153,7 +153,12 @@ Status on the item is derived from real data, for example:
 
 Any group member can set an https webhook URL on an agent token in Menu, AI agents, the same as creating a token (`lh_create_agent_token` is not admin-only). Write tokens can `PUT /me/webhook` for themselves. List-locked tokens only receive jobs for items on that list. The plaintext HMAC secret is shown **once**. Secrets live in `list_hub.agent_webhooks` (no SELECT for members).
 
-On `find_request.created` and `find_request.resumed`, a trigger **enqueues** a row in `list_hub.webhook_deliveries`. Delivery is **not** done inside the database: `lh-agent-api` POSTs the JSON (HMAC-SHA256, timestamp header, https port 443, deny-by-default public-unicast SSRF, DNS pin to the checked IP with SNI/Host as the hostname, no redirects). Failed jobs retry later (up to 5 attempts, backoff from 30s to 1h). `payload.id` is the delivery row id and is stable across retries. The app kicks `/webhooks/deliver` with `keepalive` after Start / Resume so the member is not blocked on the agent's URL. If no webhook is set, nothing breaks; agents poll `GET /find-requests`.
+On `find_request.created` and `find_request.resumed`, a trigger **enqueues** a row in `list_hub.webhook_deliveries`. Delivery is **not** done inside the database: `lh-agent-api` POSTs the JSON (HMAC-SHA256, timestamp header, https port 443, deny-by-default public-unicast SSRF, DNS pin to the checked IP with SNI/Host as the hostname, no redirects). The first attempt is in-process on a kick. Failed jobs stay queued (`status = failed`, `next_attempt_at` 30s then 2m, 10m, 1h, max 5 attempts). Retries fire automatically:
+
+- Any normal kick (Start / Resume, member or `lh_` `POST /webhooks/deliver`) claims **every due job in that group** (`next_attempt_at <= now()`), not only the `find_request_id` that triggered the kick.
+- A global sweep (`POST /webhooks/deliver` with `{ "sweep": true }`, service-role JWT or `X-List-Hub-Sweep`) claims due jobs in every group. Hosted installs schedule that POST every minute via `pg_cron` + `pg_net` (`list_hub.webhook_sweep_kick()`), once Vault (or GUC) has the function URL and key. If those extensions are missing, the migration skips the cron; group kicks still retry that group's due jobs.
+
+`payload.id` is the delivery row id and is stable across retries. The app kicks `/webhooks/deliver` with `keepalive` after Start / Resume so the member is not blocked on the agent's URL. If no webhook is set, nothing breaks; agents poll `GET /find-requests`.
 
 ### Table
 

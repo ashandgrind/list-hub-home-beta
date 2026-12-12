@@ -74,6 +74,23 @@ assert.equal(
 assert.match(S.startSearchToast("once", [grok]), /Grok Bot/);
 assert.equal(S.hasHardcodedBotName(S.startSearchToast("once", [grok])), false);
 assert.match(S.webhookStatusLine({ webhook_url: "https://example.test/wake", webhook_last_ok: false, webhook_last_status_code: 500 }), /failed/);
+assert.equal(S.relTime("2026-12-11T11:59:58Z", now), "just now");
+assert.equal(S.relTime("2026-12-11T12:00:02Z", now), "just now");
+assert.doesNotMatch(S.relTime("2026-12-11T12:00:02Z", now), /in a moment/);
+const pastFail = new Date(Date.now() - 2000).toISOString();
+assert.match(
+  S.webhookStatusLine({ webhook_url: "https://example.test/wake", webhook_last_ok: false, webhook_last_status_code: 502, webhook_last_attempt_at: pastFail }),
+  /just now/,
+);
+assert.doesNotMatch(
+  S.webhookStatusLine({ webhook_url: "https://example.test/wake", webhook_last_ok: false, webhook_last_status_code: 502, webhook_last_attempt_at: pastFail }),
+  /in a moment/,
+);
+const skewFail = new Date(Date.now() + 2000).toISOString();
+assert.doesNotMatch(
+  S.webhookStatusLine({ webhook_url: "https://example.test/wake", webhook_last_ok: false, webhook_last_status_code: 502, webhook_last_attempt_at: skewFail }),
+  /in a moment/,
+);
 
 assert.equal(S.hasHardcodedBotName(sheetFn), false, "openFindOptions still names a hardcoded bot");
 assert.match(sheetFn, /Notes for the agent/);

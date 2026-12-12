@@ -52,7 +52,7 @@
     var now = nowMs == null ? Date.now() : nowMs;
     var n = Math.round((t.getTime() - now) / 1e3);
     var i = Math.abs(n), o, s;
-    if (i < 45) return n >= 0 ? "in a moment" : "just now";
+    if (i < 45) return n > 20 ? "in a moment" : "just now";
     if (i < 3600) o = Math.round(i / 60), s = o === 1 ? "1 min" : o + " min";
     else if (i < 86400) o = Math.round(i / 3600), s = o === 1 ? "1h" : o + "h";
     else if (i < 86400 * 14) o = Math.round(i / 86400), s = o === 1 ? "1 day" : o + " days";

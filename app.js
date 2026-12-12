@@ -179,7 +179,7 @@ function lhAuthRedirect() {
         var n = Math.round((t.getTime() - Date.now()) / 1e3),
             i = Math.abs(n),
             o, s;
-        if (i < 45) return n >= 0 ? "in a moment" : "just now";
+        if (i < 45) return n > 20 ? "in a moment" : "just now";
         if (i < 3600) o = Math.round(i / 60), s = 1 === o ? "1 min" : o + " min";
         else if (i < 86400) o = Math.round(i / 3600), s = 1 === o ? "1h" : o + "h";
         else if (i < 86400 * 14) o = Math.round(i / 86400), s = 1 === o ? "1 day" : o + " days";

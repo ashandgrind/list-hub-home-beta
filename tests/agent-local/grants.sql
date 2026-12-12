@@ -54,4 +54,12 @@ REVOKE ALL ON FUNCTION public.lh_webhook_record(uuid, boolean, integer, text, bo
 GRANT EXECUTE ON FUNCTION public.lh_webhook_record(uuid, boolean, integer, text, boolean) TO service_role;
 REVOKE ALL ON FUNCTION list_hub.enqueue_find_request_webhooks() FROM PUBLIC, anon, authenticated;
 GRANT EXECUTE ON FUNCTION list_hub.enqueue_find_request_webhooks() TO postgres, service_role;
+REVOKE ALL ON FUNCTION list_hub.webhook_sweep_kick() FROM PUBLIC, anon, authenticated;
+GRANT EXECUTE ON FUNCTION list_hub.webhook_sweep_kick() TO postgres, service_role;
+DO $$
+BEGIN
+  IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'supabase_admin') THEN
+    EXECUTE 'GRANT EXECUTE ON FUNCTION list_hub.webhook_sweep_kick() TO supabase_admin';
+  END IF;
+END $$;
 NOTIFY pgrst, 'reload schema';

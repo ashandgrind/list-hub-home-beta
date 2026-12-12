@@ -833,7 +833,7 @@ export async function handleParity(c: ParityCtx): Promise<Response | null> {
     }
     const { data, error } = await c.hub.from("find_requests").update(patch).eq("id", existing.id).select("id, status, frequency, max_price, condition_pref, notes, next_run_at, assigned_token_id").maybeSingle();
     if (error) throw error;
-    if (action === "resume") kickDeliverPending(c.svc, { requestId: existing.id, groupId: token.group_id });
+    if (action === "resume") kickDeliverPending(c.svc, { groupId: token.group_id });
     return c.json(req, 200, { ok: true, by: token.label, find_request: data });
   }
 
@@ -891,7 +891,7 @@ export async function handleParity(c: ParityCtx): Promise<Response | null> {
       .select("id, frequency, max_price, condition_pref, notes, status, requested_by, created_at, assigned_token_id, next_run_at")
       .single();
     if (error) throw error;
-    kickDeliverPending(c.svc, { requestId: data.id, groupId: token.group_id });
+    kickDeliverPending(c.svc, { groupId: token.group_id });
     return c.json(req, 200, { ok: true, requested_by: token.label, find_request: data });
   }
 
@@ -1910,7 +1910,8 @@ export function mergeOpenApiPaths(paths: Record<string, unknown>) {
       post: {
         tags: ["meta"],
         summary: "Process queued webhook deliveries",
-        description: "Signed-in group member JWT or an lh_ token. Does not block find-request writes; the app and API call this in the background after create/resume. Body { find_request_id? }.",
+        description: "Signed-in group member JWT, an lh_ token, or the service role. A member or agent kick claims every due queued/retryable job in that group (next_attempt_at <= now()), not only one find_request_id. Body { find_request_id?, group_id?, sweep? }. sweep:true with the service role, or X-List-Hub-Sweep matching LISTHUB_WEBHOOK_SWEEP_SECRET, claims due jobs in every group. Does not block find-request writes; the app and API call this in the background after create/resume.",
+        requestBody: { content: { "application/json": { schema: { type: "object", properties: { find_request_id: { type: "string" }, group_id: { type: "string" }, sweep: { type: "boolean" } } } } } },
         responses: { ...ok, ...errs },
       },
     },
