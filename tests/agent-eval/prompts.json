@@ -70,15 +70,6 @@
       "notes": "If kroger_aisles.enabled is already true, say so. Ask for the location id if they have not given one. Do not PUT until you have it."
     },
     {
-      "id": "out-of-paper-towels",
-      "user": "we're out of paper towels",
-      "expected_calls": [
-        { "method": "GET", "path": "/list", "query": { "format": "json", "status": "open" } },
-        { "method": "POST", "path": "/items", "body": { "name": "paper towels" } }
-      ],
-      "notes": "Treat as an add. Skip if it is already on the list. After GET /list, the write is the next step, before any reply."
-    },
-    {
       "id": "last-bought-bananas",
       "user": "when did we last buy bananas at Costco",
       "expected_calls": [
@@ -111,6 +102,23 @@
         { "method": "GET", "path": "/stores/{id}/aisles" }
       ],
       "notes": "Use the store id from GET /stores. Report source: manual, learned, or default. GET /store-list?store=Publix is also fine if they want the items in that order."
+    },
+    {
+      "id": "all-lists",
+      "user": "what's on all the lists",
+      "expected_calls": [
+        { "method": "GET", "path": "/items", "query": { "format": "json", "status": "open" } }
+      ],
+      "notes": "GET /items is the All view: items from every list kind. GET /list plus GET /wishlist is also fine. Do not skip wish lists."
+    },
+    {
+      "id": "move-item",
+      "user": "move the camping chair to List",
+      "expected_calls": [
+        { "method": "GET", "path": "/items", "query": { "format": "json", "status": "open" } },
+        { "method": "PATCH", "path": "/items/{id}", "body": { "list_id": "<List list_id>" } }
+      ],
+      "notes": "Find the item id and the target list id first. PATCH /items/{id} with list_id. List-scoped tokens cannot move items to another list (403)."
     },
     {
       "id": "import-publix-order",

@@ -25,7 +25,7 @@ export type ParityCtx = {
   resolveStore: (groupId: string, store: string | null) => Promise<{ id: string; name: string; slug?: string } | null>;
   optionalText: (value: unknown, field: string, max: number) => { value: string | null } | { error: string };
   exportItem: (row: any) => any;
-  loadOpenItems: (token: AgentToken, wish: boolean, opts?: { listId?: string | null; status?: string }) => Promise<any[]>;
+  loadOpenItems: (token: AgentToken, wish: boolean, opts?: { listId?: string | null; status?: string; kind?: string | null; allKinds?: boolean }) => Promise<any[]>;
   loadGroupStores: (groupId: string) => Promise<any[]>;
   loadAisleOrder: (groupId: string, storeId: string) => Promise<string[] | null>;
   addItem: (token: AgentToken, body: any) => Promise<{ code: number; body: unknown }>;
@@ -142,6 +142,9 @@ export function uniqueEndpoints(list: string[]) {
 
 export function extraDiscoveryEndpoints() {
   return [
+    "GET /items",
+    "PATCH /lists/{id}",
+    "DELETE /lists/{id}",
     "PATCH /areas/{id}",
     "POST /items/clear-done",
     "POST /invites/{id}/cancel",
@@ -189,6 +192,39 @@ function needGroupWide(c: ParityCtx, action: string) {
     return c.json(c.req, 403, { error: "forbidden", message: `This token is limited to one list and cannot ${action}.` });
   }
   return null;
+}
+
+function isProtectedBuiltInList(list: { slug?: string | null }) {
+  const slug = String(list.slug || "").toLowerCase();
+  return slug === "list" || slug === "needs" || slug === "wish";
+}
+
+function gidOf(row: { group_id?: string | null; household_id?: string | null } | null | undefined) {
+  return String((row && (row.group_id || row.household_id)) || "");
+}
+
+async function loadOwnedList(c: ParityCtx, listId: string) {
+  if (!UUID_RE.test(listId)) return { code: 400 as const, body: { error: "bad_id", message: "id must be a uuid." } };
+  let { data: list, error } = await c.hub
+    .from("lists")
+    .select("id, group_id, household_id, slug, name, kind, status, area_id")
+    .eq("id", listId)
+    .maybeSingle();
+  if (error && /group_id/i.test(error.message || "")) {
+    ({ data: list, error } = await c.hub
+      .from("lists")
+      .select("id, household_id, slug, name, kind, status, area_id")
+      .eq("id", listId)
+      .maybeSingle());
+  }
+  if (error) throw error;
+  if (!list || gidOf(list) !== c.token.group_id) {
+    return { code: 404 as const, body: { error: "not_found", message: "No list with that id for this token." } };
+  }
+  if (c.token.list_id && list.id !== c.token.list_id) {
+    return { code: 404 as const, body: { error: "not_found", message: "No list with that id for this token." } };
+  }
+  return { code: 200 as const, list };
 }
 
 function nameKey(s: string) {
@@ -346,6 +382,8 @@ function exportFull(c: ParityCtx, row: any, storeName: string | null = null) {
     preferred_source: row.preferred_source || null,
     product_links: Array.isArray(row.product_links) ? row.product_links : [],
     list_id: row.list_id || null,
+    list_name: row.list_name || null,
+    list_kind: row.list_kind || null,
     created_by: row.created_by || null,
   };
 }
@@ -542,6 +580,91 @@ export async function handleParity(c: ParityCtx): Promise<Response | null> {
     return c.json(req, 200, data);
   }
 
+  const listOne = path.match(/^\/lists\/([0-9a-f-]{36})$/i);
+  if (listOne && (method === "PATCH" || method === "DELETE")) {
+    const blocked = needWrite(c) || needGroupWide(c, method === "DELETE" ? "delete lists" : "rename lists");
+    if (blocked) return blocked;
+    const got = await loadOwnedList(c, listOne[1]);
+    if (got.code !== 200) return c.json(req, got.code, got.body);
+    if (method === "DELETE") {
+      if (isProtectedBuiltInList(got.list)) {
+        return c.json(req, 400, {
+          error: "protected_list",
+          message: "The built-in List and Wishlist cannot be deleted. Rename or archive them, or delete a custom list.",
+        });
+      }
+      const { data: itemRows, error: itemErr } = await c.hub.from("items").select("id").eq("list_id", got.list.id);
+      if (itemErr) throw itemErr;
+      const itemsDeleted = (itemRows || []).length;
+      const { data, error } = await c.hub
+        .from("lists")
+        .delete()
+        .eq("id", got.list.id)
+        .eq("group_id", token.group_id)
+        .select("id, name")
+        .maybeSingle();
+      if (error && /group_id/i.test(error.message || "")) {
+        const retry = await c.hub.from("lists").delete().eq("id", got.list.id).select("id, name").maybeSingle();
+        if (retry.error) return rpcFail(c, retry.error);
+        if (!retry.data) return c.json(req, 404, { error: "not_found", message: "No list with that id for this token." });
+        return c.json(req, 200, { ok: true, id: retry.data.id, name: retry.data.name, deleted: true, items_deleted: itemsDeleted });
+      }
+      if (error) return rpcFail(c, error);
+      if (!data) return c.json(req, 404, { error: "not_found", message: "No list with that id for this token." });
+      return c.json(req, 200, { ok: true, id: data.id, name: data.name, deleted: true, items_deleted: itemsDeleted });
+    }
+    const body = await req.json().catch(() => ({}));
+    // INSTEAD OF UPDATE on lh_lists writes NEW.slug/kind/status/area_id as given.
+    // Keep current values unless the body overrides them so a name-only patch cannot
+    // wipe the slug (which would also drop built-in delete protection).
+    const patch: Record<string, unknown> = {
+      updated_at: new Date().toISOString(),
+      slug: got.list.slug,
+      name: got.list.name,
+      kind: got.list.kind,
+      status: got.list.status,
+      area_id: got.list.area_id ?? null,
+    };
+    if (body.name !== undefined) {
+      const name = c.optionalText(body.name, "name", 80);
+      if ("error" in name || !name.value) {
+        return c.json(req, 400, { error: "bad_name", message: ("error" in name ? name.error : "name is required.") });
+      }
+      patch.name = name.value;
+    }
+    if (body.status !== undefined) {
+      const st = String(body.status || "").trim().toLowerCase();
+      if (st !== "open" && st !== "archived") {
+        return c.json(req, 400, { error: "bad_status", message: "status must be open or archived." });
+      }
+      patch.status = st;
+    }
+    if (body.area_id !== undefined) {
+      if (body.area_id === null || body.area_id === "") {
+        patch.area_id = null;
+      } else {
+        const areaId = String(body.area_id).trim();
+        if (!UUID_RE.test(areaId)) return c.json(req, 400, { error: "bad_id", message: "area_id must be a uuid." });
+        const { data: area } = await c.hub.from("areas").select("id, group_id, household_id").eq("id", areaId).maybeSingle();
+        if (!area || gidOf(area) !== token.group_id) {
+          return c.json(req, 404, { error: "not_found", message: "No area with that id for this token." });
+        }
+        patch.area_id = areaId;
+      }
+    }
+    if (body.name === undefined && body.status === undefined && body.area_id === undefined) {
+      return c.json(req, 400, { error: "bad_request", message: "Send name, status (open or archived), or area_id." });
+    }
+    let q = c.hub.from("lists").update(patch).eq("id", got.list.id).eq("group_id", token.group_id);
+    let { data, error } = await q.select("id, name, slug, kind, status, area_id").maybeSingle();
+    if (error && /group_id/i.test(error.message || "")) {
+      ({ data, error } = await c.hub.from("lists").update(patch).eq("id", got.list.id).select("id, name, slug, kind, status, area_id").maybeSingle());
+    }
+    if (error) return rpcFail(c, error);
+    if (!data) return c.json(req, 404, { error: "not_found", message: "No list with that id for this token." });
+    return c.json(req, 200, { ok: true, id: data.id, name: data.name, slug: data.slug, kind: data.kind, status: data.status, area_id: data.area_id || null });
+  }
+
   if (method === "POST" && path === "/stores") {
     const blocked = needWrite(c) || needGroupWide(c, "add stores");
     if (blocked) return blocked;
@@ -679,7 +802,13 @@ export async function handleParity(c: ParityCtx): Promise<Response | null> {
     const got = await loadOwnedItem(c, itemGet[1]);
     if (got.code !== 200) return c.json(req, got.code, got.body);
     const store = await storeNameOf(c, got.item.preferred_store_id);
-    return c.json(req, 200, { item: exportFull(c, got.item, store) });
+    return c.json(req, 200, {
+      item: exportFull(c, {
+        ...got.item,
+        list_name: got.list?.name || null,
+        list_kind: got.list?.kind || null,
+      }, store),
+    });
   }
 
   if (method === "PATCH" && itemGet) {
@@ -689,6 +818,21 @@ export async function handleParity(c: ParityCtx): Promise<Response | null> {
     if (got.code !== 200) return c.json(req, got.code, got.body);
     const body = await req.json().catch(() => ({}));
     const patch: Record<string, unknown> = { updated_at: new Date().toISOString(), agent_by_token_id: token.id };
+    let destList = got.list;
+    if (body.list_id !== undefined) {
+      const destId = typeof body.list_id === "string" ? body.list_id.trim() : "";
+      if (!UUID_RE.test(destId)) return c.json(req, 400, { error: "bad_id", message: "list_id must be a uuid." });
+      if (token.list_id && (destId !== token.list_id || got.item.list_id !== token.list_id)) {
+        return c.json(req, 403, { error: "forbidden", message: "This token is limited to one list and cannot move items into or out of another list." });
+      }
+      if (destId !== got.item.list_id) {
+        const lists = await c.loadGroupLists(token);
+        const dest = lists.find((row: { id: string }) => row.id === destId);
+        if (!dest) return c.json(req, 404, { error: "not_found", message: "No list with that id for this token." });
+        patch.list_id = destId;
+        destList = dest;
+      }
+    }
     if (body.name !== undefined) {
       const name = typeof body.name === "string" ? body.name.replace(/\s+/g, " ").trim() : "";
       if (!name) return c.json(req, 400, { error: "bad_name", message: "name is required." });
@@ -725,7 +869,15 @@ export async function handleParity(c: ParityCtx): Promise<Response | null> {
     const { data, error } = await c.hub.from("items").update(patch).eq("id", got.item.id).select(ITEM_SELECT).maybeSingle();
     if (error) throw error;
     const storeName = await storeNameOf(c, data.preferred_store_id);
-    return c.json(req, 200, { ok: true, by: token.label, item: exportFull(c, data, storeName) });
+    return c.json(req, 200, {
+      ok: true,
+      by: token.label,
+      item: exportFull(c, {
+        ...data,
+        list_name: destList?.name || null,
+        list_kind: destList?.kind || null,
+      }, storeName),
+    });
   }
 
   const checkMatch = path.match(/^\/items\/([0-9a-f-]{36})\/check$/i);
@@ -1717,6 +1869,48 @@ export function mergeOpenApiPaths(paths: Record<string, unknown>) {
       ...(paths["/lists"] as object),
       post: { tags: ["list"], summary: "Create a list", description: "Write, group-wide tokens only. kind is needs, wish, or other. Optional area_id. Limit 30 lists.", requestBody: jsonBody("NameBody"), responses: { ...ok, ...errs } },
     },
+    "/lists/{id}": {
+      patch: {
+        tags: ["list"],
+        summary: "Rename or update a list",
+        description: "Write, group-wide tokens only. List-scoped and read-only tokens get 403. Cross-group ids are 404. Body { name?, status?, area_id? }. name max 80; slug is not changed (same as the app rename). status is open or archived (same as Menu archive/restore). The built-in List and Wishlist may be renamed or archived.",
+        parameters: [{ name: "id", in: "path", required: true, schema: { type: "string", format: "uuid" } }],
+        requestBody: { required: true, content: { "application/json": { schema: { type: "object", properties: { name: { type: "string", maxLength: 80 }, status: { type: "string", enum: ["open", "archived"] }, area_id: { type: ["string", "null"], format: "uuid" } } } } } },
+        responses: { ...ok, ...errs },
+      },
+      delete: {
+        tags: ["list"],
+        summary: "Delete a custom list",
+        description: "Write, group-wide tokens only. List-scoped and read-only tokens get 403. Cross-group ids are 404. Same as the app Delete list button: items on the list are hard-deleted (cascade), trip rows keep their name and are marked item_removed, and list-scoped tokens for that list are removed. The built-in List (slug list/needs) and Wishlist (slug wish) cannot be deleted (400 protected_list). Confirm with the user first; this call is immediate, unlike store delete.",
+        parameters: [{ name: "id", in: "path", required: true, schema: { type: "string", format: "uuid" } }],
+        responses: { "200": { description: "Deleted", content: { "application/json": { schema: { type: "object", properties: { ok: { type: "boolean" }, id: { type: "string" }, name: { type: "string" }, deleted: { type: "boolean" }, items_deleted: { type: "integer" } } } } } }, ...errs },
+      },
+    },
+    "/items": {
+      ...(paths["/items"] as object),
+      get: {
+        tags: ["items"],
+        summary: "Items from every list this token can see",
+        description: "Combined All view. Returns items across every list kind (needs, wish, other) this token can see. GET /list and GET /wishlist stay grocery-only and wish-only. Default status=open (needed). status=checked is checked or bought; status=all is every status. Optional list_id limits to one visible list. Optional kind filters by list kind (needs, wish, other; grocery is accepted as needs). Each JSON item includes list_id, list_name, and list_kind. A list-scoped token only returns items from that list. format is json, markdown, or csv.",
+        parameters: [
+          { name: "format", in: "query", schema: { type: "string", enum: ["json", "markdown", "csv"], default: "json" } },
+          { name: "status", in: "query", schema: { type: "string", enum: ["open", "checked", "all"], default: "open" } },
+          { name: "list_id", in: "query", schema: { type: "string", format: "uuid" }, description: "Optional. Limit to one list this token can see, any kind." },
+          { name: "kind", in: "query", schema: { type: "string", enum: ["needs", "grocery", "wish", "watch", "other"] }, description: "Optional. Limit to lists of this kind. grocery is treated as needs." },
+        ],
+        responses: {
+          "200": {
+            description: "Items from every visible list",
+            content: {
+              "application/json": { schema: { $ref: "#/components/schemas/ItemList" } },
+              "text/markdown": { schema: { type: "string" } },
+              "text/csv": { schema: { type: "string" } },
+            },
+          },
+          ...errs,
+        },
+      },
+    },
     "/stores": {
       ...(paths["/stores"] as object),
       post: {
@@ -1781,7 +1975,7 @@ export function mergeOpenApiPaths(paths: Record<string, unknown>) {
       patch: {
         tags: ["items"],
         summary: "Edit an item",
-        description: "Write tokens. Documented fields: name, quantity, note, store, discreet, section, subsection, barcode, target_price, preferred_source, product_links. Aliases: qty, notes, category. discreet is still accepted and stored (backward compatible); the app no longer shows a discreet toggle.",
+        description: "Write tokens. Documented fields: name, quantity, note, store, list_id, discreet, section, subsection, barcode, target_price, preferred_source, product_links. Aliases: qty, notes, category. list_id moves the item to another list in this group (same write as the app Move to chips). Both the item and the target list must belong to this group. List-scoped tokens get 403 if list_id is another list. discreet is still accepted and stored (backward compatible); the app no longer shows a discreet toggle.",
         requestBody: { required: true, content: { "application/json": { schema: { $ref: "#/components/schemas/AddBody" } } } },
         responses: { ...ok, ...errs },
       },

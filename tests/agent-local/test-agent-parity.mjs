@@ -46,15 +46,17 @@ try {
     assert(me.json.token && me.json.group, "me missing token/group");
   });
 
-  await check("openapi 1.11.0 lists new household paths and no token management", async () => {
+  await check("openapi 1.12.0 lists new household paths and no token management", async () => {
     const r = await fetch(`${s.apiBase}/openapi.json`).then((x) => x.json());
-    assert(r.info.version === "1.11.0", `version ${r.info.version}`);
+    assert(r.info.version === "1.12.0", `version ${r.info.version}`);
     assert(r.paths["/recents"], "missing path /recents");
     assert(r.paths["/find-requests"], "missing path /find-requests");
     assert(r.paths["/me/webhook"], "missing path /me/webhook");
-    for (const p of ["/areas", "/trips", "/members", "/invites", "/history", "/lookup", "/recipes/import", "/items/{id}", "/items/batch"]) {
+    for (const p of ["/areas", "/trips", "/members", "/invites", "/history", "/lookup", "/recipes/import", "/items/{id}", "/items/batch", "/lists/{id}"]) {
       assert(r.paths[p], `missing path ${p}`);
     }
+    assert(r.paths["/items"]?.get && r.paths["/items"]?.post, "GET and POST /items");
+    assert(r.paths["/lists/{id}"]?.patch && r.paths["/lists/{id}"]?.delete, "PATCH and DELETE /lists/{id}");
     assert(!r.paths["/tokens"] && !r.paths["/password"], "must not expose token or password routes");
     assert(!/—|–/.test(JSON.stringify(r)), "spec contains em or en dashes");
   });

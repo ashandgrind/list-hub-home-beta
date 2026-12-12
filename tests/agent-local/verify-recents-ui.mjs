@@ -340,7 +340,7 @@ async function run(engine, tag, viewport, touch) {
       "3. Make only the calls",
       "4. Use ids from your latest GET",
       "5. Confirm before removing",
-      "6. You cannot delete or rename lists or groups",
+      "6. You cannot delete groups",
       "7. Do not invent items",
     ].every((r) => instr.includes(r));
     record(

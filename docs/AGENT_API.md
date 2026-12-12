@@ -12,9 +12,9 @@ Your first action is always `GET /me`. Tell the user `first_run_brief` from that
 
 ### Rules
 
-- Read before you write. Call `GET /lists`, then `GET /list?format=json&status=open` (and `GET /wishlist` for wish lists). The app shows every open list. Use `list_id` when adding so the item lands on the right one. Skip what is already on that list.
+- Read before you write. Call `GET /lists`, then `GET /list?format=json&status=open` (and `GET /wishlist` for wish lists, or `GET /items` for every list like the app All view). The app shows every open list. Use `list_id` when adding so the item lands on the right one. Skip what is already on that list.
 - Never say you added, marked, removed, or invited until that write came back ok. After `GET /list`, the next step is the write itself.
-- Confirm before removing or clearing more than one item, and before store deletes or other destructive actions. Store delete: call `DELETE /stores/{id}` without confirm, show the preview, then `?confirm=true` only after they say yes. Agents cannot delete a list. Never use `clear-done` to empty a list.
+- Confirm before removing or clearing more than one item, and before store deletes, list deletes, or other destructive actions. Store delete: call `DELETE /stores/{id}` without confirm, show the preview, then `?confirm=true` only after they say yes. Custom lists: `PATCH /lists/{id}` to rename or archive, `DELETE /lists/{id}` to delete (items on that list are removed). The built-in List and Wishlist cannot be deleted (`400 protected_list`). Never use `clear-done` to empty a list.
 - For a store run, `GET /store-list?store=...` then `POST /trips` with `store` and those item ids. `item_ids` may mix lists; optional `list_ids` pulls every needed item from those lists. Checking a trip item off updates it on its own list.
 - Restocks: `GET /repurchase` (it includes last purchase dates). Say `last bought <Mon D> at <store>`. Before suggesting a merge, `GET /possible-duplicates?name=X` (one name vs the group's names; whole-name similarity plus a generic-token stoplist). Ask the user if two names are the same, then `POST /aliases`. Snooze or never-ask on their behalf when they say so (group-wide write token; list-scoped tokens get `403`).
 - Invites: `POST /invites` returns an `lhi_` token once. Show it. Do not email anyone.
@@ -27,9 +27,9 @@ Eval fixture for how models follow this: [`tests/agent-eval/prompts.json`](../te
 
 Tokens are created in the app: **Menu > AI agents**. The plaintext token is shown **once**. Only a SHA-256 hash is stored. Each token has a **label** (defaults to its name). Items the token adds show that label as who added them, and a group member can tap the label in Menu > AI agents to rename it. Renaming relabels items the token already added, because the app shows the token's current label.
 
-Tables live in schema `list_hub`. OpenAPI version: `1.11.0`. Setup from zero: [HANDOFF.md](HANDOFF.md).
+Tables live in schema `list_hub`. OpenAPI version: `1.12.0`. Setup from zero: [HANDOFF.md](HANDOFF.md).
 
-The app shows **every open list** in the group (List, Wishlist, Gifts, and any list an agent creates). `GET /lists` is the catalog. `GET /list` without `list_id` still returns grocery items from every grocery list; `GET /wishlist` does the same for wish lists. Pass `list_id` when you mean one list.
+The app shows **every open list** in the group (List, Wishlist, Gifts, and any list an agent creates), plus an All combined view. `GET /lists` is the catalog. `GET /items` returns items from every list this token can see, regardless of kind. `GET /list` without `list_id` still returns grocery items from every grocery list; `GET /wishlist` does the same for wish lists. Pass `list_id` when you mean one list.
 
 Phase one adds invite-only signup (self-serve is behind a flag, default off), several groups per person, list areas, a store walk-list endpoint, scoped tokens (read vs write, whole group vs one list), and optional Kroger aisle lookup. Existing `lh_` tokens stay group-wide write. JSON still includes deprecated `household_id` / `household` aliases (still returned; removal in OpenAPI 2.0). Later a remote MCP server with OAuth can mint the same token rows.
 
@@ -88,7 +88,7 @@ JSON errors are `{ "error": "<code>", "message": "..." }`.
 
 | HTTP | `error` |
 | --- | --- |
-| 400 | `bad_name`, `bad_quantity`, `bad_note`, `bad_store`, `unknown_store`, `bad_status`, `bad_format`, `bad_location` |
+| 400 | `bad_name`, `bad_quantity`, `bad_note`, `bad_store`, `unknown_store`, `bad_status`, `bad_format`, `bad_location`, `bad_kind`, `protected_list` |
 | 401 | `unauthorized` |
 | 403 | `forbidden` |
 | 404 | `not_found` |
@@ -138,7 +138,13 @@ JSON: `store`, `store_id`, `order` (`group` or `default`; `household` is a depre
 
 Grocery items from every grocery list this token can see (the app still shows each list separately). Default `status=open` (`items.status = 'needed'`). `status=checked` is checked or bought. `status=all` is every status. Optional `list_id` limits to one grocery list this token can see (`404` if it cannot). A list-scoped token is already limited to that list. Each JSON item includes `list_id` and `list_name`. Default format is `json`. Markdown is grouped by preferred store, then section, then subsection.
 
-Each JSON item: `id`, `name`, `quantity`, `note`, `section`, `subsection`, `preferred_store` (or `null`), `agent_state`, `status` (`needed`, `checked`, `bought`, `have`), `list_id`, `list_name`, and optional `aisle` (see store aisles below). Documented names are `quantity` / `note` / `section`; `qty` / `notes` / `category` are accepted as input aliases. Markdown uses ASCII hyphens, not em or en dashes. With `status=all`, checked items render as `- [x]`.
+Each JSON item: `id`, `name`, `quantity`, `note`, `section`, `subsection`, `preferred_store` (or `null`), `agent_state`, `status` (`needed`, `checked`, `bought`, `have`), `list_id`, `list_name`, `list_kind`, and optional `aisle` (see store aisles below). Documented names are `quantity` / `note` / `section`; `qty` / `notes` / `category` are accepted as input aliases. Markdown uses ASCII hyphens, not em or en dashes. With `status=all`, checked items render as `- [x]`.
+
+### `GET /items?format=json|markdown|csv&status=open&list_id=&kind=`
+
+Combined All view: items from every list this token can see, regardless of kind (`needs`, `wish`, `other`). Default `status=open`. `format` is `json` (default), `markdown`, or `csv`. Optional `list_id` limits to one visible list of any kind (`404` if this token cannot see it). Optional `kind` filters by list kind (`needs`, `wish`, `other`; `grocery` is accepted as `needs`). A list-scoped token only returns items from that token's list. Each JSON item includes `list_id`, `list_name`, and `list_kind`. Markdown is grouped by list, then preferred store, then section. CSV adds `list_id`, `list_name`, `list_kind` columns.
+
+`GET /list` and `GET /wishlist` are unchanged: grocery-only and wish-only. Prefer `GET /items` when the user asks for everything, like the app All chip.
 
 JSON list responses also include `kroger_aisles` (`enabled`, `location_id`, `credentials_configured`). `format` must be `json`, `markdown`/`md`, or `csv` (`400 bad_format` otherwise).
 
@@ -192,15 +198,19 @@ Every status call sets `items.agent_by_token_id` to the calling token. For `boug
 
 ### `GET /items/{id}` / `PATCH /items/{id}` / `POST /items/{id}/check`
 
-Write tokens may patch `name`, `quantity`, `note`, `store`, `discreet`, `section`, `subsection`, `barcode`, `target_price`, `preferred_source`, `product_links` (`qty` / `notes` / `category` aliases). The field discreet is still accepted and stored so existing agents do not break. The app no longer has a discreet toggle or badge (keep a separate list instead). `POST /items/{id}/check` toggles needed vs checked (same as the app check button). Checking records a purchase and stamps the token label. It does not clear `agent_state`. Deleting a list item that is on a trip keeps the trip row's name and sets `item_removed` (it is not turned into a one-off).
+Write tokens may patch `name`, `quantity`, `note`, `store`, `list_id`, `discreet`, `section`, `subsection`, `barcode`, `target_price`, `preferred_source`, `product_links` (`qty` / `notes` / `category` aliases). `list_id` moves the item to another list in this group (same write as the app **Move to** chips). Both the item and the target list must belong to the token's group. A list-scoped token that sends another list's `list_id` gets `403`. Unknown or other-group target lists are `404`. The field discreet is still accepted and stored so existing agents do not break. The app no longer has a discreet toggle or badge (keep a separate list instead). `POST /items/{id}/check` toggles needed vs checked (same as the app check button). Checking records a purchase and stamps the token label. It does not clear `agent_state`. Deleting a list item that is on a trip keeps the trip row's name and sets `item_removed` (it is not turned into a one-off).
 
 ### `POST /items/batch` / `POST /items/clear-done`
 
 Batch add is `{ "items": [ { "name": "flour" } ], "list_id": "..." }` (max 40). Clear-done marks checked/have items `bought` (same as the app Clear button). Not a delete. Optional `list_id`.
 
-### `POST /lists` / `GET|POST /areas` / `POST /stores` / `PATCH|DELETE /stores/{id}` / `GET|PUT|DELETE /stores/{id}/aisles`
+### `POST /lists` / `PATCH|DELETE /lists/{id}` / `GET|POST /areas` / `POST /stores` / `PATCH|DELETE /stores/{id}` / `GET|PUT|DELETE /stores/{id}/aisles`
 
 Group-wide write tokens only (list-scoped tokens get `403`). Limits: 30 lists, 20 areas, 40 stores, 40 aisle names. Creating a list or store credits the token label on the response. A duplicate store name (case-insensitive) is refused: `POST /stores` returns **200** with the existing store and `existing: true`. `{id}` on store and aisle paths may be the store id, name, or slug.
+
+`PATCH /lists/{id}` `{ "name": "Gifts" }` renames the list. The **slug is not changed** (same as the app rename). Optional `status` is `open` or `archived` (Menu archive/restore). Optional `area_id`. Read-only and list-scoped tokens get `403`. Cross-group list ids are `404`.
+
+`DELETE /lists/{id}` deletes a **custom** list and its items (cascade, same as the app Delete list button). Trip rows keep their name and are marked `item_removed`. List-scoped tokens for that list are removed with the list. The built-in List (`slug` `list` or `needs`) and Wishlist (`slug` `wish`) return **400** `protected_list`; rename or archive those instead. Confirm with the user first; unlike store delete, this call is immediate (no preview). Cross-group ids are `404`.
 
 `PATCH /stores/{id}` `{ "name": "Publix Midtown" }` renames the store and **recomputes its slug** from the new name. If that slug is already taken in the group, the previous slug is kept. A duplicate **name** (case-insensitive) returns **400** `duplicate_store`. Denormalized `store_name` on trips, purchases, recents, and items is updated.
 
@@ -234,7 +244,7 @@ Recently checked items (time, trip, store). Includes list check-offs, not only t
 - `GET /lookup?code=` (8-14 digits; UPCitemdb then Open Food Facts; does not add the item)
 - `POST /recipes/import` `{ "text" }` or `{ "url" }` returns ingredients; add them with `POST /items/batch`
 
-This API does **not** mint or revoke agent tokens, create TV embed links, change passwords, delete a group, remove a member, leave a group, or bulk-delete items.
+This API does **not** mint or revoke agent tokens, create TV embed links, change passwords, delete a group, remove a member, leave a group, bulk-delete items, or delete the built-in List and Wishlist.
 
 ## Removal log
 
