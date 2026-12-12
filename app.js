@@ -42,6 +42,58 @@ function lhAuthRedirect() {
         return Array.prototype.slice.call(document.querySelectorAll(e))
     }
 
+    function pageScroller() {
+        return document.scrollingElement || document.documentElement
+    }
+
+    function pageScrollY() {
+        var el = pageScroller();
+        return el ? el.scrollTop : (window.pageYOffset || 0)
+    }
+
+    function setPageScrollY(y) {
+        var el = pageScroller();
+        if (el) el.scrollTop = y;
+        if (document.body && document.body !== el) document.body.scrollTop = y
+    }
+
+    function restorePageScroll(y, reset) {
+        if (reset) setPageScrollY(0);
+        else setPageScrollY(y);
+        requestAnimationFrame(function() {
+            if (reset) setPageScrollY(0);
+            else setPageScrollY(y);
+            requestAnimationFrame(function() {
+                if (reset) setPageScrollY(0);
+                else setPageScrollY(y)
+            })
+        })
+    }
+
+    function replaceHtmlKeepScroll(el, html, opts) {
+        opts = opts || {};
+        if (!el) return;
+        var y = pageScrollY(),
+            h = el.offsetHeight;
+        el.style.overflowAnchor = "none";
+        if (h) el.style.minHeight = h + "px";
+        el.innerHTML = html;
+        restorePageScroll(y, opts.resetScroll);
+        requestAnimationFrame(function() {
+            el.style.minHeight = "";
+            restorePageScroll(y, opts.resetScroll)
+        })
+    }
+
+    function scrollTabInStrip(scroller, tab) {
+        if (!scroller || !tab) return;
+        var pad = 12,
+            tabR = tab.getBoundingClientRect(),
+            scR = scroller.getBoundingClientRect();
+        if (tabR.left < scR.left + pad) scroller.scrollLeft += tabR.left - scR.left - pad;
+        else if (tabR.right > scR.right - pad) scroller.scrollLeft += tabR.right - scR.right + pad
+    }
+
     function h(e) {
         return String(null == e ? "" : e).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;")
     }
@@ -1105,6 +1157,10 @@ function lhAuthRedirect() {
     function U(e) {
         var t = l("#sheet");
         var card = l("#sheet-card");
+        var wasOpen = t && !t.classList.contains("hidden");
+        var prevBody = card && card.querySelector(".sheet-body");
+        var prevScroller = prevBody || card;
+        var y = wasOpen && prevScroller ? prevScroller.scrollTop : 0;
         card.innerHTML = e;
         var foot = card.querySelector(".sheet-foot");
         card.classList.toggle("has-sheet-foot", !!foot);
@@ -1119,6 +1175,13 @@ function lhAuthRedirect() {
             });
         } else {
             card.style.removeProperty("--sheet-foot-h");
+        }
+        if (wasOpen && y > 0) {
+            var next = card.querySelector(".sheet-body") || card;
+            next.scrollTop = y;
+            requestAnimationFrame(function() {
+                next.scrollTop = y
+            })
         }
         t.classList.remove("hidden"), t.setAttribute("aria-hidden", "false"), u("#sheet [data-close]").forEach(function(e) {
             e.onclick = N
@@ -1552,11 +1615,12 @@ function lhAuthRedirect() {
 
     function applyList(list, opts) {
         if (!list) return !1;
+        var changed = w.listId !== list.id;
         w.listId = list.id;
         w.kind = kindForList(list);
         rememberAddList(list.id);
         persistList();
-        if (!opts || !opts.silent) se();
+        if (!opts || !opts.silent) se({ resetScroll: changed });
         return !0
     }
 
@@ -1567,9 +1631,10 @@ function lhAuthRedirect() {
     }
 
     function selectAll(opts) {
+        var changed = w.listId !== "all";
         w.listId = "all";
         persistList();
-        if (!opts || !opts.silent) se();
+        if (!opts || !opts.silent) se({ resetScroll: changed });
         return !0
     }
 
@@ -1885,7 +1950,7 @@ function lhAuthRedirect() {
             }
         });
         var active = scroller.querySelector(".tab.active");
-        active && active.scrollIntoView({ inline: "nearest", block: "nearest", behavior: "smooth" });
+        scrollTabInStrip(scroller, active);
         requestAnimationFrame(function() {
             scroller.classList.toggle("overflowing", scroller.scrollWidth > scroller.clientWidth + 4)
         });
@@ -2084,7 +2149,7 @@ function lhAuthRedirect() {
         }
     }
 
-    function renderAllView() {
+    function renderAllView(opts) {
         var d = l("#items");
         if (!d) return;
         var items = allNeededItems();
@@ -2114,11 +2179,13 @@ function lhAuthRedirect() {
                 }).join("") + "</section>"
             }).join("")
         }
-        d.innerHTML = allToolbarHtml() + body;
+        replaceHtmlKeepScroll(d, allToolbarHtml() + body, opts);
         bindAllView()
     }
 
-    function se() {
+    function se(opts) {
+        opts = opts || {};
+        var keepY = pageScrollY();
         if (w.member) {
             l("#who-line").textContent = "Signed in as " + w.displayName + ((w.groupName || w.householdName) ? " · " + (w.groupName || w.householdName) : "");
             var areaBar = l("#area-bar");
@@ -2133,7 +2200,7 @@ function lhAuthRedirect() {
                             w.activeAreaId = btn.getAttribute("data-area");
                             try { localStorage.setItem("lh-area:" + hhId(), w.activeAreaId) } catch (err) {}
                             resolveSelectedList();
-                            se()
+                            se({ resetScroll: !0 })
                         }
                     })
                 } else {
@@ -2159,7 +2226,7 @@ function lhAuthRedirect() {
             }), l("#plan-bar").classList.toggle("hidden", !showTrips); l("#recipe-btn") && l("#recipe-btn").classList.toggle("hidden", "needs" !== currentKind());
             renderAddToRow();
             if (isAllView()) {
-                renderAllView()
+                renderAllView(opts)
             } else {
             var n = K(),
                 o = n.filter(function(e) {
@@ -2198,10 +2265,11 @@ function lhAuthRedirect() {
             }).join("") + "</section>" : "";
             var d = l("#items");
             if (n.length || low.length || tips) {
-                d.innerHTML = tips + lowHtml + (n.length || o.length ? LHCats.renderGroups(o, oe, catOf) + (o.length ? "" : '<div class="empty">All done here.</div>') : (low.length || tips ? "" : '<div class="empty">' + emptyListCopy() + "</div>")) + (s.length ? '<section class="group" id="recents"><div class="group-title"><span>Recents · ' + s.length + '</span><button class="btn ghost sm" id="clear-done" type="button">Clear</button></div>' + s.map(function(e) {
+                replaceHtmlKeepScroll(d, tips + lowHtml + (n.length || o.length ? LHCats.renderGroups(o, oe, catOf) + (o.length ? "" : '<div class="empty">All done here.</div>') : (low.length || tips ? "" : '<div class="empty">' + emptyListCopy() + "</div>")) + (s.length ? '<section class="group" id="recents"><div class="group-title"><span>Recents · ' + s.length + '</span><button class="btn ghost sm" id="clear-done" type="button">Clear</button></div>' + s.map(function(e) {
                     var html = oe(e);
                     return e.one_off ? html.replace('data-id="' + e.id + '"', 'data-id="' + e.id + '" data-one-off="1"') : html
-                }).join("") + "</section>" : ""), u("#items .item").forEach(function(e) {
+                }).join("") + "</section>" : ""), opts);
+                u("#items .item").forEach(function(e) {
                     var t = w.items.find(function(t) {
                         return t.id === e.dataset.id
                     });
@@ -2286,10 +2354,11 @@ function lhAuthRedirect() {
                 bindAiTips();
                 var m = l("#clear-done");
                 m && (m.onclick = ce)
-            } else d.innerHTML = '<div class="empty">' + emptyListCopy() + "</div>"
+            } else replaceHtmlKeepScroll(d, '<div class="empty">' + emptyListCopy() + "</div>", opts)
             }
         }
-        syncPlanBarPad()
+        syncPlanBarPad();
+        restorePageScroll(keepY, opts.resetScroll)
     }
     async function ce() {
         var e = K().filter(function(e) {

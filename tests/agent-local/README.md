@@ -25,6 +25,7 @@ node tests/agent-local/test-agent-fixes.mjs  # real-agent-test API fixes
 node tests/agent-local/verify-recents-ui.mjs # Recents, Trip list, aisle drag screenshots
 node scripts/verify-lists-ui.mjs            # list switcher, create/rename, multi-list trips
 node scripts/verify-all-lists-ui.mjs        # All combined view, grouping, add/move, trips
+node scripts/verify-scroll-ui.mjs           # long-list clicks must not jump scroll to the top
 node tests/agent-local/verify-find-ui.mjs    # Find options + webhook screenshots (phone 390 + desktop)
 node tests/agent-local/test-households.mjs  # invites, isolation, several groups
 node tests/agent-local/test-phase-one.mjs   # invite-only, groups, store-list, scoped tokens

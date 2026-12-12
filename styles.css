@@ -290,6 +290,15 @@ select {
     padding-top: calc(12px + var(--safe-t))
 }
 
+.top,
+.list-switcher,
+#area-bar,
+#trip-banners,
+.add-form,
+.items {
+    overflow-anchor: none
+}
+
 .app.has-plan-bar {
     padding-bottom: calc(var(--plan-bar-h, 72px) + 24px + var(--safe-b))
 }

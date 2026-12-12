@@ -123,6 +123,26 @@ else results.push(["index.html list switcher, no discreet", "PASS", ""]);
 if (!/function selectList\(/.test(appSrc) || !/function renderListSwitcher\(/.test(appSrc) || !/function openCreateList\(/.test(appSrc)) {
   results.push(["app.js list switcher helpers", "FAIL", "missing selectList, renderListSwitcher, or openCreateList"]);
 } else results.push(["app.js list switcher helpers", "PASS", ""]);
+const switcherFn = appSrc.slice(appSrc.indexOf("function renderListSwitcher"), appSrc.indexOf("function renderAddToRow"));
+if (!switcherFn) results.push(["app.js list switcher no page scrollIntoView", "FAIL", "could not slice renderListSwitcher"]);
+else if (/scrollIntoView/.test(switcherFn)) results.push(["app.js list switcher no page scrollIntoView", "FAIL", "tab strip still calls scrollIntoView, which jumps a scrolled list to the top"]);
+else if (!/scrollTabInStrip/.test(switcherFn) && !/scrollLeft/.test(switcherFn)) {
+  results.push(["app.js list switcher no page scrollIntoView", "FAIL", "tab strip must scroll horizontally in-place, not the page"]);
+} else results.push(["app.js list switcher no page scrollIntoView", "PASS", ""]);
+if (!/function replaceHtmlKeepScroll\(/.test(appSrc) || !/function scrollTabInStrip\(/.test(appSrc) || !/function pageScrollY\(/.test(appSrc) || !/function restorePageScroll\(/.test(appSrc)) {
+  results.push(["app.js scroll-preserve helpers", "FAIL", "missing replaceHtmlKeepScroll, scrollTabInStrip, pageScrollY, or restorePageScroll"]);
+} else results.push(["app.js scroll-preserve helpers", "PASS", ""]);
+const stylesSrc = readFileSync(join(repo, "styles.css"), "utf8");
+if (!/\.items \{[\s\S]{0,80}overflow-anchor:\s*none/.test(stylesSrc)) {
+  results.push(["styles.css items overflow-anchor", "FAIL", "#items/.items must not overflow-anchor to the top of the list"]);
+} else results.push(["styles.css items overflow-anchor", "PASS", ""]);
+if (!/se\(\{ resetScroll:/.test(appSrc) || !/opts\.resetScroll/.test(appSrc)) {
+  results.push(["app.js se() preserves scroll by default", "FAIL", "se() must keep viewport unless resetScroll"]);
+} else results.push(["app.js se() preserves scroll by default", "PASS", ""]);
+const sheetOpen = appSrc.slice(appSrc.indexOf("function U(e)"), appSrc.indexOf("function N()"));
+if (!/wasOpen/.test(sheetOpen) || !/scrollTop/.test(sheetOpen)) {
+  results.push(["app.js sheet keeps scroll on re-render", "FAIL", "U() must restore sheet-body scrollTop when already open"]);
+} else results.push(["app.js sheet keeps scroll on re-render", "PASS", ""]);
 if (!agentDocs.includes("list_ids") || !agentDocs.includes("more than one list") || !/discreet is still accepted/i.test(agentDocs)) {
   results.push(["docs/AGENT_API.md multi-list trips and discreet", "FAIL", "missing list_ids, multi-list trips, or discreet compatibility"]);
 } else results.push(["docs/AGENT_API.md multi-list trips and discreet", "PASS", ""]);
