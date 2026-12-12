@@ -178,6 +178,9 @@ if (/Shopping Buddy/i.test(findSheet) || /Ask Shopping Buddy/.test(appSrc)) {
 if (!/DELETE \/lists\/\{id\}/.test(snip) || !/protected_list/.test(snip) || /You cannot delete or rename lists or groups/.test(snip)) {
   results.push(["app.js copy AI instructions list delete", "FAIL", "must document DELETE /lists/{id} and protected_list, and no longer forbid all list deletes"]);
 } else results.push(["app.js copy AI instructions list delete", "PASS", ""]);
+if (!/refuse right away/.test(snip) || !/find the cheapest price/.test(snip) || !/POST \/items\/\{id\}\/find-request/.test(snip) || !/move milk to Costco run/.test(snip) || !/existing: true/.test(snip) || !/Stops on the first error/.test(snip) || !/skip the write/.test(snip) || !agentDocs.includes("refuse right away")) {
+  results.push(["app.js copy AI instructions eval recipes", "FAIL", "missing built-in refuse, find-request recipe, move recipe, POST /stores existing:true, batch first-error, or skip-the-write"]);
+} else results.push(["app.js copy AI instructions eval recipes", "PASS", ""]);
 if (!/duplicate_store/.test(snip) || !agentDocs.includes("duplicate_store")) {
   results.push(["docs duplicate_store", "FAIL", "copy instructions or AGENT_API missing duplicate_store"]);
 } else results.push(["docs duplicate_store", "PASS", ""]);

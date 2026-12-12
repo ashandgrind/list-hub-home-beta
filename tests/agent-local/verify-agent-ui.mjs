@@ -152,6 +152,7 @@ async function run(tag, viewport, touch, newLabel) {
       ["documents GET /items/{id}, PUT /prefs, areas, finds, invite cancel", /GET \/items\/\{id\}/.test(text) && /PUT \/prefs/.test(text) && /GET \/areas/.test(text) && /find-request/.test(text) && /invites\/\{id\}\/cancel/.test(text)],
       ["documents GET /items All view and list rename/delete", /GET \/items\?format/.test(text) && /PATCH \/lists\/\{id\}/.test(text) && /DELETE \/lists\/\{id\}/.test(text) && /protected_list/.test(text)],
       ["rule 5 confirms list deletes; built-in lists stay protected", /list deletes/.test(text) && /protected_list/.test(text) && !/You cannot delete or rename lists or groups/.test(text)],
+      ["recipe: refuse deleting built-in List and start find-request", /refuse right away/.test(text) && /POST \/items\/\{id\}\/find-request/.test(text) && /GET \/items\?format=json&status=open/.test(text)],
       ["documents duplicate_store", /duplicate_store/.test(text)],
       ["no voice or transcription", text.length > 0 && !/\bvoice\b|speech-to-text|transcri/i.test(text)],
       ["no em dash", text.length > 0 && !text.includes("\u2014")],
