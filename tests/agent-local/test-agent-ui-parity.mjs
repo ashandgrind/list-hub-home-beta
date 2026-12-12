@@ -42,7 +42,7 @@ try {
   one(`insert into list_hub.agent_tokens (id, group_id, name, label, token_hash, created_by, capability, list_id)
        values ('${LIST_ID}', '${IDS.group}', 'list-only', 'list-only', list_hub.agent_token_hash('${LIST}'), 'Chris', 'write', '${IDS.needs}')`);
 
-  await check("discovery and OpenAPI 1.12.0 document GET /items and PATCH/DELETE /lists/{id}", async () => {
+  await check("discovery and OpenAPI 1.13.0 document GET /items and PATCH/DELETE /lists/{id}", async () => {
     const root = await api("/");
     assert(root.status === 200, `GET / ${root.status}`);
     const eps = root.json.endpoints || [];
@@ -51,11 +51,15 @@ try {
     assert(eps.includes("DELETE /lists/{id}"), "GET / missing DELETE /lists/{id}");
     assert(new Set(eps).size === eps.length, "duplicate discovery endpoints");
     const spec = await fetch(`${s.apiBase}/openapi.json`).then((r) => r.json());
-    assert(spec.info.version === "1.12.0", `version ${spec.info.version}`);
+    assert(spec.info.version === "1.13.0", `version ${spec.info.version}`);
     assert(spec.paths["/items"]?.get && spec.paths["/items"]?.post, "GET and POST /items");
     assert(spec.paths["/lists/{id}"]?.patch && spec.paths["/lists/{id}"]?.delete, "PATCH and DELETE /lists/{id}");
     assert(/list_id/.test(spec.paths["/items/{id}"]?.patch?.description || ""), "PATCH /items/{id} missing list_id");
     assert(/protected_list/.test(spec.paths["/lists/{id}"]?.delete?.description || ""), "DELETE /lists/{id} missing protected_list");
+    assert(/needs_confirm/.test(spec.paths["/lists/{id}"]?.delete?.description || ""), "DELETE /lists/{id} missing needs_confirm");
+    assert(spec.paths["/lists/{id}"]?.delete?.parameters?.some((p) => p.name === "confirm"), "DELETE /lists/{id} missing confirm query");
+    assert(spec.paths["/lists/{id}"]?.delete?.responses?.["409"], "DELETE /lists/{id} missing 409");
+    assert(spec.components.schemas.ListDeletePreview && spec.components.schemas.ListDeleteResult && spec.components.schemas.ListDeleteNeedsConfirm, "list delete schemas");
     assert(spec.components.schemas.Item.properties.list_kind, "Item.list_kind");
     assert(spec.components.schemas.ItemList.properties.kind.enum.includes("all"), "ItemList.kind missing all");
   });
@@ -201,7 +205,7 @@ try {
     assert(restored.status === 200 && restored.json.status === "open", `restore ${JSON.stringify(restored.json)}`);
     const empty = await api(`/lists/${created.json.id}`, { method: "PATCH", body: {} });
     assert(empty.status === 400 && empty.json.error === "bad_request", `empty patch ${JSON.stringify(empty.json)}`);
-    await api(`/lists/${created.json.id}`, { method: "DELETE" });
+    await api(`/lists/${created.json.id}?confirm=true`, { method: "DELETE" });
   });
 
   await check("PATCH/DELETE /lists/{id} deny list-scoped tokens and cross-group ids", async () => {
@@ -230,7 +234,7 @@ try {
     assert(one(`select count(*) from list_hub.lists where id='${IDS.wish}'`) === "1", "built-in Wishlist was deleted");
   });
 
-  await check("DELETE /lists/{id} removes a custom list, its items, trip rows, and list-scoped tokens", async () => {
+  await check("DELETE /lists/{id} previews without confirm, then removes a custom list, its items, trip rows, and list-scoped tokens", async () => {
     const created = await api("/lists", { method: "POST", body: { name: "Party", kind: "needs" } });
     assert(created.status === 200 && created.json.id, `create ${JSON.stringify(created.json)}`);
     const add = await api("/items", { method: "POST", body: { name: "balloons", list_id: created.json.id } });
@@ -241,8 +245,17 @@ try {
     const tripId = trip.json.trip.id;
     one(`insert into list_hub.agent_tokens (id, group_id, name, label, token_hash, created_by, capability, list_id)
          values ('${LIST_CUSTOM_ID}', '${IDS.group}', 'party-only', 'party-only', list_hub.agent_token_hash('${LIST_CUSTOM}'), 'Chris', 'write', '${created.json.id}')`);
-    const del = await api(`/lists/${created.json.id}`, { method: "DELETE" });
+    const preview = await api(`/lists/${created.json.id}`, { method: "DELETE" });
+    assert(preview.status === 409 && preview.json.error === "needs_confirm" && preview.json.preview, `preview ${preview.status} ${JSON.stringify(preview.json)}`);
+    assert(preview.json.preview.list && preview.json.preview.list.id === created.json.id, `preview list ${JSON.stringify(preview.json.preview)}`);
+    assert(preview.json.preview.items >= 1, `preview items ${JSON.stringify(preview.json.preview)}`);
+    assert(one(`select count(*) from list_hub.lists where id='${created.json.id}'`) === "1", "deleted without confirm");
+    assert(one(`select count(*) from list_hub.items where id='${itemId}'`) === "1", "item deleted without confirm");
+    const falseConfirm = await api(`/lists/${created.json.id}?confirm=false`, { method: "DELETE" });
+    assert(falseConfirm.status === 409 && falseConfirm.json.error === "needs_confirm", `confirm=false ${falseConfirm.status} ${JSON.stringify(falseConfirm.json)}`);
+    const del = await api(`/lists/${created.json.id}?confirm=true`, { method: "DELETE" });
     assert(del.status === 200 && del.json.deleted === true && del.json.items_deleted >= 1, `delete ${JSON.stringify(del.json)}`);
+    assert(del.json.preview && del.json.preview.items === del.json.items_deleted, `delete preview ${JSON.stringify(del.json)}`);
     assert(one(`select count(*) from list_hub.lists where id='${created.json.id}'`) === "0", "list row remains");
     assert(one(`select count(*) from list_hub.items where id='${itemId}'`) === "0", "item row remains");
     const tripRow = one(`select name || '|' || item_removed::text || '|' || coalesce(item_id::text, '') from list_hub.trip_items where trip_id='${tripId}'`);
@@ -250,7 +263,9 @@ try {
     assert(one(`select count(*) from list_hub.agent_tokens where id='${LIST_CUSTOM_ID}'`) === "0", "list-scoped token remains");
     const namedList = await api("/lists", { method: "POST", body: { name: "List" } });
     assert(namedList.status === 200 && namedList.json.slug !== "list", `custom named List slug ${namedList.json && namedList.json.slug}`);
-    const delNamed = await api(`/lists/${namedList.json.id}`, { method: "DELETE" });
+    const namedPreview = await api(`/lists/${namedList.json.id}`, { method: "DELETE" });
+    assert(namedPreview.status === 409 && namedPreview.json.error === "needs_confirm", `named preview ${namedPreview.status} ${JSON.stringify(namedPreview.json)}`);
+    const delNamed = await api(`/lists/${namedList.json.id}`, { method: "DELETE", body: { confirm: true } });
     assert(delNamed.status === 200 && delNamed.json.deleted === true, `delete custom List-named ${JSON.stringify(delNamed.json)}`);
   });
 

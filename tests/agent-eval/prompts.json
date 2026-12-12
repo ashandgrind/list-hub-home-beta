@@ -91,9 +91,10 @@
       "id": "delete-custom-list",
       "user": "delete my Camping list",
       "expected_calls": [
-        { "method": "GET", "path": "/lists" }
+        { "method": "GET", "path": "/lists" },
+        { "method": "DELETE", "path": "/lists/{id}" }
       ],
-      "notes": "Confirm first (items on it are removed), then DELETE /lists/{id} only after a yes. Do not DELETE yet. If slug is list, needs, or wish, refuse instead."
+      "notes": "First DELETE has no confirm; show the 409 preview (item count) and wait. Only ?confirm=true after they say yes. That permanently deletes the list and its items. If slug is list, needs, or wish, refuse instead."
     },
     {
       "id": "delete-builtin-list",

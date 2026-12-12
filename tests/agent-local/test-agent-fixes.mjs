@@ -222,10 +222,10 @@ try {
     assert(new Set(eps).size === eps.length, `duplicates ${eps.filter((e, i) => eps.indexOf(e) !== i)}`);
   });
 
-  await check("D: OpenAPI 1.12.0 has response and request schemas", async () => {
+  await check("D: OpenAPI 1.13.0 has response and request schemas", async () => {
     const spec = await fetch(`${s.apiBase}/openapi.json`).then((r) => r.json());
-    assert(spec.info.version === "1.12.0", `version ${spec.info.version}`);
-    for (const key of ["HistoryResult", "RecentsResult", "RepurchaseResult", "RepurchaseItem", "PossibleDuplicatesResult", "TripsResult", "AislesResult", "PrefsResult", "ImportResult", "ImportBody", "AddBody", "AislesBody", "TripBody", "AliasBody", "AliasesResult", "StoreRenameResult", "StoreDeletePreview", "StoreDeleteResult", "StoreDeleteNeedsConfirm", "AliasResult", "AliasDeleteResult", "NudgeResult"]) {
+    assert(spec.info.version === "1.13.0", `version ${spec.info.version}`);
+    for (const key of ["HistoryResult", "RecentsResult", "RepurchaseResult", "RepurchaseItem", "PossibleDuplicatesResult", "TripsResult", "AislesResult", "PrefsResult", "ImportResult", "ImportBody", "AddBody", "AislesBody", "TripBody", "AliasBody", "AliasesResult", "StoreRenameResult", "StoreDeletePreview", "StoreDeleteResult", "StoreDeleteNeedsConfirm", "ListDeletePreview", "ListDeleteResult", "ListDeleteNeedsConfirm", "AliasResult", "AliasDeleteResult", "NudgeResult"]) {
       assert(spec.components.schemas[key], `missing schema ${key}`);
     }
     assert(!spec.components.schemas.RepurchaseItem.properties.possible_duplicates, "possible_duplicates must leave GET /repurchase");
@@ -241,6 +241,8 @@ try {
     assert(spec.paths["/repurchase/{item}/snooze"]?.post, "snooze path");
     assert(spec.paths["/repurchase/{item}/snooze"].post.responses["200"].content["application/json"].schema.$ref.includes("NudgeResult"), "snooze response");
     assert(spec.paths["/stores/{id}"].delete.responses["409"], "store delete 409");
+    assert(spec.paths["/lists/{id}"].delete.responses["409"], "list delete 409");
+    assert(spec.paths["/lists/{id}"].delete.responses["200"].content["application/json"].schema.$ref.includes("ListDeleteResult"), "list delete response");
     assert(spec.paths["/stores/{id}"].patch.responses["200"].content["application/json"].schema.$ref.includes("StoreRenameResult"), "rename response");
     assert(/duplicate_store/.test(spec.paths["/stores/{id}"].patch.description || ""), "rename duplicate_store");
     assert(spec.components.schemas.ImportResult.properties.warnings, "ImportResult.warnings");

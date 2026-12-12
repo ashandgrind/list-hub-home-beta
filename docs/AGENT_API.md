@@ -14,7 +14,7 @@ Your first action is always `GET /me`. Tell the user `first_run_brief` from that
 
 - Read before you write. Call `GET /lists`, then `GET /list?format=json&status=open` (and `GET /wishlist` for wish lists, or `GET /items` for every list like the app All view). The app shows every open list. Use `list_id` when adding so the item lands on the right one. Skip what is already on that list.
 - Never say you added, marked, removed, or invited until that write came back ok. After `GET /list`, if anything still needs adding or marking, the next step is that write. If every requested item is already on the list, skip the write, say so, and stop.
-- Confirm before removing or clearing more than one item. A single clearly matched item can be removed or marked bought right away. Ask first when several items match, when they asked to remove or clear more than one item, or for store deletes and custom list deletes. Store delete: call `DELETE /stores/{id}` without confirm, show the preview, then `?confirm=true` only after they say yes. Custom lists: `PATCH /lists/{id}` to rename or archive, confirm then `DELETE /lists/{id}` (items on that list are removed). If they ask to delete the built-in List or Wishlist, refuse right away and offer to rename or archive it (`400 protected_list` on DELETE). `POST /items/clear-done` only marks items that are already checked or bought; never use it to empty an open list of needed items.
+- Confirm before removing or clearing more than one item. A single clearly matched item can be removed or marked bought right away. Ask first when several items match, when they asked to remove or clear more than one item, or for store deletes and custom list deletes. Store delete: call `DELETE /stores/{id}` without confirm, show the preview, then `?confirm=true` only after they say yes. Custom list delete: call `DELETE /lists/{id}` without confirm, show the preview (the list and its item count), then `?confirm=true` only after they say yes. That permanently deletes the list and its items. If they ask to delete the built-in List or Wishlist, refuse right away and offer to rename or archive it (`400 protected_list` on DELETE). `POST /items/clear-done` only marks items that are already checked or bought; never use it to empty an open list of needed items.
 - For a store run, `GET /store-list?store=...` then `POST /trips` with `store` and those item ids. `item_ids` may mix lists; optional `list_ids` pulls every needed item from those lists. Checking a trip item off updates it on its own list.
 - Restocks: `GET /repurchase` (it includes last purchase dates). Say `last bought <Mon D> at <store>`. Before suggesting a merge, `GET /possible-duplicates?name=X` (one name vs the group's names; whole-name similarity plus a generic-token stoplist). Ask the user if two names are the same, then `POST /aliases`. Snooze or never-ask on their behalf when they say so (group-wide write token; list-scoped tokens get `403`).
 - Invites: `POST /invites` returns an `lhi_` token once. Show it. Do not email anyone.
@@ -27,7 +27,7 @@ Eval fixture for how models follow this: [`tests/agent-eval/prompts.json`](../te
 
 Tokens are created in the app: **Menu > AI agents**. The plaintext token is shown **once**. Only a SHA-256 hash is stored. Each token has a **label** (defaults to its name). Items the token adds show that label as who added them, and a group member can tap the label in Menu > AI agents to rename it. Renaming relabels items the token already added, because the app shows the token's current label.
 
-Tables live in schema `list_hub`. OpenAPI version: `1.12.0`. Setup from zero: [HANDOFF.md](HANDOFF.md).
+Tables live in schema `list_hub`. OpenAPI version: `1.13.0`. Setup from zero: [HANDOFF.md](HANDOFF.md).
 
 The app shows **every open list** in the group (List, Wishlist, Gifts, and any list an agent creates), plus an All combined view. `GET /lists` is the catalog. `GET /items` returns items from every list this token can see, regardless of kind. `GET /list` without `list_id` still returns grocery items from every grocery list; `GET /wishlist` does the same for wish lists. Pass `list_id` when you mean one list.
 
@@ -37,7 +37,7 @@ Phase one adds invite-only signup (self-serve is behind a flag, default off), se
 
 Merging to `main` deploys the front end only (Vercel). Migrations and edge functions are `supabase` CLI on the dedicated project.
 
-1. Apply `supabase/migrations/` (`supabase db push`) on the empty project. That set is complete through `20261210150000_list_hub_agent_safety.sql` (**applied and live**). `20261211120000_list_hub_find_webhooks.sql` (OpenAPI 1.11.0) is the next file; it is unapplied on production. Apply only when the owner says yes. Apply the matching app and `lh-agent-api` together with the schema they need. There is no degrade path if the schema is missing.
+1. Apply `supabase/migrations/` (`supabase db push`) on the empty project. That set is complete through `20261211120000_list_hub_find_webhooks.sql` (**applied and live**). Apply the matching app and `lh-agent-api` together with the schema they need. There is no degrade path if the schema is missing.
 
 2. Deploy the edge function with **JWT verification OFF**. Auth is the `lh_` bearer token, checked with the service role.
 
@@ -92,7 +92,7 @@ JSON errors are `{ "error": "<code>", "message": "..." }`.
 | 401 | `unauthorized` |
 | 403 | `forbidden` |
 | 404 | `not_found` |
-| 409 | `needs_confirm` (store delete preview; send `?confirm=true` or `{confirm:true}` after the user agrees) |
+| 409 | `needs_confirm` (store or custom list delete preview; send `?confirm=true` or `{confirm:true}` after the user agrees) |
 | 429 | `rate_limited` (body includes `limit` and `retry_after`; header `Retry-After`) |
 | 500 | `failed`, `lookup_failed` |
 
@@ -210,7 +210,7 @@ Group-wide write tokens only (list-scoped tokens get `403`). Limits: 30 lists, 2
 
 `PATCH /lists/{id}` `{ "name": "Gifts" }` renames the list. The **slug is not changed** (same as the app rename). Optional `status` is `open` or `archived` (Menu archive/restore). Optional `area_id`. Read-only and list-scoped tokens get `403`. Cross-group list ids are `404`.
 
-`DELETE /lists/{id}` deletes a **custom** list and its items (cascade, same as the app Delete list button). Trip rows keep their name and are marked `item_removed`. List-scoped tokens for that list are removed with the list. The built-in List (`slug` `list` or `needs`) and Wishlist (`slug` `wish`) return **400** `protected_list`; rename or archive those instead. Confirm with the user first; unlike store delete, this call is immediate (no preview). Cross-group ids are `404`.
+`DELETE /lists/{id}` without `confirm=true` (query) or `{ "confirm": true }` (body) returns **409** `needs_confirm` plus a preview of the list and its item count. After the user agrees, send `?confirm=true`. That permanently deletes the **custom** list and its items (cascade, same as the app Delete list button). Trip rows keep their name and are marked `item_removed`. List-scoped tokens for that list are removed with the list. The built-in List (`slug` `list` or `needs`) and Wishlist (`slug` `wish`) return **400** `protected_list` even without confirm; rename or archive those instead. Cross-group ids are `404`.
 
 `PATCH /stores/{id}` `{ "name": "Publix Midtown" }` renames the store and **recomputes its slug** from the new name. If that slug is already taken in the group, the previous slug is kept. A duplicate **name** (case-insensitive) returns **400** `duplicate_store`. Denormalized `store_name` on trips, purchases, recents, and items is updated.
 

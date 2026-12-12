@@ -810,7 +810,7 @@ function openApiSpec(req: Request) {
     openapi: "3.1.0",
     info: {
       title: "List Hub Agent API",
-      version: "1.12.0",
+      version: "1.13.0",
       description:
         "Household list API for AI agents. First action is GET /me. Tell the user first_run_brief, then wait until they pick. Read GET /lists and GET /items (or GET /list / GET /wishlist) before adding. Plan store trips with GET /store-list then POST /trips. Authenticate with an lh_ agent token. GET / returns tips and first_run_brief. Does not mint agent tokens or change passwords. household_id / household keys are deprecated aliases of group_id / group and will be removed in OpenAPI 2.0.",
     },
@@ -1468,6 +1468,42 @@ function openApiSpec(req: Request) {
             preview: { $ref: "#/components/schemas/StoreDeletePreview" },
           },
         },
+        ListDeletePreview: {
+          type: "object",
+          properties: {
+            list: { type: "object", properties: { id: { type: "string" }, name: { type: "string" }, slug: { type: "string" }, kind: { type: "string" } } },
+            items: { type: "integer", description: "Items on this list. They are permanently deleted with the list." },
+            on_confirm: {
+              type: "object",
+              properties: {
+                items: { type: "string" },
+                trips: { type: "string" },
+                list_scoped_tokens: { type: "string" },
+              },
+            },
+          },
+        },
+        ListDeleteResult: {
+          type: "object",
+          properties: {
+            ok: { type: "boolean" },
+            id: { type: "string", format: "uuid" },
+            name: { type: "string" },
+            slug: { type: "string" },
+            deleted: { type: "boolean" },
+            items_deleted: { type: "integer" },
+            preview: { $ref: "#/components/schemas/ListDeletePreview" },
+          },
+        },
+        ListDeleteNeedsConfirm: {
+          type: "object",
+          properties: {
+            ok: { type: "boolean", enum: [false] },
+            error: { type: "string", enum: ["needs_confirm"] },
+            message: { type: "string" },
+            preview: { $ref: "#/components/schemas/ListDeletePreview" },
+          },
+        },
         AliasResult: {
           type: "object",
           properties: {
@@ -1828,7 +1864,7 @@ function helperTips() {
     "The app shows every open list, including an All view. GET /lists then GET /items (every kind) or GET /list?list_id= / GET /wishlist?list_id= for one kind. POST /items with list_id to add. PATCH /items/{id} with list_id to move an item (same as the app Move to chips).",
     "For a store run, use GET /store-list?store=... so items are in aisle order, then POST /trips with store and those item ids. item_ids may come from more than one list. Optional list_ids pulls every needed item from those lists. Checking a trip item off updates it on its own list.",
     "Use GET /recents for recently checked items (time, trip, store). Use GET /repurchase for restocks (it includes last purchase dates). Say last bought <Mon D> at <store>. Before suggesting a merge, GET /possible-duplicates?name=X (one name vs the group's names). Ask the user, then POST /aliases {from, to}. POST /repurchase/{item}/snooze or /never to dismiss a nudge on their behalf when they say so.",
-    "Confirm before removing or clearing more than one item. A single matched item can be removed right away. Ask first for more than one item, a custom list delete, or a store delete. If they ask to delete the built-in List or Wishlist, refuse and offer rename or archive (400 protected_list). clear-done only marks already-checked items bought; never use it to empty an open list.",
+    "Confirm before removing or clearing more than one item. A single matched item can be removed right away. Ask first for more than one item, a custom list delete, or a store delete. Store delete and custom list delete: call DELETE without confirm, show the preview, then ?confirm=true only after they say yes. If they ask to delete the built-in List or Wishlist, refuse and offer rename or archive (400 protected_list). clear-done only marks already-checked items bought; never use it to empty an open list.",
     "Rate limit is 60 requests per minute per IP and per token. A 429 includes a Retry-After header (seconds).",
     "POST /purchases/import writes backdated purchase history without checking items off the list. Receipt qty like 1.90 lb or 2 ct is stored as a number plus unit. Same group + order_ref + receipt_key (normalized receipt name) skips on re-send; purchased_at and matched item_id are not in that key. Different receipt names that map to one item_id in one order become one summed purchase only when qty units match. dry_run reports the same imported/merged counts without writing. Rows without order_ref are not idempotent (see warnings). skip drops membership/fuel/prescription lines. Unmatched rows still count as history. Import does not create prefs.",
     "Find options: GET the item id, then POST /items/{id}/find-request { frequency, max_price?, notes? }. Never invent a price. List Hub queues the job for the group's connected agent (webhook or GET /find-requests). If you can search the web, POST /items/{id}/finds and POST /find-requests/{id}/complete { summary }. PUT /me/webhook { url } (write tokens; list-locked only for that list) sets the URL and returns the secret once.",
