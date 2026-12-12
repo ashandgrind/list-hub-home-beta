@@ -2,6 +2,10 @@
 GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA list_hub TO authenticated, service_role;
 GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA public TO authenticated, service_role;
 REVOKE ALL ON public.lh_agent_tokens FROM authenticated;
+REVOKE ALL ON list_hub.agent_webhooks FROM PUBLIC, anon, authenticated;
+REVOKE ALL ON list_hub.webhook_deliveries FROM PUBLIC, anon, authenticated;
+GRANT SELECT, INSERT, UPDATE, DELETE ON list_hub.agent_webhooks TO service_role;
+GRANT SELECT, INSERT, UPDATE, DELETE ON list_hub.webhook_deliveries TO service_role;
 REVOKE ALL ON list_hub.group_invites FROM PUBLIC, anon, authenticated;
 REVOKE ALL ON list_hub.household_invites FROM PUBLIC, anon, authenticated;
 GRANT SELECT, INSERT, UPDATE, DELETE ON list_hub.group_invites TO service_role;
@@ -20,6 +24,7 @@ DECLARE f record;
 BEGIN
   FOR f IN SELECT p.oid::regprocedure AS sig FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace
            WHERE n.nspname = 'public' AND p.proname LIKE 'lh\_%' AND p.proname NOT LIKE 'lh_agent_%'
+             AND p.proname NOT LIKE 'lh_webhook_%'
   LOOP
     EXECUTE format('GRANT EXECUTE ON FUNCTION %s TO authenticated, service_role', f.sig);
   END LOOP;
@@ -42,5 +47,19 @@ BEGIN
       EXECUTE format('GRANT EXECUTE ON FUNCTION %s TO authenticated', r.sig);
     END IF;
   END LOOP;
+END $$;
+REVOKE ALL ON FUNCTION public.lh_webhook_pending(uuid, uuid) FROM PUBLIC, anon, authenticated;
+GRANT EXECUTE ON FUNCTION public.lh_webhook_pending(uuid, uuid) TO service_role;
+REVOKE ALL ON FUNCTION public.lh_webhook_record(uuid, boolean, integer, text, boolean) FROM PUBLIC, anon, authenticated;
+GRANT EXECUTE ON FUNCTION public.lh_webhook_record(uuid, boolean, integer, text, boolean) TO service_role;
+REVOKE ALL ON FUNCTION list_hub.enqueue_find_request_webhooks() FROM PUBLIC, anon, authenticated;
+GRANT EXECUTE ON FUNCTION list_hub.enqueue_find_request_webhooks() TO postgres, service_role;
+REVOKE ALL ON FUNCTION list_hub.webhook_sweep_kick() FROM PUBLIC, anon, authenticated;
+GRANT EXECUTE ON FUNCTION list_hub.webhook_sweep_kick() TO postgres, service_role;
+DO $$
+BEGIN
+  IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'supabase_admin') THEN
+    EXECUTE 'GRANT EXECUTE ON FUNCTION list_hub.webhook_sweep_kick() TO supabase_admin';
+  END IF;
 END $$;
 NOTIFY pgrst, 'reload schema';

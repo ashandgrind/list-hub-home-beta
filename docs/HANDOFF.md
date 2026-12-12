@@ -17,8 +17,9 @@ PR #17 and PR #18 are merged. Production runs on the dedicated Supabase project 
    - `supabase/migrations/20261210130000_list_hub_recents_trips_aisles.sql`
    - `supabase/migrations/20261210140000_list_hub_agent_fixes.sql`
    - `supabase/migrations/20261210150000_list_hub_agent_safety.sql` (applied and live)
+   - `supabase/migrations/20261211120000_list_hub_find_webhooks.sql` (OpenAPI 1.11.0; unapplied on production. Apply only when the owner says yes)
 
-   These build the whole schema on an empty project (tables, RLS, `lh_*` RPCs and views, invite-only, groups, Kroger location setting). Historical incrementals live in `supabase/migrations-archive/` and must not be applied to a new project.
+   These build the whole schema on an empty project (tables, RLS, `lh_*` RPCs and views, invite-only, groups, Kroger location setting, optional agent webhooks). Historical incrementals live in `supabase/migrations-archive/` and must not be applied to a new project. Do not apply `20261211120000` to production until the owner says yes.
 4. Deploy edge functions (JWT verification as in `supabase/config.toml`):
 
    ```bash
@@ -27,6 +28,8 @@ PR #17 and PR #18 are merged. Production runs on the dedicated Supabase project 
    supabase functions deploy lh-recipe-import
    supabase functions deploy lh-product-lookup
    ```
+
+   `lh-agent-api` imports `supabase/functions/_shared/webhooks.js`. `supabase functions deploy` bundles `_shared/` with the function; keep that folder. Do not apply `20261211120000` or deploy these functions to production until the owner says yes.
 
 5. Point the front end at the new project (Vercel env, names only):
 
@@ -41,9 +44,21 @@ PR #17 and PR #18 are merged. Production runs on the dedicated Supabase project 
    - `LISTHUB_ALLOWED_ORIGINS` comma-separated (categorize, recipe import, barcode lookup)
    - `KROGER_CLIENT_ID`, `KROGER_CLIENT_SECRET` for aisle lookup later
    - `XAI_API_KEY` for auto-categorize and recipe import
+   - `LISTHUB_WEBHOOK_SWEEP_SECRET` (optional; global webhook sweep header `X-List-Hub-Sweep`)
 
-7. Auth Site URL and redirect URLs: the new app origin (and `/listhub/` if you serve under that path).
-8. Move data with `scripts/move-list-hub.mjs` (below), then smoke-test sign-in, lists, embed, and one agent token.
+7. **Webhook retry cron (one-time, after applying `20261211120000`).** The migration defines `list_hub.webhook_sweep_kick()` and schedules `pg_cron` job `lh-webhook-retry-sweep` (`* * * * *`) when `pg_cron` and `pg_net` are available. Until Vault (or GUC) is set, that function returns `{ skipped: "not_configured" }` and does not call out. Store:
+
+   ```sql
+   select vault.create_secret(
+     'https://<project-ref>.supabase.co/functions/v1/lh-agent-api/webhooks/deliver',
+     'lh_webhook_sweep_url');
+   select vault.create_secret('<SERVICE_ROLE_JWT>', 'lh_webhook_sweep_key');
+   ```
+
+   Enable **pg_cron** and **pg_net** in Database → Extensions if the migration logged that they were missing. Confirm: `select * from cron.job where jobname = 'lh-webhook-retry-sweep';` and `select list_hub.webhook_sweep_kick();`. Do not use a Vercel cron. Group kicks (Start / Resume / `POST /webhooks/deliver`) still retry that group's due jobs without this step.
+
+8. Auth Site URL and redirect URLs: the new app origin (and `/listhub/` if you serve under that path).
+9. Move data with `scripts/move-list-hub.mjs` (below), then smoke-test sign-in, lists, embed, and one agent token.
 
 ## Data move
 
@@ -93,4 +108,6 @@ node tests/agent-local/test-households.mjs
 node tests/agent-local/test-agent-api.mjs
 node tests/agent-local/test-agent-parity.mjs
 node tests/agent-local/test-embed.mjs
+node tests/agent-local/test-webhooks.mjs
+LH_SKIP_STACK=1 node tests/agent-local/test-webhooks.mjs
 ```

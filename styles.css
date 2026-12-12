@@ -1403,6 +1403,34 @@ body:has(.app.has-plan-bar) .toast {
     opacity: .6;
     font-weight: 400
 }
+.find-sheet-status {
+    margin: 0 0 8px;
+    font-weight: 650;
+    line-height: 1.35
+}
+.find-sheet-intro {
+    margin: 0 0 16px
+}
+.agent-pick {
+    grid-template-columns: 1fr;
+}
+@media (min-width: 420px) {
+    .agent-pick { grid-template-columns: 1fr 1fr; }
+}
+.webhook-block {
+    margin-top: 8px;
+    padding-top: 8px;
+    border-top: 1px dashed var(--line)
+}
+.webhook-block .webhook-status {
+    margin: 0 0 6px
+}
+.webhook-create {
+    margin-top: 0
+}
+.agent-row.webhook-fail .webhook-status {
+    color: var(--danger)
+}
 .agent-label-form {
     display: flex;
     gap: 6px;

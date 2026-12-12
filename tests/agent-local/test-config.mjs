@@ -106,6 +106,9 @@ if (!handoff.includes("20261210140000_list_hub_agent_fixes.sql")) {
 if (!handoff.includes("20261210150000_list_hub_agent_safety.sql")) {
   results.push(["docs/HANDOFF.md safety migration", "FAIL", "missing 20261210150000_list_hub_agent_safety.sql"]);
 } else results.push(["docs/HANDOFF.md safety migration", "PASS", ""]);
+if (!handoff.includes("20261211120000_list_hub_find_webhooks.sql")) {
+  results.push(["docs/HANDOFF.md find-webhooks migration", "FAIL", "missing 20261211120000_list_hub_find_webhooks.sql"]);
+} else results.push(["docs/HANDOFF.md find-webhooks migration", "PASS", ""]);
 if (handoff.includes("20261210160000_list_hub_agent_safety_perf.sql") || agentDocs.includes("20261210160000_list_hub_agent_safety_perf.sql")) {
   results.push(["docs no overlay 160000", "FAIL", "150000 and 160000 must stay one file"]);
 } else results.push(["docs no overlay 160000", "PASS", ""]);
@@ -147,15 +150,28 @@ if (/CREATE OR REPLACE FUNCTION list_hub\.receipt_token_idf/.test(safetySql)) {
 if (agentDocs.includes("Token IDF is computed once") || /Token IDF is computed once/.test(snip)) {
   results.push(["docs no unused Token IDF claim", "FAIL", "docs must not claim IDF is computed once per import"]);
 } else results.push(["docs no unused Token IDF claim", "PASS", ""]);
-if (!agentDocs.includes("1.10.0") || !agentDocs.includes("needs_confirm") || !agentDocs.includes("OpenAPI 2.0") || !agentDocs.includes("confirm=true")) {
-  results.push(["docs/AGENT_API.md 1.10.0", "FAIL", "missing 1.10.0, needs_confirm, household_id removal, or confirm=true"]);
-} else results.push(["docs/AGENT_API.md 1.10.0", "PASS", ""]);
+if (!agentDocs.includes("1.11.0") || !agentDocs.includes("needs_confirm") || !agentDocs.includes("OpenAPI 2.0") || !agentDocs.includes("confirm=true")) {
+  results.push(["docs/AGENT_API.md 1.11.0", "FAIL", "missing 1.11.0, needs_confirm, household_id removal, or confirm=true"]);
+} else results.push(["docs/AGENT_API.md 1.11.0", "PASS", ""]);
 if (!/confirm=true/.test(snip) || !/Store deletes/.test(snip) && !/store deletes/.test(snip)) {
   results.push(["app.js copy AI instructions store delete confirm", "FAIL", "rule 5 missing store delete confirmation"]);
 } else results.push(["app.js copy AI instructions store delete confirm", "PASS", ""]);
-if (!/GET \/items\/\{id\}/.test(snip) || !/PUT \/prefs/.test(snip) || !/GET \/areas/.test(snip) || !/find-request/.test(snip) || !/invites\/\{id\}\/cancel/.test(snip)) {
-  results.push(["app.js copy AI instructions remaining endpoints", "FAIL", "missing items/{id}, PUT /prefs, areas, finds, or invite cancel"]);
+if (!/GET \/items\/\{id\}/.test(snip) || !/PUT \/prefs/.test(snip) || !/GET \/areas/.test(snip) || !/find-request/.test(snip) || !/GET \/find-requests/.test(snip) || !/invites\/\{id\}\/cancel/.test(snip)) {
+  results.push(["app.js copy AI instructions remaining endpoints", "FAIL", "missing items/{id}, PUT /prefs, areas, finds, find-requests, or invite cancel"]);
 } else results.push(["app.js copy AI instructions remaining endpoints", "PASS", ""]);
+const findMig = join(repo, "supabase/migrations/20261211120000_list_hub_find_webhooks.sql");
+try {
+  const mig = readFileSync(findMig, "utf8");
+  if (!/agent_webhooks/.test(mig) || !/webhook_deliveries/.test(mig) || !/lh_set_agent_webhook/.test(mig) || !/webhook_sweep_kick/.test(mig)) {
+    results.push(["20261211120000 find webhooks migration", "FAIL", "missing tables, RPCs, or webhook_sweep_kick"]);
+  } else results.push(["20261211120000 find webhooks migration", "PASS", ""]);
+} catch {
+  results.push(["20261211120000 find webhooks migration", "FAIL", "file missing"]);
+}
+const findSheet = appSrc.slice(appSrc.indexOf("function openFindOptions"), appSrc.indexOf("function f(t, n)"));
+if (/Shopping Buddy/i.test(findSheet) || /Ask Shopping Buddy/.test(appSrc)) {
+  results.push(["app.js find-request copy is agent-neutral", "FAIL", "hardcoded Shopping Buddy in find-request UI"]);
+} else results.push(["app.js find-request copy is agent-neutral", "PASS", ""]);
 if (/Store deletes, list deletes/.test(snip)) {
   results.push(["app.js copy AI instructions no list-delete claim", "FAIL", "rule 5 still says list deletes as if agents can delete lists"]);
 } else results.push(["app.js copy AI instructions no list-delete claim", "PASS", ""]);

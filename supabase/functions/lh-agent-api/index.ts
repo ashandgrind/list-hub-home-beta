@@ -5,6 +5,7 @@
 // Optional: LISTHUB_API_BASE, KROGER_CLIENT_ID, KROGER_CLIENT_SECRET (KROGER_API_BASE for tests).
 import { createClient } from "npm:@supabase/supabase-js@2.49.1";
 import { extraDiscoveryEndpoints, handleParity, mergeOpenApiPaths, parseItemExtras, uniqueEndpoints } from "./parity.ts";
+import { deliverPending } from "./webhooks.ts";
 
 const RATE_LIMIT = Math.max(1, Number(Deno.env.get("LISTHUB_RATE_LIMIT") || 60) || 60);
 const RATE_WINDOW_MS = 60_000;
@@ -21,7 +22,7 @@ function corsHeaders(req: Request) {
   const origin = req.headers.get("origin") || "*";
   return {
     "Access-Control-Allow-Origin": origin === "null" ? "*" : origin,
-    "Access-Control-Allow-Headers": "authorization, x-client-info, apikey, content-type",
+    "Access-Control-Allow-Headers": "authorization, x-client-info, apikey, content-type, x-list-hub-sweep",
     "Access-Control-Allow-Methods": "GET, POST, PUT, PATCH, DELETE, OPTIONS",
     "Access-Control-Expose-Headers": "Retry-After",
     "Access-Control-Max-Age": "86400",
@@ -215,6 +216,25 @@ async function attachKrogerAisles<T extends { name: string; aisle?: KrogerAisle 
 function bearerToken(req: Request) {
   const raw = req.headers.get("authorization") || req.headers.get("Authorization") || "";
   return raw.replace(/^Bearer\s+/i, "").trim();
+}
+
+function timingSafeEqualString(a: string, b: string): boolean {
+  const enc = new TextEncoder();
+  const ba = enc.encode(a);
+  const bb = enc.encode(b);
+  const n = Math.max(ba.length, bb.length, 1);
+  let diff = ba.length ^ bb.length;
+  for (let i = 0; i < n; i++) {
+    diff |= (i < ba.length ? ba[i] : 0) ^ (i < bb.length ? bb[i] : 0);
+  }
+  return diff === 0;
+}
+
+function isServiceRoleBearer(raw: string | null): boolean {
+  if (!raw) return false;
+  const key = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY") || "";
+  if (!key) return false;
+  return timingSafeEqualString(raw, key);
 }
 
 function routePath(req: Request) {
@@ -751,7 +771,7 @@ function openApiSpec(req: Request) {
     openapi: "3.1.0",
     info: {
       title: "List Hub Agent API",
-      version: "1.10.0",
+      version: "1.11.0",
       description:
         "Household list API for AI agents. First action is GET /me. Tell the user first_run_brief, then wait until they pick. Read GET /list before adding. Plan store trips with GET /store-list then POST /trips. Authenticate with an lh_ agent token. GET / returns tips and first_run_brief. Does not mint agent tokens or change passwords. household_id / household keys are deprecated aliases of group_id / group and will be removed in OpenAPI 2.0.",
     },
@@ -1690,6 +1710,16 @@ async function tokenMe(token: AgentToken) {
   const lists = await loadGroupLists(token);
   const stores = await loadGroupStores(token.group_id);
   const kroger = await loadKrogerSetup(token.group_id);
+  const hook = await svc.rpc("lh_agent_webhook_status", { p_token_id: token.id });
+  const webhook = hook.error || !hook.data
+    ? { configured: false, url: null }
+    : {
+      configured: !!hook.data.configured,
+      url: hook.data.url || null,
+      last_ok: hook.data.last_ok ?? null,
+      last_attempt_at: hook.data.last_attempt_at || null,
+      last_status_code: hook.data.last_status_code ?? null,
+    };
   const groupObj = grp ? { id: grp.id, name: grp.name } : { id: token.group_id, name: null };
   return {
     token: {
@@ -1701,6 +1731,7 @@ async function tokenMe(token: AgentToken) {
       group_id: token.group_id,
       household_id: token.household_id,
     },
+    webhook,
     group: groupObj,
     household: groupObj,
     kroger_aisles: kroger,
@@ -1760,6 +1791,7 @@ function helperTips() {
     "Confirm before removing or clearing more than one item, and before store deletes or other destructive actions. Store delete needs ?confirm=true after you show the preview. You cannot delete a list. Never use clear-done to empty a list.",
     "Rate limit is 60 requests per minute per IP and per token. A 429 includes a Retry-After header (seconds).",
     "POST /purchases/import writes backdated purchase history without checking items off the list. Receipt qty like 1.90 lb or 2 ct is stored as a number plus unit. Same group + order_ref + receipt_key (normalized receipt name) skips on re-send; purchased_at and matched item_id are not in that key. Different receipt names that map to one item_id in one order become one summed purchase only when qty units match. dry_run reports the same imported/merged counts without writing. Rows without order_ref are not idempotent (see warnings). skip drops membership/fuel/prescription lines. Unmatched rows still count as history. Import does not create prefs.",
+    "Find options: GET /find-requests (due jobs for this group), log listings with POST /items/{id}/finds, then POST /find-requests/{id}/complete { summary }. Optional POST /find-requests/{id}/ack marks pickup. If this token has a webhook, List Hub POSTs find_request.created and find_request.resumed (HMAC-SHA256, X-List-Hub-Signature + X-List-Hub-Timestamp). Failed deliveries retry automatically (group kick plus a minute sweep). If it does not, poll GET /find-requests on a schedule or when the user opens a chat. PUT /me/webhook { url } (write tokens; list-locked only for that list) sets the URL and returns the secret once.",
   ];
 }
 
@@ -1769,6 +1801,65 @@ Deno.serve(async (req) => {
   try {
     if (req.method === "GET" && (path === "/openapi.json" || path === "/openapi")) {
       return json(req, 200, openApiSpec(req));
+    }
+    if (req.method === "POST" && path === "/webhooks/deliver") {
+      const ipEarly = clientIp(req);
+      if (ipEarly) {
+        const ipRetry = rateLimitRetryAfter("ip:" + ipEarly);
+        if (ipRetry) return rateLimitedResponse(req, ipRetry, "ip");
+      }
+      const raw = bearerToken(req);
+      const body = await req.json().catch(() => ({}));
+      const requestId = typeof body?.find_request_id === "string" && body.find_request_id ? body.find_request_id : null;
+      const groupFromBody = typeof body?.group_id === "string" && body.group_id ? body.group_id : null;
+      const sweep = body?.sweep === true || body?.mode === "sweep";
+      const sweepSecret = Deno.env.get("LISTHUB_WEBHOOK_SWEEP_SECRET") || "";
+      const sweepHdr = req.headers.get("x-list-hub-sweep") || "";
+      const secretOk = !!(sweepSecret && timingSafeEqualString(sweepHdr, sweepSecret));
+      const service = isServiceRoleBearer(raw);
+      if (sweep) {
+        if (!service && !secretOk) {
+          return json(req, 403, {
+            error: "forbidden",
+            message: "A global webhook sweep needs the service role or X-List-Hub-Sweep matching LISTHUB_WEBHOOK_SWEEP_SECRET.",
+          });
+        }
+        const result = await deliverPending(svc, {});
+        return json(req, 200, { ok: true, sweep: true, delivered: result.delivered || [] });
+      }
+      if (service) {
+        const result = await deliverPending(svc, { groupId: groupFromBody });
+        return json(req, 200, { ok: true, sweep: !groupFromBody, delivered: result.delivered || [] });
+      }
+      if (raw && raw.startsWith("lh_")) {
+        const authedTok = await authAgent(req);
+        if ("error" in authedTok) return authedTok.error;
+        const result = await deliverPending(svc, { groupId: authedTok.token.group_id });
+        return json(req, 200, { ok: true, delivered: result.delivered || [] });
+      }
+      const { data: userData, error: userErr } = await svc.auth.getUser(raw);
+      const uid = userData?.user?.id ? String(userData.user.id) : "";
+      const memberUuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(uid);
+      if (userErr || !userData?.user || !memberUuid) {
+        if (raw) {
+          return json(req, 403, { error: "forbidden", message: "Sign in, or send an lh_ agent token, to deliver webhooks." });
+        }
+        return json(req, 401, { error: "unauthorized", message: "Sign in, or send an lh_ agent token, to deliver webhooks." });
+      }
+      const email = String(userData.user.email || "").toLowerCase();
+      let groupId = groupFromBody;
+      if (requestId) {
+        const { data: reqRow } = await hub.from("find_requests").select("id, group_id").eq("id", requestId).maybeSingle();
+        if (reqRow) groupId = groupIdOf(reqRow);
+      }
+      let memberQ = hub.from("members").select("group_id, email, user_id").or(`user_id.eq.${uid},email.eq.${email}`);
+      if (groupId) memberQ = memberQ.eq("group_id", groupId);
+      const { data: mems, error: memErr } = await memberQ.limit(5);
+      if (memErr) throw memErr;
+      const member = (mems || [])[0];
+      if (!member) return json(req, 403, { error: "forbidden", message: "Only a group member can kick webhook delivery." });
+      const result = await deliverPending(svc, { groupId: groupIdOf(member) });
+      return json(req, 200, { ok: true, delivered: result.delivered || [] });
     }
     const ip = clientIp(req);
     if (ip) {
@@ -1950,6 +2041,11 @@ Deno.serve(async (req) => {
           "POST /purchases/import",
           "GET /lookup",
           "POST /recipes/import",
+          "GET /find-requests",
+          "POST /find-requests/{id}/ack",
+          "POST /find-requests/{id}/complete",
+          "PUT /me/webhook",
+          "DELETE /me/webhook",
           "GET /openapi.json",
           ...extraDiscoveryEndpoints(),
         ]),

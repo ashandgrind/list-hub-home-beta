@@ -1,6 +1,6 @@
 # List Hub
 
-Phone-friendly group lists. A group can be a household, roommates, or a shop crew. Shopping Buddy is the shopping assistant. Any AI with an `lh_` access key can read and write lists through the agent API.
+Phone-friendly group lists. A group can be a household, roommates, or a shop crew. Any connected AI with an `lh_` access key can read and write lists through the agent API.
 
 This repository is List Hub only.
 
@@ -24,7 +24,7 @@ Short version:
 - Every open list in the group (List, Wishlist, Gifts, and lists agents create), with a phone-first switcher
 - Auto-categories (section then aisle), barcode scan, store trip planning (optionally from more than one list)
 - Voice input uses the phone keyboard's dictation on the Add item box. There is no transcription backend.
-- Wishlist Finds and Find options for Shopping Buddy. See [docs/finds.md](docs/finds.md)
+- Wishlist Finds and Find options for a connected AI agent. Optional webhooks wake the agent when a search starts. See [docs/finds.md](docs/finds.md)
 - **AI agents:** Menu > AI agents (`lh_` tokens). Optional Kroger aisle lookup. See [docs/AGENT_API.md](docs/AGENT_API.md)
 - **TV embed:** [docs/EMBED.md](docs/EMBED.md)
 
@@ -58,7 +58,7 @@ Start with `GET /me`. Then:
 | `GET /stores/{id}/aisles` | Walk order (`id`, name, or slug). `DELETE` resets to learned/default |
 | `POST /purchases/import` | Backdated history without checking items off the list. Receipt qty (`1.90 lb`, `2 ct`), dry_run (same imported/merged counts), skip, match report. Same `(group, order_ref, receipt_key)` skips (`receipt_key` is the normalized receipt name, not `item_id` or `purchased_at`). No `order_ref`: not idempotent |
 
-OpenAPI: `GET {base}/openapi.json` (version 1.10.0). Full list: [docs/AGENT_API.md](docs/AGENT_API.md).
+OpenAPI: `GET {base}/openapi.json` (version 1.11.0). Full list: [docs/AGENT_API.md](docs/AGENT_API.md).
 
 ## Config
 

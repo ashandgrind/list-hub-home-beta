@@ -1,0 +1,25 @@
+name: Tests
+
+on:
+  pull_request:
+  push:
+    branches: [main, "cursor/**"]
+
+jobs:
+  unit:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - name: File and copy checks
+        run: |
+          node scripts/test-find-status.mjs
+          node scripts/test-categories.mjs
+          node scripts/test-rename-item.mjs
+          node tests/agent-local/test-config.mjs
+      - name: Webhook unit + https e2e (no Postgres)
+        env:
+          LH_SKIP_STACK: "1"
+        run: node tests/agent-local/test-webhooks.mjs
