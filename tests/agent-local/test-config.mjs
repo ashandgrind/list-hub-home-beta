@@ -67,7 +67,7 @@ const rules = [
   "3. Make only the calls",
   "4. Use ids from your latest GET",
   "5. Confirm before removing",
-  "6. You cannot delete or rename lists or groups",
+  "6. You cannot delete groups",
   "7. Do not invent items",
 ];
 const missingRule = rules.find((r) => !snip.includes(r));
@@ -84,8 +84,8 @@ else if (!/POST \/purchases\/import/.test(snip) || !/GET \/trips/.test(snip) || 
 const readme = readFileSync(join(repo, "README.md"), "utf8");
 if (!readme.includes(`https://${liveRef}.supabase.co/functions/v1/lh-agent-api`)) {
   results.push(["README.md production agent base", "FAIL", "missing production lh-agent-api base"]);
-} else if (!/GET \/me/.test(readme) || !/GET \/trips/.test(readme) || !/GET \/recents/.test(readme) || !/GET \/repurchase/.test(readme) || !/aisles/.test(readme) || !/purchases\/import/.test(readme)) {
-  results.push(["README.md agent endpoints", "FAIL", "must cover /me, trips, recents, repurchase, aisles, import"]);
+} else if (!/GET \/me/.test(readme) || !/GET \/trips/.test(readme) || !/GET \/recents/.test(readme) || !/GET \/repurchase/.test(readme) || !/aisles/.test(readme) || !/purchases\/import/.test(readme) || !/GET \/items/.test(readme) || !/protected_list/.test(readme)) {
+  results.push(["README.md agent endpoints", "FAIL", "must cover /me, trips, recents, repurchase, aisles, import, GET /items, protected_list"]);
 } else results.push(["README.md production agent base", "PASS", ""]);
 
 if (/Do not deploy `lh-agent-api` until the owner says yes/.test(agentDocs)) {
@@ -150,15 +150,18 @@ if (/CREATE OR REPLACE FUNCTION list_hub\.receipt_token_idf/.test(safetySql)) {
 if (agentDocs.includes("Token IDF is computed once") || /Token IDF is computed once/.test(snip)) {
   results.push(["docs no unused Token IDF claim", "FAIL", "docs must not claim IDF is computed once per import"]);
 } else results.push(["docs no unused Token IDF claim", "PASS", ""]);
-if (!agentDocs.includes("1.11.0") || !agentDocs.includes("needs_confirm") || !agentDocs.includes("OpenAPI 2.0") || !agentDocs.includes("confirm=true")) {
-  results.push(["docs/AGENT_API.md 1.11.0", "FAIL", "missing 1.11.0, needs_confirm, household_id removal, or confirm=true"]);
-} else results.push(["docs/AGENT_API.md 1.11.0", "PASS", ""]);
+if (!agentDocs.includes("1.12.0") || !agentDocs.includes("needs_confirm") || !agentDocs.includes("OpenAPI 2.0") || !agentDocs.includes("confirm=true")) {
+  results.push(["docs/AGENT_API.md 1.12.0", "FAIL", "missing 1.12.0, needs_confirm, household_id removal, or confirm=true"]);
+} else results.push(["docs/AGENT_API.md 1.12.0", "PASS", ""]);
 if (!/confirm=true/.test(snip) || !/Store deletes/.test(snip) && !/store deletes/.test(snip)) {
   results.push(["app.js copy AI instructions store delete confirm", "FAIL", "rule 5 missing store delete confirmation"]);
 } else results.push(["app.js copy AI instructions store delete confirm", "PASS", ""]);
 if (!/GET \/items\/\{id\}/.test(snip) || !/PUT \/prefs/.test(snip) || !/GET \/areas/.test(snip) || !/find-request/.test(snip) || !/GET \/find-requests/.test(snip) || !/invites\/\{id\}\/cancel/.test(snip)) {
   results.push(["app.js copy AI instructions remaining endpoints", "FAIL", "missing items/{id}, PUT /prefs, areas, finds, find-requests, or invite cancel"]);
 } else results.push(["app.js copy AI instructions remaining endpoints", "PASS", ""]);
+if (!/GET \/items\?format/.test(snip) || !/PATCH \/lists\/\{id\}/.test(snip) || !/DELETE \/lists\/\{id\}/.test(snip) || !/protected_list/.test(snip) || !agentDocs.includes("GET /items") || !agentDocs.includes("protected_list")) {
+  results.push(["app.js copy AI instructions list parity", "FAIL", "missing GET /items, PATCH/DELETE /lists/{id}, or protected_list"]);
+} else results.push(["app.js copy AI instructions list parity", "PASS", ""]);
 const findMig = join(repo, "supabase/migrations/20261211120000_list_hub_find_webhooks.sql");
 try {
   const mig = readFileSync(findMig, "utf8");
@@ -172,9 +175,12 @@ const findSheet = appSrc.slice(appSrc.indexOf("function openFindOptions"), appSr
 if (/Shopping Buddy/i.test(findSheet) || /Ask Shopping Buddy/.test(appSrc)) {
   results.push(["app.js find-request copy is agent-neutral", "FAIL", "hardcoded Shopping Buddy in find-request UI"]);
 } else results.push(["app.js find-request copy is agent-neutral", "PASS", ""]);
-if (/Store deletes, list deletes/.test(snip)) {
-  results.push(["app.js copy AI instructions no list-delete claim", "FAIL", "rule 5 still says list deletes as if agents can delete lists"]);
-} else results.push(["app.js copy AI instructions no list-delete claim", "PASS", ""]);
+if (!/DELETE \/lists\/\{id\}/.test(snip) || !/protected_list/.test(snip) || /You cannot delete or rename lists or groups/.test(snip)) {
+  results.push(["app.js copy AI instructions list delete", "FAIL", "must document DELETE /lists/{id} and protected_list, and no longer forbid all list deletes"]);
+} else results.push(["app.js copy AI instructions list delete", "PASS", ""]);
+if (!/refuse right away/.test(snip) || !/find the cheapest price/.test(snip) || !/POST \/items\/\{id\}\/find-request/.test(snip) || !/move milk to Costco run/.test(snip) || !/existing: true/.test(snip) || !/Stops on the first error/.test(snip) || !/skip the write/.test(snip) || !agentDocs.includes("refuse right away")) {
+  results.push(["app.js copy AI instructions eval recipes", "FAIL", "missing built-in refuse, find-request recipe, move recipe, POST /stores existing:true, batch first-error, or skip-the-write"]);
+} else results.push(["app.js copy AI instructions eval recipes", "PASS", ""]);
 if (!/duplicate_store/.test(snip) || !agentDocs.includes("duplicate_store")) {
   results.push(["docs duplicate_store", "FAIL", "copy instructions or AGENT_API missing duplicate_store"]);
 } else results.push(["docs duplicate_store", "PASS", ""]);

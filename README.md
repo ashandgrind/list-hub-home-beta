@@ -44,6 +44,10 @@ Start with `GET /me`. Then:
 | --- | --- |
 | `GET /me` | Token scope, lists, stores, `first_run_brief` |
 | `GET /list` | Grocery items (`status=open\|checked\|all`). JSON includes `status`, `list_id`, `list_name` |
+| `GET /items` | All lists (`status`, `format`, optional `list_id` / `kind`). JSON includes `list_id`, `list_name`, `list_kind` |
+| `PATCH /items/{id}` | Edit fields; `list_id` moves the item to another list |
+| `PATCH /lists/{id}` | Rename or archive a list (group-wide write) |
+| `DELETE /lists/{id}` | Delete a custom list and its items. Built-in List/Wishlist: `400 protected_list` |
 | `GET /store-list?store=Publix` | Walk order for a store |
 | `GET /trips` | Active trips (`?include=cancelled` to show cancelled) |
 | `GET /recents` | Recent check-offs (list and trip) |
@@ -58,7 +62,7 @@ Start with `GET /me`. Then:
 | `GET /stores/{id}/aisles` | Walk order (`id`, name, or slug). `DELETE` resets to learned/default |
 | `POST /purchases/import` | Backdated history without checking items off the list. Receipt qty (`1.90 lb`, `2 ct`), dry_run (same imported/merged counts), skip, match report. Same `(group, order_ref, receipt_key)` skips (`receipt_key` is the normalized receipt name, not `item_id` or `purchased_at`). No `order_ref`: not idempotent |
 
-OpenAPI: `GET {base}/openapi.json` (version 1.11.0). Full list: [docs/AGENT_API.md](docs/AGENT_API.md).
+OpenAPI: `GET {base}/openapi.json` (version 1.12.0). Full list: [docs/AGENT_API.md](docs/AGENT_API.md).
 
 ## Config
 

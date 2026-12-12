@@ -479,9 +479,9 @@ try {
     assert(cleared.status === 200 && cleared.json.cleared, JSON.stringify(cleared.json));
   });
 
-  await check("OpenAPI 1.11.0 documents find-requests and webhooks", async () => {
+  await check("OpenAPI 1.12.0 documents find-requests and webhooks", async () => {
     const spec = await fetch(`${s.apiBase}/openapi.json`).then((r) => r.json());
-    assert(spec.info.version === "1.11.0", spec.info.version);
+    assert(spec.info.version === "1.12.0", spec.info.version);
     assert(spec.paths["/find-requests"] && spec.paths["/find-requests/{id}/complete"] && spec.paths["/me/webhook"], Object.keys(spec.paths).join(","));
   });
 } finally {

@@ -107,6 +107,7 @@ node tests/agent-local/test-phase-one.mjs
 node tests/agent-local/test-households.mjs
 node tests/agent-local/test-agent-api.mjs
 node tests/agent-local/test-agent-parity.mjs
+node tests/agent-local/test-agent-ui-parity.mjs
 node tests/agent-local/test-embed.mjs
 node tests/agent-local/test-webhooks.mjs
 LH_SKIP_STACK=1 node tests/agent-local/test-webhooks.mjs

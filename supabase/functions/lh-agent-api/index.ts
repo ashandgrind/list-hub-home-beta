@@ -413,6 +413,13 @@ function sortExportItems(rows: ReturnType<typeof exportItem>[]) {
   });
 }
 
+function listKindMatches(listKind: string, filter: string) {
+  const lk = String(listKind || "").toLowerCase();
+  const f = String(filter || "").toLowerCase();
+  if (f === "needs" || f === "grocery") return lk === "needs" || lk === "grocery";
+  return lk === f;
+}
+
 function toMarkdown(kindLabel: string, rows: ReturnType<typeof exportItem>[]) {
   const items = sortExportItems(rows);
   const lines = [`# List Hub - ${kindLabel}`, ""];
@@ -456,28 +463,53 @@ function csvCell(value: unknown) {
   return /[",\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
 }
 
-function toCsv(rows: ReturnType<typeof exportItem>[]) {
+function toCsv(rows: Array<ReturnType<typeof exportItem> & { list_id?: string | null; list_name?: string | null; list_kind?: string | null }>, withList = false) {
   const items = sortExportItems(rows);
   const header = ["id", "name", "quantity", "note", "section", "subsection", "preferred_store", "agent_state", "status"];
+  if (withList) header.push("list_id", "list_name", "list_kind");
   const lines = [header.join(",")];
   for (const item of items) {
-    lines.push(
-      [
-        item.id,
-        item.name,
-        item.quantity,
-        item.note,
-        item.section,
-        item.subsection,
-        item.preferred_store,
-        item.agent_state,
-        item.status,
-      ]
-        .map(csvCell)
-        .join(","),
-    );
+    const cols: unknown[] = [
+      item.id,
+      item.name,
+      item.quantity,
+      item.note,
+      item.section,
+      item.subsection,
+      item.preferred_store,
+      item.agent_state,
+      item.status,
+    ];
+    if (withList) cols.push(item.list_id || "", item.list_name || "", item.list_kind || "");
+    lines.push(cols.map(csvCell).join(","));
   }
   return lines.join("\n") + "\n";
+}
+
+function toAllMarkdown(rows: Array<ReturnType<typeof exportItem> & { list_id?: string | null; list_name?: string | null }>) {
+  const lines = ["# List Hub - All", ""];
+  if (!rows.length) {
+    lines.push("_Nothing open._", "");
+    return lines.join("\n");
+  }
+  const groups: { name: string; items: typeof rows }[] = [];
+  const byList = new Map<string, { name: string; items: typeof rows }>();
+  for (const item of rows) {
+    const key = String(item.list_id || item.list_name || "");
+    let g = byList.get(key);
+    if (!g) {
+      g = { name: item.list_name || "List", items: [] };
+      byList.set(key, g);
+      groups.push(g);
+    }
+    g.items.push(item);
+  }
+  for (const g of groups) {
+    lines.push(`## ${g.name}`, "");
+    const md = toMarkdown(g.name, g.items).replace(/^# List Hub - [^\n]*\n+/, "").replace(/\n+$/, "");
+    if (md) lines.push(md, "");
+  }
+  return lines.join("\n");
 }
 
 const DEFAULT_AISLES = [
@@ -606,11 +638,13 @@ async function loadGroupLists(token: AgentToken) {
   }[];
 }
 
-async function loadOpenItems(token: AgentToken, wish: boolean, opts: { listId?: string | null; status?: string } = {}) {
+async function loadOpenItems(token: AgentToken, wish: boolean, opts: { listId?: string | null; status?: string; kind?: string | null; allKinds?: boolean } = {}) {
   const lists = await loadGroupLists(token);
-  let listIds = lists
-    .filter((row) => (wish ? row.kind === "wish" : row.kind !== "wish"))
-    .map((row) => row.id);
+  let visible = opts.allKinds
+    ? lists.slice()
+    : lists.filter((row) => (wish ? row.kind === "wish" : row.kind !== "wish"));
+  if (opts.kind) visible = visible.filter((row) => listKindMatches(row.kind, opts.kind as string));
+  let listIds = visible.map((row) => row.id);
   if (opts.listId) {
     if (!listIds.includes(opts.listId)) return [];
     listIds = [opts.listId];
@@ -634,6 +668,7 @@ async function loadOpenItems(token: AgentToken, wish: boolean, opts: { listId?: 
     storeNames = Object.fromEntries((stores || []).map((s: { id: string; name: string }) => [s.id, s.name]));
   }
   const listNames = Object.fromEntries(lists.map((l) => [l.id, l.name]));
+  const listKinds = Object.fromEntries(lists.map((l) => [l.id, l.kind]));
   return (items || []).map((row: ItemRow & { list_id?: string }) => ({
     ...exportItem({
       ...row,
@@ -641,13 +676,17 @@ async function loadOpenItems(token: AgentToken, wish: boolean, opts: { listId?: 
     }),
     list_id: row.list_id || null,
     list_name: row.list_id ? listNames[row.list_id] || null : null,
+    list_kind: row.list_id ? listKinds[row.list_id] || null : null,
   }));
 }
 
-function formatPayload(kind: "list" | "wishlist", format: string, rows: ReturnType<typeof exportItem>[], status = "open") {
-  const label = kind === "wishlist" ? "Wishlist" : "List";
-  if (format === "markdown" || format === "md") return { kind: "text", body: toMarkdown(label, rows), type: "text/markdown; charset=utf-8" };
-  if (format === "csv") return { kind: "text", body: toCsv(rows), type: "text/csv; charset=utf-8" };
+function formatPayload(kind: "list" | "wishlist" | "all", format: string, rows: ReturnType<typeof exportItem>[], status = "open") {
+  const label = kind === "wishlist" ? "Wishlist" : kind === "all" ? "All" : "List";
+  if (format === "markdown" || format === "md") {
+    const body = kind === "all" ? toAllMarkdown(rows) : toMarkdown(label, rows);
+    return { kind: "text", body, type: "text/markdown; charset=utf-8" };
+  }
+  if (format === "csv") return { kind: "text", body: toCsv(rows, kind === "all"), type: "text/csv; charset=utf-8" };
   return {
     kind: "json",
     body: {
@@ -771,9 +810,9 @@ function openApiSpec(req: Request) {
     openapi: "3.1.0",
     info: {
       title: "List Hub Agent API",
-      version: "1.11.0",
+      version: "1.12.0",
       description:
-        "Household list API for AI agents. First action is GET /me. Tell the user first_run_brief, then wait until they pick. Read GET /list before adding. Plan store trips with GET /store-list then POST /trips. Authenticate with an lh_ agent token. GET / returns tips and first_run_brief. Does not mint agent tokens or change passwords. household_id / household keys are deprecated aliases of group_id / group and will be removed in OpenAPI 2.0.",
+        "Household list API for AI agents. First action is GET /me. Tell the user first_run_brief, then wait until they pick. Read GET /lists and GET /items (or GET /list / GET /wishlist) before adding. Plan store trips with GET /store-list then POST /trips. Authenticate with an lh_ agent token. GET / returns tips and first_run_brief. Does not mint agent tokens or change passwords. household_id / household keys are deprecated aliases of group_id / group and will be removed in OpenAPI 2.0.",
     },
     servers: [{ url: base, description: "List Hub agent API" }],
     security: [{ AgentToken: [] }],
@@ -1037,6 +1076,7 @@ function openApiSpec(req: Request) {
             status: { type: ["string", "null"], description: "needed, checked, bought, or have" },
             list_id: { type: ["string", "null"], format: "uuid" },
             list_name: { type: ["string", "null"] },
+            list_kind: { type: ["string", "null"], description: "Kind of the item's list: needs, wish, other, grocery, or watch. Present on GET /items and other item JSON." },
             aisle: {
               type: ["object", "null"],
               description: "Kroger aisle when the group has a locationId and a product match exists. Omitted or null otherwise. Not a price.",
@@ -1062,7 +1102,7 @@ function openApiSpec(req: Request) {
         ItemList: {
           type: "object",
           properties: {
-            kind: { type: "string", enum: ["list", "wishlist"] },
+            kind: { type: "string", enum: ["list", "wishlist", "all"], description: "list = grocery lists (GET /list). wishlist = wish lists (GET /wishlist). all = every list this token can see (GET /items)." },
             status: { type: "string", enum: ["open", "checked", "all"] },
             generated_at: { type: "string", format: "date-time" },
             count: { type: "integer" },
@@ -1082,7 +1122,7 @@ function openApiSpec(req: Request) {
             notes: { type: "string", maxLength: MAX_NOTE, description: "Alias of note" },
             section: { type: "string", description: "Alias: category" },
             category: { type: "string", description: "Alias of section" },
-            list_id: { type: "string", format: "uuid", description: "List to add to. Defaults to the oldest needs list in the group (by created_at), or this token's list when the token is list-scoped." },
+            list_id: { type: "string", format: "uuid", description: "On POST /items: list to add to (defaults to the oldest needs list, or this token's list when list-scoped). On PATCH /items/{id}: move the item to this list. List-scoped tokens cannot move items into or out of another list (403)." },
           },
         },
         AddResult: {
@@ -1783,15 +1823,15 @@ function firstRunBrief() {
 function helperTips() {
   return [
     "First action is always GET /me. Tell the user first_run_brief from this response, speaking as I can, then wait until they pick.",
-    "Read before you write. Before adding, call GET /list?format=json&status=open. Skip what is already on it.",
+    "Read before you write. Before adding, call GET /list?format=json&status=open. Skip what is already on it. If every requested item is already there, skip the write and say so.",
     "Never say you added, marked, removed, or invited until that write came back ok.",
-    "The app shows every open list. GET /lists then GET /list?list_id= or GET /wishlist?list_id= for one list. POST /items with list_id to add to that list.",
+    "The app shows every open list, including an All view. GET /lists then GET /items (every kind) or GET /list?list_id= / GET /wishlist?list_id= for one kind. POST /items with list_id to add. PATCH /items/{id} with list_id to move an item (same as the app Move to chips).",
     "For a store run, use GET /store-list?store=... so items are in aisle order, then POST /trips with store and those item ids. item_ids may come from more than one list. Optional list_ids pulls every needed item from those lists. Checking a trip item off updates it on its own list.",
     "Use GET /recents for recently checked items (time, trip, store). Use GET /repurchase for restocks (it includes last purchase dates). Say last bought <Mon D> at <store>. Before suggesting a merge, GET /possible-duplicates?name=X (one name vs the group's names). Ask the user, then POST /aliases {from, to}. POST /repurchase/{item}/snooze or /never to dismiss a nudge on their behalf when they say so.",
-    "Confirm before removing or clearing more than one item, and before store deletes or other destructive actions. Store delete needs ?confirm=true after you show the preview. You cannot delete a list. Never use clear-done to empty a list.",
+    "Confirm before removing or clearing more than one item. A single matched item can be removed right away. Ask first for more than one item, a custom list delete, or a store delete. If they ask to delete the built-in List or Wishlist, refuse and offer rename or archive (400 protected_list). clear-done only marks already-checked items bought; never use it to empty an open list.",
     "Rate limit is 60 requests per minute per IP and per token. A 429 includes a Retry-After header (seconds).",
     "POST /purchases/import writes backdated purchase history without checking items off the list. Receipt qty like 1.90 lb or 2 ct is stored as a number plus unit. Same group + order_ref + receipt_key (normalized receipt name) skips on re-send; purchased_at and matched item_id are not in that key. Different receipt names that map to one item_id in one order become one summed purchase only when qty units match. dry_run reports the same imported/merged counts without writing. Rows without order_ref are not idempotent (see warnings). skip drops membership/fuel/prescription lines. Unmatched rows still count as history. Import does not create prefs.",
-    "Find options: GET /find-requests (due jobs for this group), log listings with POST /items/{id}/finds, then POST /find-requests/{id}/complete { summary }. Optional POST /find-requests/{id}/ack marks pickup. If this token has a webhook, List Hub POSTs find_request.created and find_request.resumed (HMAC-SHA256, X-List-Hub-Signature + X-List-Hub-Timestamp). Failed deliveries retry automatically (group kick plus a minute sweep). If it does not, poll GET /find-requests on a schedule or when the user opens a chat. PUT /me/webhook { url } (write tokens; list-locked only for that list) sets the URL and returns the secret once.",
+    "Find options: GET the item id, then POST /items/{id}/find-request { frequency, max_price?, notes? }. Never invent a price. List Hub queues the job for the group's connected agent (webhook or GET /find-requests). If you can search the web, POST /items/{id}/finds and POST /find-requests/{id}/complete { summary }. PUT /me/webhook { url } (write tokens; list-locked only for that list) sets the URL and returns the secret once.",
   ];
 }
 
@@ -1942,6 +1982,40 @@ Deno.serve(async (req) => {
       return json(req, 200, payload.body);
     }
 
+    if (req.method === "GET" && path === "/items") {
+      const format = (url.searchParams.get("format") || "json").toLowerCase();
+      const status = (url.searchParams.get("status") || "open").toLowerCase();
+      const kindFilter = (url.searchParams.get("kind") || "").trim().toLowerCase();
+      if (!["open", "needed", "checked", "all"].includes(status)) {
+        return json(req, 400, { error: "bad_status", message: "status must be open, checked, or all." });
+      }
+      if (!["json", "markdown", "md", "csv"].includes(format)) {
+        return json(req, 400, { error: "bad_format", message: "format must be json, markdown, or csv." });
+      }
+      if (kindFilter && !["needs", "grocery", "wish", "watch", "other"].includes(kindFilter)) {
+        return json(req, 400, { error: "bad_kind", message: "kind must be needs, grocery, wish, watch, or other." });
+      }
+      const listId = (url.searchParams.get("list_id") || "").trim() || null;
+      if (listId) {
+        const lists = await loadGroupLists(authed.token);
+        const hit = lists.find((row) => row.id === listId);
+        if (!hit) return json(req, 404, { error: "not_found", message: "No list with that id for this token." });
+      }
+      const rows = await loadOpenItems(authed.token, false, {
+        listId,
+        status,
+        kind: kindFilter || null,
+        allKinds: true,
+      });
+      const withAisle = format === "json" || !format ? await attachKrogerAisles(authed.token.group_id, rows) : { items: rows, kroger_aisles: await loadKrogerSetup(authed.token.group_id) };
+      const payload = formatPayload("all", format, withAisle.items, status === "needed" ? "open" : status);
+      if (payload.kind === "json" && payload.body && typeof payload.body === "object") {
+        (payload.body as { kroger_aisles?: unknown }).kroger_aisles = withAisle.kroger_aisles;
+      }
+      if (payload.kind === "text") return text(req, 200, payload.body as string, payload.type as string);
+      return json(req, 200, payload.body);
+    }
+
     if (req.method === "POST" && path === "/items") {
       const body = await req.json().catch(() => ({}));
       const result = await addItem(authed.token, body || {});
@@ -2001,8 +2075,11 @@ Deno.serve(async (req) => {
           "GET /me",
           "GET /list",
           "GET /wishlist",
+          "GET /items",
           "GET /lists",
           "POST /lists",
+          "PATCH /lists/{id}",
+          "DELETE /lists/{id}",
           "GET /areas",
           "POST /areas",
           "GET /stores",
