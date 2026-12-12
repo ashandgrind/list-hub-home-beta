@@ -17,9 +17,9 @@ PR #17 and PR #18 are merged. Production runs on the dedicated Supabase project 
    - `supabase/migrations/20261210130000_list_hub_recents_trips_aisles.sql`
    - `supabase/migrations/20261210140000_list_hub_agent_fixes.sql`
    - `supabase/migrations/20261210150000_list_hub_agent_safety.sql` (applied and live)
-   - `supabase/migrations/20261211120000_list_hub_find_webhooks.sql` (OpenAPI 1.11.0; unapplied on production. Apply only when the owner says yes)
+   - `supabase/migrations/20261211120000_list_hub_find_webhooks.sql` (applied and live)
 
-   These build the whole schema on an empty project (tables, RLS, `lh_*` RPCs and views, invite-only, groups, Kroger location setting, optional agent webhooks). Historical incrementals live in `supabase/migrations-archive/` and must not be applied to a new project. Do not apply `20261211120000` to production until the owner says yes.
+   These build the whole schema on an empty project (tables, RLS, `lh_*` RPCs and views, invite-only, groups, Kroger location setting, optional agent webhooks). Historical incrementals live in `supabase/migrations-archive/` and must not be applied to a new project.
 4. Deploy edge functions (JWT verification as in `supabase/config.toml`):
 
    ```bash
@@ -29,7 +29,7 @@ PR #17 and PR #18 are merged. Production runs on the dedicated Supabase project 
    supabase functions deploy lh-product-lookup
    ```
 
-   `lh-agent-api` imports `supabase/functions/_shared/webhooks.js`. `supabase functions deploy` bundles `_shared/` with the function; keep that folder. Do not apply `20261211120000` or deploy these functions to production until the owner says yes.
+   `lh-agent-api` imports `supabase/functions/_shared/webhooks.js`. `supabase functions deploy` bundles `_shared/` with the function; keep that folder.
 
 5. Point the front end at the new project (Vercel env, names only):
 

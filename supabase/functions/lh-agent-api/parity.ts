@@ -593,25 +593,45 @@ export async function handleParity(c: ParityCtx): Promise<Response | null> {
           message: "The built-in List and Wishlist cannot be deleted. Rename or archive them, or delete a custom list.",
         });
       }
+      const body = await req.json().catch(() => ({}));
+      const q = (url.searchParams.get("confirm") || "").trim().toLowerCase();
+      const confirm = body?.confirm === true || body?.confirm === "true" || q === "true" || q === "1" || q === "yes";
       const { data: itemRows, error: itemErr } = await c.hub.from("items").select("id").eq("list_id", got.list.id);
       if (itemErr) throw itemErr;
       const itemsDeleted = (itemRows || []).length;
+      const preview = {
+        list: { id: got.list.id, name: got.list.name, slug: got.list.slug, kind: got.list.kind },
+        items: itemsDeleted,
+        on_confirm: {
+          items: "permanently deleted with the list",
+          trips: "trip rows keep their name and are marked item_removed",
+          list_scoped_tokens: "removed",
+        },
+      };
+      if (!confirm) {
+        return c.json(req, 409, {
+          ok: false,
+          error: "needs_confirm",
+          message: `Deleting "${got.list.name}" needs confirm=true. This permanently deletes the list and its items.`,
+          preview,
+        });
+      }
       const { data, error } = await c.hub
         .from("lists")
         .delete()
         .eq("id", got.list.id)
         .eq("group_id", token.group_id)
-        .select("id, name")
+        .select("id, name, slug")
         .maybeSingle();
       if (error && /group_id/i.test(error.message || "")) {
-        const retry = await c.hub.from("lists").delete().eq("id", got.list.id).select("id, name").maybeSingle();
+        const retry = await c.hub.from("lists").delete().eq("id", got.list.id).select("id, name, slug").maybeSingle();
         if (retry.error) return rpcFail(c, retry.error);
         if (!retry.data) return c.json(req, 404, { error: "not_found", message: "No list with that id for this token." });
-        return c.json(req, 200, { ok: true, id: retry.data.id, name: retry.data.name, deleted: true, items_deleted: itemsDeleted });
+        return c.json(req, 200, { ok: true, id: retry.data.id, name: retry.data.name, slug: retry.data.slug, deleted: true, items_deleted: itemsDeleted, preview });
       }
       if (error) return rpcFail(c, error);
       if (!data) return c.json(req, 404, { error: "not_found", message: "No list with that id for this token." });
-      return c.json(req, 200, { ok: true, id: data.id, name: data.name, deleted: true, items_deleted: itemsDeleted });
+      return c.json(req, 200, { ok: true, id: data.id, name: data.name, slug: data.slug, deleted: true, items_deleted: itemsDeleted, preview });
     }
     const body = await req.json().catch(() => ({}));
     // INSTEAD OF UPDATE on lh_lists writes NEW.slug/kind/status/area_id as given.
@@ -1881,9 +1901,17 @@ export function mergeOpenApiPaths(paths: Record<string, unknown>) {
       delete: {
         tags: ["list"],
         summary: "Delete a custom list",
-        description: "Write, group-wide tokens only. List-scoped and read-only tokens get 403. Cross-group ids are 404. Same as the app Delete list button: items on the list are hard-deleted (cascade), trip rows keep their name and are marked item_removed, and list-scoped tokens for that list are removed. The built-in List (slug list/needs) and Wishlist (slug wish) cannot be deleted (400 protected_list). Confirm with the user first; this call is immediate, unlike store delete.",
-        parameters: [{ name: "id", in: "path", required: true, schema: { type: "string", format: "uuid" } }],
-        responses: { "200": { description: "Deleted", content: { "application/json": { schema: { type: "object", properties: { ok: { type: "boolean" }, id: { type: "string" }, name: { type: "string" }, deleted: { type: "boolean" }, items_deleted: { type: "integer" } } } } } }, ...errs },
+        description: "Write, group-wide tokens only. List-scoped and read-only tokens get 403. Cross-group ids are 404. Without confirm=true (query) or {confirm:true} (body), returns 409 needs_confirm plus a preview of the list and its item count. After the user agrees, send ?confirm=true. Same as the app Delete list button: items on the list are hard-deleted (cascade), trip rows keep their name and are marked item_removed, and list-scoped tokens for that list are removed. The built-in List (slug list/needs) and Wishlist (slug wish) cannot be deleted (400 protected_list).",
+        parameters: [
+          { name: "id", in: "path", required: true, schema: { type: "string", format: "uuid" } },
+          { name: "confirm", in: "query", required: false, schema: { type: "boolean" }, description: "Must be true to actually delete. Missing or false returns 409 with a preview." },
+        ],
+        requestBody: { required: false, content: { "application/json": { schema: { type: "object", properties: { confirm: { type: "boolean" } } } } } },
+        responses: {
+          "200": { description: "Deleted", content: { "application/json": { schema: { $ref: "#/components/schemas/ListDeleteResult" } } } },
+          "409": { description: "Confirmation required", content: { "application/json": { schema: { $ref: "#/components/schemas/ListDeleteNeedsConfirm" } } } },
+          ...errs,
+        },
       },
     },
     "/items": {

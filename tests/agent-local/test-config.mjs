@@ -150,9 +150,9 @@ if (/CREATE OR REPLACE FUNCTION list_hub\.receipt_token_idf/.test(safetySql)) {
 if (agentDocs.includes("Token IDF is computed once") || /Token IDF is computed once/.test(snip)) {
   results.push(["docs no unused Token IDF claim", "FAIL", "docs must not claim IDF is computed once per import"]);
 } else results.push(["docs no unused Token IDF claim", "PASS", ""]);
-if (!agentDocs.includes("1.12.0") || !agentDocs.includes("needs_confirm") || !agentDocs.includes("OpenAPI 2.0") || !agentDocs.includes("confirm=true")) {
-  results.push(["docs/AGENT_API.md 1.12.0", "FAIL", "missing 1.12.0, needs_confirm, household_id removal, or confirm=true"]);
-} else results.push(["docs/AGENT_API.md 1.12.0", "PASS", ""]);
+if (!agentDocs.includes("1.13.0") || !agentDocs.includes("needs_confirm") || !agentDocs.includes("OpenAPI 2.0") || !agentDocs.includes("confirm=true")) {
+  results.push(["docs/AGENT_API.md 1.13.0", "FAIL", "missing 1.13.0, needs_confirm, household_id removal, or confirm=true"]);
+} else results.push(["docs/AGENT_API.md 1.13.0", "PASS", ""]);
 if (!/confirm=true/.test(snip) || !/Store deletes/.test(snip) && !/store deletes/.test(snip)) {
   results.push(["app.js copy AI instructions store delete confirm", "FAIL", "rule 5 missing store delete confirmation"]);
 } else results.push(["app.js copy AI instructions store delete confirm", "PASS", ""]);
@@ -178,6 +178,14 @@ if (/Shopping Buddy/i.test(findSheet) || /Ask Shopping Buddy/.test(appSrc)) {
 if (!/DELETE \/lists\/\{id\}/.test(snip) || !/protected_list/.test(snip) || /You cannot delete or rename lists or groups/.test(snip)) {
   results.push(["app.js copy AI instructions list delete", "FAIL", "must document DELETE /lists/{id} and protected_list, and no longer forbid all list deletes"]);
 } else results.push(["app.js copy AI instructions list delete", "PASS", ""]);
+if (!/DELETE \/lists\/\{id\} first \(no confirm\)/.test(snip) || !/DELETE \/lists\/\{id\}\?confirm=true/.test(snip) || !agentDocs.includes("DELETE /lists/{id}") || !/preview of the list and its item count/.test(agentDocs)) {
+  results.push(["app.js copy AI instructions list delete confirm", "FAIL", "must tell agents to preview DELETE /lists/{id} then ?confirm=true"]);
+} else results.push(["app.js copy AI instructions list delete confirm", "PASS", ""]);
+if (/unapplied on production/i.test(handoff) || /unapplied on production/i.test(agentDocs) || /Do not apply `20261211120000`/.test(handoff)) {
+  results.push(["docs 11120000 is live", "FAIL", "HANDOFF or AGENT_API still says 20261211120000 is unapplied"]);
+} else if (!/20261211120000_list_hub_find_webhooks\.sql` \(applied and live\)/.test(handoff) || !agentDocs.includes("20261211120000_list_hub_find_webhooks.sql") || !/\*\*applied and live\*\*/.test(agentDocs)) {
+  results.push(["docs 11120000 is live", "FAIL", "HANDOFF and AGENT_API must say 20261211120000 is applied and live"]);
+} else results.push(["docs 11120000 is live", "PASS", ""]);
 if (!/refuse right away/.test(snip) || !/find the cheapest price/.test(snip) || !/POST \/items\/\{id\}\/find-request/.test(snip) || !/move milk to Costco run/.test(snip) || !/existing: true/.test(snip) || !/Stops on the first error/.test(snip) || !/skip the write/.test(snip) || !agentDocs.includes("refuse right away")) {
   results.push(["app.js copy AI instructions eval recipes", "FAIL", "missing built-in refuse, find-request recipe, move recipe, POST /stores existing:true, batch first-error, or skip-the-write"]);
 } else results.push(["app.js copy AI instructions eval recipes", "PASS", ""]);
