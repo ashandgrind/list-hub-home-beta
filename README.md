@@ -21,7 +21,7 @@ Short version:
 - Email magic link + password (group members and invited emails)
 - **Invite-only** by default. Self-serve "Start a group" is a flag (`lh_set_self_serve_signup`). People who already belong can start another group from Menu with no cap.
 - Several groups per person, switch in Menu. Lists grouped by area of life (Home, Work, and so on).
-- Every open list in the group (List, Wishlist, Gifts, and lists agents create), with a phone-first switcher
+- Every open list in the group (List, Wishlist, Gifts, and lists agents create), with a phone-first switcher and an All combined view
 - Auto-categories (section then aisle), barcode scan, store trip planning (optionally from more than one list)
 - Voice input uses the phone keyboard's dictation on the Add item box. There is no transcription backend.
 - Wishlist Finds and Find options for a connected AI agent. Optional webhooks wake the agent when a search starts. See [docs/finds.md](docs/finds.md)

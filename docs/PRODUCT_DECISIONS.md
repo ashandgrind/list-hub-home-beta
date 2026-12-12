@@ -18,6 +18,10 @@ Open self-serve signup with no caps would rely on Supabase Auth rate limits only
 
 To turn self-serve back on: `select public.lh_set_self_serve_signup(true);` Leave Auth "Allow new users to sign up" ON so invitees can create Auth users. Client gating is `shouldCreateUser`; SQL gating is `lh_create_own_group` plus `lh_auth_hint.can_signup`.
 
+## All lists view
+
+The list switcher starts with an **All** chip. It shows every open item across active lists in one vertical view. Default grouping is by list. Mix together (newest first) and group by store area are remembered in `localStorage`. Adding from All uses an Add to picker. Starting a trip from All preselects every active list. Single-list chips, add, and trips stay as they were.
+
 ## Kroger aisles
 
 Optional per group. Store a Kroger `locationId` only. Fetch aisle data at request time. No long-lived aisle table, no price comparison, no Kroger credentials in this repo.

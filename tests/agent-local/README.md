@@ -23,6 +23,8 @@ LH_SKIP_STACK=1 node tests/agent-local/test-webhooks.mjs  # unit + https e2e onl
 node tests/agent-local/test-agent-parity.mjs # household action parity
 node tests/agent-local/test-agent-fixes.mjs  # real-agent-test API fixes
 node tests/agent-local/verify-recents-ui.mjs # Recents, Trip list, aisle drag screenshots
+node scripts/verify-lists-ui.mjs            # list switcher, create/rename, multi-list trips
+node scripts/verify-all-lists-ui.mjs        # All combined view, grouping, add/move, trips
 node tests/agent-local/verify-find-ui.mjs    # Find options + webhook screenshots (phone 390 + desktop)
 node tests/agent-local/test-households.mjs  # invites, isolation, several groups
 node tests/agent-local/test-phase-one.mjs   # invite-only, groups, store-list, scoped tokens

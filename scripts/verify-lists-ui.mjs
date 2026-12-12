@@ -187,7 +187,10 @@ try {
     });
     if (switcher.discreet) throw new Error(label + ": discreet still in add form");
     const names = switcher.tabs.map(function (t) { return t.name; });
-    if (names.join(",") !== "List,Wishlist,Gifts") throw new Error(label + ": switcher order " + JSON.stringify(switcher.tabs));
+    if (names.join(",") !== "All,List,Wishlist,Gifts") throw new Error(label + ": switcher order " + JSON.stringify(switcher.tabs));
+    if (!switcher.tabs.some(function (t) { return t.id === "all" && t.count === "7"; })) {
+      throw new Error(label + ": All tab missing total count: " + JSON.stringify(switcher.tabs));
+    }
     if (!switcher.tabs.some(function (t) { return t.id === "l-needs" && t.count === "4"; })) {
       throw new Error(label + ": List tab missing count: " + JSON.stringify(switcher.tabs));
     }
