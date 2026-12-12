@@ -18,6 +18,7 @@ jobs:
           node scripts/test-find-status.mjs
           node scripts/test-categories.mjs
           node scripts/test-rename-item.mjs
+          node scripts/test-space-area.mjs
           node tests/agent-local/test-config.mjs
       - name: Webhook unit + https e2e (no Postgres)
         env:

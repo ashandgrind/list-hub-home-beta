@@ -859,12 +859,7 @@ function lhAuthRedirect() {
         } catch (err) {
             w.spaceFilter = w.spaceFilter || "all"
         }
-        try {
-            var savedArea = localStorage.getItem("lh-area:" + hhId());
-            w.activeAreaId = savedArea && w.areas.some(function(a) { return a.id === savedArea; }) ? savedArea : (w.areas[0] && w.areas[0].id) || null
-        } catch (err) {
-            w.activeAreaId = w.areas[0] && w.areas[0].id || null
-        }
+        resolveActiveArea();
         try {
             w.addListId = localStorage.getItem("lh-add-list:" + hhId()) || w.addListId;
             var gb = localStorage.getItem(allGroupKey());
@@ -1434,9 +1429,7 @@ function lhAuthRedirect() {
     }
 
     function listInArea(t) {
-        if (spaceFilter() === "all") return !0;
-        var area = w.activeAreaId;
-        return !area || !t.area_id || t.area_id === area
+        return window.LHSpaceArea.listInArea(t, spaceFilter(), areasForSpace(), w.activeAreaId)
     }
 
     function listIsLive(t) {
@@ -1449,11 +1442,7 @@ function lhAuthRedirect() {
             if (!listIsLive(t)) return !1;
             var gid = listGroupId(t);
             if (space && space !== "all" && gid !== space) return !1;
-            if (space && space !== "all") {
-                var area = w.activeAreaId;
-                if (area && t.area_id && t.area_id !== area) return !1
-            }
-            return !0
+            return listInArea(t)
         })
     }
 
@@ -1607,11 +1596,47 @@ function lhAuthRedirect() {
         return listGroupId(list) || hhId()
     }
 
+    function areasForGroup(spaceId) {
+        return window.LHSpaceArea.areasForGroup(w.areas, spaceId, hhId())
+    }
+
     function areasForSpace() {
+        return areasForGroup(spaceFilter())
+    }
+
+    function savedAreaForSpace(spaceId) {
+        if (!spaceId || spaceId === "all") return null;
+        try {
+            return localStorage.getItem(window.LHSpaceArea.areaStorageKey(spaceId))
+        } catch (e) {
+            return null
+        }
+    }
+
+    function persistActiveArea() {
         var space = spaceFilter();
-        var rows = w.areas || [];
-        if (space === "all") return [];
-        return rows.filter(function(a) { return !a.group_id || a.group_id === space })
+        if (!space || space === "all" || !w.activeAreaId) return;
+        try {
+            localStorage.setItem(window.LHSpaceArea.areaStorageKey(space), w.activeAreaId)
+        } catch (e) {}
+    }
+
+    function resolveActiveArea() {
+        var space = spaceFilter();
+        w.activeAreaId = window.LHSpaceArea.resolveAreaId(w.areas, space, savedAreaForSpace(space), hhId());
+        return w.activeAreaId
+    }
+
+    function areaIdForGroup(groupId) {
+        return window.LHSpaceArea.areaIdForGroup(w.areas, groupId, w.activeAreaId, savedAreaForSpace(groupId), hhId())
+    }
+
+    function setSpaceFilter(id) {
+        w.spaceFilter = id || "all";
+        try {
+            localStorage.setItem("lh-space:" + (myUserId() || hhId() || "me"), w.spaceFilter)
+        } catch (err) {}
+        resolveActiveArea()
     }
 
     function storesForList(list) {
@@ -1743,10 +1768,14 @@ function lhAuthRedirect() {
         } catch (e) {}
     }
 
+    function listInLiveView(t) {
+        return !!(t && liveLists().some(function(li) { return li.id === t.id }))
+    }
+
     function addTargetList() {
         var id = w.addListId;
         var li = id && findList(id);
-        if (li && listIsLive(li) && listInArea(li)) return li;
+        if (listInLiveView(li)) return li;
         if (!isAllView()) return currentList();
         return sortLists(liveLists())[0] || null
     }
@@ -1838,6 +1867,8 @@ function lhAuthRedirect() {
         } catch (e) {}
         if (wanted === "all") {
             selectAll({ silent: !0 });
+            var addTo = addTargetList();
+            addTo && rememberAddList(addTo.id);
             return
         }
         var hit = wanted && live.find(function(li) {
@@ -1856,6 +1887,13 @@ function lhAuthRedirect() {
     }
 
     function X(e) {
+        var inView = liveLists();
+        var hit = inView.find(function(t) {
+            return t.kind === e
+        }) || ("needs" === e ? inView.find(function(t) {
+            return isGroceryKind(t.kind)
+        }) : null);
+        if (hit) return hit;
         var inArea = listInArea,
             live = listIsLive;
         return w.lists.find(function(t) {
@@ -2402,8 +2440,7 @@ function lhAuthRedirect() {
                     spaceBar.innerHTML = chips;
                     u("#space-bar [data-space]").forEach(function(btn) {
                         btn.onclick = function() {
-                            w.spaceFilter = btn.getAttribute("data-space") || "all";
-                            try { localStorage.setItem("lh-space:" + (myUserId() || hhId() || "me"), w.spaceFilter) } catch (err) {}
+                            setSpaceFilter(btn.getAttribute("data-space") || "all");
                             resolveSelectedList();
                             se({ resetScroll: !0 })
                         }
@@ -2424,7 +2461,7 @@ function lhAuthRedirect() {
                     u("#area-bar [data-area]").forEach(function(btn) {
                         btn.onclick = function() {
                             w.activeAreaId = btn.getAttribute("data-area");
-                            try { localStorage.setItem("lh-area:" + hhId(), w.activeAreaId) } catch (err) {}
+                            persistActiveArea();
                             resolveSelectedList();
                             se({ resetScroll: !0 })
                         }
@@ -2999,7 +3036,7 @@ function lhAuthRedirect() {
         var personal = personalGroup();
         var shared = sharedGroups();
         var groupId = spaceFilter() !== "all" ? spaceFilter() : (shared[0] && shared[0].id) || hhId();
-        var areaId = w.activeAreaId || (w.areas[0] && w.areas[0].id) || null;
+        var areaId = areaIdForGroup(groupId);
         var visibility = "group";
         var selectedIds = [];
         var members = w.groupMembers || [];
@@ -3012,7 +3049,7 @@ function lhAuthRedirect() {
             return { nm: nm, ar: ar }
         }
         function spaceAreas() {
-            return (w.areas || []).filter(function(a) { return !a.group_id || a.group_id === groupId })
+            return areasForGroup(groupId)
         }
         function draw() {
             var gName = groupNameOf(groupId);
@@ -3037,6 +3074,7 @@ function lhAuthRedirect() {
                     var next = btn.getAttribute("data-space");
                     if (!next || next === groupId) return;
                     groupId = next;
+                    areaId = areaIdForGroup(groupId);
                     visibility = "group";
                     var st = restoreFields();
                     if (!isPersonalSpace()) members = await loadMembersForGroup(groupId);
@@ -5179,6 +5217,11 @@ function lhAuthRedirect() {
             listAccent: listAccent,
             moveItemToList: moveItemToList,
             liveLists: liveLists,
+            listInArea: listInArea,
+            areasForSpace: areasForSpace,
+            resolveActiveArea: resolveActiveArea,
+            setSpaceFilter: setSpaceFilter,
+            areaIdForGroup: areaIdForGroup,
             sortLists: sortLists,
             openCreateList: openCreateList,
             openListMenu: openListMenu,

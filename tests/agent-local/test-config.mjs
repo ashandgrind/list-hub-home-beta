@@ -6,7 +6,7 @@ import { fileURLToPath } from "node:url";
 
 const repo = join(dirname(fileURLToPath(import.meta.url)), "..", "..");
 const files = [
-  "app.js", "embed.js", "index.html", "embed.html", "scripts/build.mjs",
+  "app.js", "embed.js", "space-area.js", "index.html", "embed.html", "scripts/build.mjs",
   "README.md", "docs/HANDOFF.md", "docs/AGENT_API.md", "docs/EMBED.md", "docs/finds.md", "docs/PRODUCT_DECISIONS.md",
   "supabase/functions/lh-agent-api/index.ts",
 ];
