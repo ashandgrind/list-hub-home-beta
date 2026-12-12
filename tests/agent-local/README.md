@@ -20,6 +20,8 @@ node tests/agent-local/test-agent-api.mjs   # API checks
 node tests/agent-local/test-agent-parity.mjs # household action parity
 node tests/agent-local/test-agent-fixes.mjs  # real-agent-test API fixes
 node tests/agent-local/verify-recents-ui.mjs # Recents, Trip list, aisle drag screenshots
+node scripts/verify-lists-ui.mjs            # list switcher, create/rename, multi-list trips
+node scripts/verify-all-lists-ui.mjs        # All combined view, grouping, add/move, trips
 node tests/agent-local/test-households.mjs  # invites, isolation, several groups
 node tests/agent-local/test-phase-one.mjs   # invite-only, groups, store-list, scoped tokens
 node tests/agent-local/test-kroger.mjs      # Kroger aisle API against a mocked Products server

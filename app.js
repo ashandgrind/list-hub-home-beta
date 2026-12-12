@@ -657,6 +657,9 @@ function lhAuthRedirect() {
         displayName: "",
         kind: localStorage.getItem("lh5-kind") || "needs",
         listId: null,
+        addListId: null,
+        allGroupBy: "list",
+        expandedItemId: null,
         stores: [],
         lists: [],
         areas: [],
@@ -742,6 +745,11 @@ function lhAuthRedirect() {
         } catch (err) {
             w.activeAreaId = w.areas[0] && w.areas[0].id || null
         }
+        try {
+            w.addListId = localStorage.getItem("lh-add-list:" + hhId()) || w.addListId;
+            var gb = localStorage.getItem(allGroupKey());
+            w.allGroupBy = gb === "mix" || gb === "area" ? gb : (w.allGroupBy || "list")
+        } catch (err) {}
         resolveSelectedList();
         if ((e.items || []).some(function(t) {
                 return t && Object.prototype.hasOwnProperty.call(t, "subsection")
@@ -1340,6 +1348,124 @@ function lhAuthRedirect() {
         return out.concat(rest)
     }
 
+    var LIST_ACCENTS = [
+        { id: "green", fg: "#3dd68c" },
+        { id: "blue", fg: "#7aa2ff" },
+        { id: "purple", fg: "#c4a6ff" },
+        { id: "amber", fg: "#f5a524" },
+        { id: "rose", fg: "#f07178" },
+        { id: "cyan", fg: "#5cd5dd" },
+        { id: "orange", fg: "#ff9a5c" },
+        { id: "lime", fg: "#c5e86a" }
+    ];
+
+    function isCanonicalList(list, which) {
+        if (!list) return !1;
+        var slug = String(list.slug || "").toLowerCase();
+        var name = String(list.name || "").toLowerCase();
+        if (which === "list") return slug === "list" || slug === "needs" || name === "list";
+        if (which === "wish") return slug === "wish" || name === "wishlist";
+        if (which === "gifts") return slug === "gifts" || name === "gifts";
+        return !1
+    }
+
+    function listAccent(list) {
+        if (!list) return LIST_ACCENTS[0];
+        if (isCanonicalList(list, "list")) return LIST_ACCENTS[0];
+        if (isCanonicalList(list, "wish")) return LIST_ACCENTS[1];
+        if (isCanonicalList(list, "gifts")) return LIST_ACCENTS[2];
+        var extras = sortLists(w.lists || []).filter(function(li) {
+            return !isCanonicalList(li, "list") && !isCanonicalList(li, "wish") && !isCanonicalList(li, "gifts")
+        });
+        var ix = extras.findIndex(function(li) {
+            return li.id === list.id
+        });
+        if (ix < 0) ix = 0;
+        return LIST_ACCENTS[3 + ix % (LIST_ACCENTS.length - 3)]
+    }
+
+    function listTagHtml(list, opts) {
+        opts = opts || {};
+        if (!list) return "";
+        var c = listAccent(list);
+        var open = opts.open !== !1;
+        var tag = open ? "button" : "span";
+        var extra = open ? ' type="button" data-open-list="' + h(list.id) + '"' : "";
+        return "<" + tag + ' class="list-tag" style="--list-c:' + h(c.fg) + '"' + extra + '><span class="list-swatch" aria-hidden="true"></span>' + h(list.name) + "</" + tag + ">"
+    }
+
+    function listPickHtml(list, opts) {
+        opts = opts || {};
+        if (!list) return "";
+        var c = listAccent(list);
+        var attrs = ' type="button" class="list-pick' + (opts.on ? " on" : "") + (opts.extraClass ? " " + opts.extraClass : "") + '" style="--list-c:' + h(c.fg) + '"';
+        opts.add && (attrs += ' data-add-list="' + h(list.id) + '"');
+        opts.move && (attrs += ' data-move-list="' + h(list.id) + '"');
+        opts.include && (attrs += ' data-include="' + h(list.id) + '"');
+        opts.pressed && (attrs += ' aria-pressed="' + (opts.on ? "true" : "false") + '"');
+        return "<button" + attrs + '><span class="list-swatch" aria-hidden="true"></span>' + h(list.name) + (opts.count != null ? " · " + opts.count : "") + "</button>"
+    }
+
+    function isAllView() {
+        return w.listId === "all"
+    }
+
+    function allGroupKey() {
+        try {
+            return hhId() ? "lh-all-group:" + hhId() : "lh-all-group"
+        } catch (e) {
+            return "lh-all-group"
+        }
+    }
+
+    function allGroupBy() {
+        var v = w.allGroupBy || "list";
+        return v === "mix" || v === "area" ? v : "list"
+    }
+
+    function setAllGroupBy(v) {
+        w.allGroupBy = v === "mix" || v === "area" ? v : "list";
+        try {
+            localStorage.setItem(allGroupKey(), w.allGroupBy)
+        } catch (e) {}
+        se()
+    }
+
+    function rememberAddList(id) {
+        if (!id || id === "all") return;
+        w.addListId = id;
+        try {
+            hhId() && localStorage.setItem("lh-add-list:" + hhId(), id)
+        } catch (e) {}
+    }
+
+    function addTargetList() {
+        var id = w.addListId;
+        var li = id && findList(id);
+        if (li && listIsLive(li) && listInArea(li)) return li;
+        if (!isAllView()) return currentList();
+        return sortLists(liveLists())[0] || null
+    }
+
+    function currentKind() {
+        if (isAllView()) return kindForList(addTargetList());
+        return w.kind
+    }
+
+    function allNeededItems() {
+        var ids = {};
+        liveLists().forEach(function(li) {
+            ids[li.id] = 1
+        });
+        return w.items.filter(function(i) {
+            return ids[i.list_id] && "needed" === i.status
+        })
+    }
+
+    function allNeededCount() {
+        return allNeededItems().length
+    }
+
     function findList(id) {
         return (w.lists || []).find(function(t) {
             return t.id === id
@@ -1353,7 +1479,7 @@ function lhAuthRedirect() {
     function persistList() {
         try {
             hhId() && w.listId && localStorage.setItem("lh-list:" + hhId(), w.listId);
-            localStorage.setItem("lh5-kind", w.kind || "needs")
+            isAllView() || localStorage.setItem("lh5-kind", w.kind || "needs")
         } catch (e) {}
         try {
             var u = new URL(location.href);
@@ -1367,6 +1493,7 @@ function lhAuthRedirect() {
         if (!list) return !1;
         w.listId = list.id;
         w.kind = kindForList(list);
+        rememberAddList(list.id);
         persistList();
         if (!opts || !opts.silent) se();
         return !0
@@ -1376,6 +1503,13 @@ function lhAuthRedirect() {
         var list = findList(id);
         if (!list || !listIsLive(list)) return !1;
         return applyList(list, opts)
+    }
+
+    function selectAll(opts) {
+        w.listId = "all";
+        persistList();
+        if (!opts || !opts.silent) se();
+        return !0
     }
 
     function listParam() {
@@ -1396,6 +1530,10 @@ function lhAuthRedirect() {
         try {
             wanted = wanted || localStorage.getItem("lh-list:" + hhId())
         } catch (e) {}
+        if (wanted === "all") {
+            selectAll({ silent: !0 });
+            return
+        }
         var hit = wanted && live.find(function(li) {
             return li.id === wanted
         });
@@ -1475,8 +1613,10 @@ function lhAuthRedirect() {
         return r.error ? (g(r.error.message, !0), null) : (w.stores.push(r.data), f("Added store " + r.data.name), r.data)
     }
     async function ne(e) {
-        var t = currentList() || X(w.kind);
+        var t = addTargetList() || currentList() || X(w.kind);
         if (!t) return g("List not found - refresh", !0);
+        var listKind = kindForList(t);
+        rememberAddList(t.id);
         var n = [];
         g("Adding" + (e.length > 1 ? " " + e.length : "") + "…");
         for (var a = 0; a < e.length; a++) {
@@ -1507,7 +1647,7 @@ function lhAuthRedirect() {
                     g(c.error.message, !0);
                     break
                 }
-                var rpx = "wish" !== w.kind && rpFor(i.name);
+                var rpx = "wish" !== listKind && rpFor(i.name);
                 rpx && rpx.probably_have && (rpSignal(i.name, i.signalKind || "add"), i.signaled = !0);
                 w.items.push(c.data), n.push(c.data), ("local" === r.source || "barcode" === r.source && i.hint && i.hint.text) && J(c.data, i.hint && i.hint.text), ae(i.name, o)
             }
@@ -1597,13 +1737,68 @@ function lhAuthRedirect() {
         requestAnimationFrame(apply)
     }
 
+    async function toggleItemStatus(e) {
+        if (!e) return;
+        var t = "needed" === e.status ? "checked" : "needed";
+        e.status = t;
+        if ("checked" === t) {
+            e.checked_at = (new Date).toISOString();
+            var active = (w.trips || [])[0];
+            if (active) {
+                e.checked_trip_id = active.id;
+                e.checked_store_id = active.store_id;
+                e.checked_store_name = active.store_name
+            } else if (e.preferred_store_id) {
+                var st = Y(e.preferred_store_id);
+                st && (e.checked_store_id = st.id, e.checked_store_name = st.name)
+            }
+        } else e.checked_at = null, e.checked_trip_id = null;
+        se();
+        var n = await _().from("lh_items").update({
+            status: t,
+            updated_at: (new Date).toISOString()
+        }).eq("id", e.id);
+        n.error ? g(n.error.message, !0) : setTimeout(loadRepurchase, 500)
+    }
+
+    async function deleteItem(e) {
+        if (!e) return;
+        w.items = w.items.filter(function(t) {
+            return t !== e
+        }), se();
+        var t = await _().from("lh_items").delete().eq("id", e.id);
+        t.error ? (g(t.error.message, !0), O()) : f("Deleted “" + e.name + "”")
+    }
+
+    async function moveItemToList(item, listId) {
+        if (!item || !listId || item.list_id === listId) return;
+        var dest = findList(listId);
+        if (!dest || !listIsLive(dest)) return;
+        var prev = item.list_id;
+        item.list_id = listId;
+        rememberAddList(listId);
+        se();
+        var r = await _().from("lh_items").update({
+            list_id: listId,
+            updated_at: (new Date).toISOString()
+        }).eq("id", item.id);
+        if (r.error) {
+            item.list_id = prev;
+            se();
+            return g(r.error.message, !0)
+        }
+        f("Moved to " + dest.name)
+    }
+
     function addPlaceholder() {
-        var list = currentList();
+        var list = isAllView() ? addTargetList() : currentList();
+        if (isAllView()) return list ? "Add to " + list.name + "…" : "Add item…";
         if ("wish" === w.kind) return list && list.name && list.name !== "Wishlist" ? "Add to " + list.name + "…" : "Add to wishlist…";
         return list && list.name && list.name !== "List" ? "Add to " + list.name + "…" : "Add item…"
     }
 
     function emptyListCopy() {
+        if (isAllView()) return "Nothing on any list. Add what you need.";
         var list = currentList(),
             name = list && list.name ? list.name : ("wish" === w.kind ? "Wishlist" : "List");
         return "wish" === w.kind ? name + " is empty. Add things you’d like someday." : "Nothing on " + name + ". Add what you need. We'll sort it."
@@ -1613,14 +1808,19 @@ function lhAuthRedirect() {
         var scroller = l("#list-switcher-scroller");
         if (!scroller) return;
         var lists = sortLists(liveLists());
-        scroller.classList.toggle("few", lists.length <= 2);
-        scroller.innerHTML = lists.map(function(li) {
+        var allOn = isAllView();
+        var total = allNeededCount();
+        scroller.classList.toggle("few", lists.length <= 1);
+        var allTab = '<button class="tab' + (allOn ? " active" : "") + '" type="button" role="tab" data-list="all" aria-selected="' + (allOn ? "true" : "false") + '"><span class="tab-dot" aria-hidden="true"></span><span class="tab-name">All</span>' + (total ? '<span class="n">' + total + "</span>" : "") + "</button>";
+        scroller.innerHTML = allTab + lists.map(function(li) {
             var n = $(li.id).length;
-            return '<button class="tab' + (li.id === w.listId ? " active" : "") + '" type="button" role="tab" data-list="' + h(li.id) + '" data-kind="' + h(kindForList(li)) + '" aria-selected="' + (li.id === w.listId ? "true" : "false") + '"><span class="tab-name">' + h(li.name) + "</span>" + (n ? '<span class="n">' + n + "</span>" : "") + "</button>"
+            var c = listAccent(li);
+            return '<button class="tab' + (li.id === w.listId ? " active" : "") + '" type="button" role="tab" data-list="' + h(li.id) + '" data-kind="' + h(kindForList(li)) + '" aria-selected="' + (li.id === w.listId ? "true" : "false") + '" style="--list-c:' + h(c.fg) + '"><span class="tab-dot" aria-hidden="true"></span><span class="tab-name">' + h(li.name) + "</span>" + (n ? '<span class="n">' + n + "</span>" : "") + "</button>"
         }).join("");
         u("#list-switcher-scroller .tab").forEach(function(btn) {
             btn.onclick = function() {
-                selectList(btn.getAttribute("data-list"))
+                var id = btn.getAttribute("data-list");
+                "all" === id ? selectAll() : selectList(id)
             }
         });
         var active = scroller.querySelector(".tab.active");
@@ -1630,6 +1830,231 @@ function lhAuthRedirect() {
         });
         var more = l("#list-more-btn");
         more && (more.disabled = !currentList())
+    }
+
+    function renderAddToRow() {
+        var row = l("#add-to-row"),
+            chips = l("#add-to-chips");
+        if (!row || !chips) return;
+        if (!isAllView()) {
+            row.classList.add("hidden");
+            chips.innerHTML = "";
+            return
+        }
+        row.classList.remove("hidden");
+        var target = addTargetList();
+        var lists = sortLists(liveLists());
+        chips.innerHTML = lists.map(function(li) {
+            return listPickHtml(li, { add: !0, on: !!(target && target.id === li.id), pressed: !0 })
+        }).join("") + '<button type="button" class="list-pick new" id="add-to-new">+ New list</button>';
+        u("#add-to-chips [data-add-list]").forEach(function(btn) {
+            btn.onclick = function() {
+                rememberAddList(btn.getAttribute("data-add-list"));
+                l("#item-name") && (l("#item-name").placeholder = addPlaceholder());
+                l("#recipe-btn") && l("#recipe-btn").classList.toggle("hidden", "needs" !== currentKind());
+                renderAddToRow()
+            }
+        });
+        var nw = l("#add-to-new");
+        nw && (nw.onclick = function() {
+            openCreateList({ stayOnAll: !0 })
+        })
+    }
+
+    function groupByLabel() {
+        var v = allGroupBy();
+        return v === "mix" ? "Mix together" : v === "area" ? "Group by store area" : "Group by list"
+    }
+
+    function allToolbarHtml() {
+        var v = allGroupBy();
+        return '<div class="all-toolbar"><div class="group-by-wrap"><button type="button" class="group-by-btn" id="all-group-btn" aria-haspopup="listbox" aria-expanded="false">' + h(groupByLabel()) + ' <span class="caret" aria-hidden="true">v</span></button><div class="group-by-menu hidden" id="all-group-menu" role="listbox" aria-label="Group items">' +
+            [["list", "Group by list"], ["mix", "Mix together"], ["area", "Group by store area"]].map(function(pair) {
+                return '<button type="button" role="option" data-group="' + pair[0] + '" aria-selected="' + (v === pair[0] ? "true" : "false") + '">' + h(pair[1]) + "</button>"
+            }).join("") + "</div></div></div>"
+    }
+
+    function allItemHtml(item, opts) {
+        opts = opts || {};
+        var list = findList(item.list_id);
+        var pill = item.qty ? h(item.qty) : (item.target_price != null ? "$" + h(money(item.target_price)) : "");
+        var open = w.expandedItemId === item.id;
+        var showTag = opts.showTag !== !1;
+        return '<article class="item all-item' + (open ? " open" : "") + '" data-id="' + h(item.id) + '"><div class="all-row"><button class="check-btn" type="button" data-act="toggle" aria-label="Got it">✓</button><div class="all-line"><span class="item-name">' + h(item.name) + "</span>" + (pill ? '<span class="badge qty-pill">' + pill + "</span>" : "") + (showTag && list ? listTagHtml(list) : "") + '<button type="button" class="all-expand" data-act="expand" aria-label="' + (open ? "Collapse" : "Expand") + '" aria-expanded="' + (open ? "true" : "false") + '">▸</button></div></div>' + (open ? allExpandHtml(item) : "") + "</article>"
+    }
+
+    function allExpandHtml(item) {
+        var cat = catOf(item);
+        var links = parseLinks(item.product_links);
+        var others = sortLists(liveLists()).filter(function(li) {
+            return li.id !== item.list_id
+        });
+        var notes = item.notes ? h(item.notes) : '<span class="muted">No notes</span>';
+        var price = item.target_price != null ? "$" + h(money(item.target_price)) : "";
+        var link = links[0] ? '<a href="' + h(links[0].url) + '" target="_blank" rel="noopener">' + h(links[0].label || "Open link") + "</a>" : "";
+        return '<div class="item-expand-panel">' +
+            '<div class="expand-row"><span class="expand-k">Notes</span><span class="expand-v">' + notes + "</span></div>" +
+            (price ? '<div class="expand-row"><span class="expand-k">Target</span><span class="expand-v">' + price + "</span></div>" : "") +
+            (link ? '<div class="expand-row"><span class="expand-k">Link</span><span class="expand-v">' + link + "</span></div>" : "") +
+            '<div class="expand-row"><span class="expand-k">Category</span><span class="expand-v"><button type="button" class="badge cat' + ("local" === item.category_source ? " guess" : "") + '" data-act="cat">' + h((cat.subEmoji || cat.emoji || "📦") + " " + cat.label) + "</button></span></div>" +
+            '<div class="expand-actions"><button type="button" class="btn sm" data-act="findopts">Find options</button><button type="button" class="btn ghost sm" data-act="edit">Edit details</button><button type="button" class="btn ghost sm" data-act="del">Delete</button></div>' +
+            (others.length ? '<div class="expand-move"><span class="expand-k">Move to</span><div class="add-to-chips">' + others.map(function(li) {
+                return listPickHtml(li, { move: !0 })
+            }).join("") + "</div></div>" : "") +
+            "</div>"
+    }
+
+    function groupItemsByStoreArea(items) {
+        var buckets = {};
+        (items || []).forEach(function(it) {
+            var cat = catOf(it);
+            var key = cat.subsection || cat.section || "Other";
+            if (!buckets[key]) buckets[key] = {
+                name: key,
+                emoji: cat.subEmoji || cat.emoji || "📦",
+                section: cat.section || "Other",
+                subsection: cat.subsection || "",
+                items: []
+            };
+            buckets[key].items.push(it)
+        });
+        return Object.keys(buckets).map(function(k) {
+            return buckets[k]
+        }).sort(function(a, b) {
+            return LHCats.sortIndex(a.section, a.subsection) - LHCats.sortIndex(b.section, b.subsection)
+        })
+    }
+
+    function bindAllItem(article, item) {
+        if (!article || !item) return;
+        var tog = article.querySelector('[data-act="toggle"]');
+        tog && (tog.onclick = function(ev) {
+            ev && ev.stopPropagation && ev.stopPropagation();
+            toggleItemStatus(item)
+        });
+        var expand = function(ev) {
+            if (ev && ev.target && ev.target.closest && ev.target.closest('[data-act="toggle"], [data-act="cat"], [data-act="findopts"], [data-act="edit"], [data-act="del"], [data-move-list], [data-open-list], a')) return;
+            w.expandedItemId = w.expandedItemId === item.id ? null : item.id;
+            se()
+        };
+        article.querySelector('[data-act="expand"]') && (article.querySelector('[data-act="expand"]').onclick = function(ev) {
+            ev && ev.stopPropagation && ev.stopPropagation();
+            expand(ev)
+        });
+        article.querySelector(".all-line") && (article.querySelector(".all-line").onclick = expand);
+        article.querySelector('[data-act="del"]') && (article.querySelector('[data-act="del"]').onclick = function(ev) {
+            ev && ev.stopPropagation && ev.stopPropagation();
+            deleteItem(item)
+        });
+        article.querySelector('[data-act="findopts"]') && (article.querySelector('[data-act="findopts"]').onclick = function(ev) {
+            ev && ev.stopPropagation && ev.stopPropagation();
+            openFindOptions(item)
+        });
+        article.querySelector('[data-act="edit"]') && (article.querySelector('[data-act="edit"]').onclick = function(ev) {
+            ev && ev.stopPropagation && ev.stopPropagation();
+            openWish(item)
+        });
+        article.querySelector('[data-act="cat"]') && (article.querySelector('[data-act="cat"]').onclick = function(n) {
+            n && n.stopPropagation && n.stopPropagation();
+            var cur = catOf(item);
+            U('<div class="modal-top"><strong>Category for “' + h(item.name) + '”</strong><button class="btn ghost sm" data-close>Close</button></div>' + LHCats.pickerHtml(cur) + '<p class="hint">Optional. We will remember this for next time. You never have to set it.</p>'), u("#sheet [data-section]").forEach(function(t) {
+                t.onclick = async function() {
+                    var resolved = LHCats.fromStored(t.dataset.section, t.dataset.sub || "", item.name, {
+                        trustSection: !0,
+                        source: "user"
+                    });
+                    N(), applyResolved(item, resolved, "user"), se();
+                    var i = await _().from("lh_items").update(itemCatPatch(resolved, "user")).eq("id", item.id);
+                    if (i.error) return g(i.error.message, !0);
+                    cacheUpsert(item.name, resolved, "user")
+                }
+            })
+        });
+        Array.prototype.slice.call(article.querySelectorAll("[data-move-list]")).forEach(function(btn) {
+            btn.onclick = function(ev) {
+                ev && ev.stopPropagation && ev.stopPropagation();
+                moveItemToList(item, btn.getAttribute("data-move-list"))
+            }
+        });
+        Array.prototype.slice.call(article.querySelectorAll("[data-open-list]")).forEach(function(btn) {
+            btn.onclick = function(ev) {
+                ev && ev.stopPropagation && ev.stopPropagation();
+                selectList(btn.getAttribute("data-open-list"))
+            }
+        })
+    }
+
+    function bindAllView() {
+        u("#items .all-item").forEach(function(el) {
+            var item = w.items.find(function(t) {
+                return t.id === el.dataset.id
+            });
+            bindAllItem(el, item)
+        });
+        u("#items [data-open-list]").forEach(function(btn) {
+            if (btn.closest && btn.closest(".all-item")) return;
+            btn.onclick = function() {
+                selectList(btn.getAttribute("data-open-list"))
+            }
+        });
+        var gbtn = l("#all-group-btn"),
+            menu = l("#all-group-menu");
+        if (gbtn && menu) {
+            gbtn.onclick = function(ev) {
+                ev && ev.stopPropagation && ev.stopPropagation();
+                var open = menu.classList.contains("hidden");
+                menu.classList.toggle("hidden", !open);
+                gbtn.setAttribute("aria-expanded", open ? "true" : "false");
+                if (open) setTimeout(function() {
+                    document.addEventListener("click", function hideMenu(ev2) {
+                        if (ev2 && ev2.target && ev2.target.closest && ev2.target.closest(".group-by-wrap")) return;
+                        menu.classList.add("hidden");
+                        gbtn.setAttribute("aria-expanded", "false");
+                        document.removeEventListener("click", hideMenu)
+                    })
+                }, 0)
+            };
+            u("#all-group-menu [data-group]").forEach(function(btn) {
+                btn.onclick = function(ev) {
+                    ev && ev.stopPropagation && ev.stopPropagation();
+                    setAllGroupBy(btn.getAttribute("data-group"))
+                }
+            })
+        }
+    }
+
+    function renderAllView() {
+        var d = l("#items");
+        if (!d) return;
+        var items = allNeededItems();
+        var mode = allGroupBy();
+        var body = "";
+        if (!items.length) body = '<div class="empty">' + emptyListCopy() + "</div>";
+        else if (mode === "mix") {
+            var mixed = items.slice().sort(function(a, b) {
+                return new Date(b.created_at || 0) - new Date(a.created_at || 0) || String(b.id).localeCompare(String(a.id))
+            });
+            body = mixed.map(function(it) {
+                return allItemHtml(it, { showTag: !0 })
+            }).join("")
+        } else if (mode === "area") {
+            body = groupItemsByStoreArea(items).map(function(g) {
+                return '<section class="group area-sec" data-area="' + h(g.name) + '"><div class="group-title"><span>' + g.emoji + " " + h(g.name) + " · " + g.items.length + "</span></div>" + g.items.map(function(it) {
+                    return allItemHtml(it, { showTag: !0 })
+                }).join("") + "</section>"
+            }).join("")
+        } else {
+            body = sortLists(liveLists()).map(function(li) {
+                var rows = $(li.id);
+                if (!rows.length) return "";
+                var c = listAccent(li);
+                return '<section class="group" data-list-sec="' + h(li.id) + '"><div class="group-title list-sec" style="--list-c:' + h(c.fg) + '"><span><span class="list-swatch" aria-hidden="true"></span>' + h(li.name) + " · " + rows.length + '</span><button type="button" class="open-list-link" data-open-list="' + h(li.id) + '">Open list ></button></div>' + rows.map(function(it) {
+                    return allItemHtml(it, { showTag: !0 })
+                }).join("") + "</section>"
+            }).join("")
+        }
+        d.innerHTML = allToolbarHtml() + body;
+        bindAllView()
     }
 
     function se() {
@@ -1656,9 +2081,11 @@ function lhAuthRedirect() {
                 }
             }
             renderListSwitcher();
+            l("#app") && l("#app").classList.toggle("all-view", isAllView());
             var e = l("#item-store"),
                 t = e.value;
-            e.innerHTML = ee(t), w.pending || (l("#item-name").placeholder = addPlaceholder()), l("#trip-banners").innerHTML = "needs" === w.kind ? w.trips.map(function(e) {
+            var showTrips = isAllView() || "needs" === w.kind;
+            e.innerHTML = ee(t), w.pending || (l("#item-name").placeholder = addPlaceholder()), l("#trip-banners").innerHTML = showTrips ? w.trips.map(function(e) {
                 var t = e.items.length,
                     n = e.items.filter(function(e) {
                         return e.checked
@@ -1668,7 +2095,11 @@ function lhAuthRedirect() {
                 e.onclick = function() {
                     le(e.dataset.trip)
                 }
-            }), l("#plan-bar").classList.toggle("hidden", "needs" !== w.kind); l("#recipe-btn") && l("#recipe-btn").classList.toggle("hidden", "needs" !== w.kind);
+            }), l("#plan-bar").classList.toggle("hidden", !showTrips); l("#recipe-btn") && l("#recipe-btn").classList.toggle("hidden", "needs" !== currentKind());
+            renderAddToRow();
+            if (isAllView()) {
+                renderAllView()
+            } else {
             var n = K(),
                 o = n.filter(function(e) {
                     return "needed" === e.status
@@ -1736,36 +2167,9 @@ function lhAuthRedirect() {
                         return
                     }
                     t && (c[t.id] && "needed" === t.status && e.querySelector(".item-meta") && e.querySelector(".item-meta").insertAdjacentHTML("beforeend", '<span class="badge">🛒 ' + h(c[t.id]) + " trip</span>"), "needed" !== t.status && e.querySelector(".item-body") && e.querySelector(".item-body").insertAdjacentHTML("beforeend", recentsMeta(t)), (t.checked_trip_id || t.trip_id) && "needed" !== t.status && e.setAttribute("data-trip", t.checked_trip_id || t.trip_id), e.querySelector('[data-act="toggle"]').onclick = function() {
-                        !async function(e) {
-                            var t = "needed" === e.status ? "checked" : "needed";
-                            e.status = t;
-                            if ("checked" === t) {
-                                e.checked_at = (new Date).toISOString();
-                                var active = (w.trips || [])[0];
-                                if (active) {
-                                    e.checked_trip_id = active.id;
-                                    e.checked_store_id = active.store_id;
-                                    e.checked_store_name = active.store_name
-                                } else if (e.preferred_store_id) {
-                                    var st = Y(e.preferred_store_id);
-                                    st && (e.checked_store_id = st.id, e.checked_store_name = st.name)
-                                }
-                            } else e.checked_at = null, e.checked_trip_id = null;
-                            se();
-                            var n = await _().from("lh_items").update({
-                                status: t,
-                                updated_at: (new Date).toISOString()
-                            }).eq("id", e.id);
-                            n.error ? g(n.error.message, !0) : setTimeout(loadRepurchase, 500)
-                        }(t)
+                        toggleItemStatus(t)
                     }, e.querySelector('[data-act="del"]').onclick = function() {
-                        !async function(e) {
-                            w.items = w.items.filter(function(t) {
-                                return t !== e
-                            }), se();
-                            var t = await _().from("lh_items").delete().eq("id", e.id);
-                            t.error ? (g(t.error.message, !0), O()) : f("Deleted “" + e.name + "”")
-                        }(t)
+                        deleteItem(t)
                     },                     (e.querySelector('[data-act="detail"]') || {onclick: null}).onclick = function(n) {
                         if (!(n && n.target && n.target.closest && n.target.closest('[data-act="cat"], [data-act="findopts"], [data-act="rename"]'))) openWish(t)
                     }, LHRename.attachRename(e, t, {
@@ -1782,7 +2186,7 @@ function lhAuthRedirect() {
                         n && n.stopPropagation && n.stopPropagation();
                         var e = t,
                             cur = catOf(e);
-                        U('<div class="modal-top"><strong>Category for “' + h(e.name) + '”</strong><button class="btn ghost sm" data-close>Close</button></div>' + LHCats.pickerHtml(cur) + '<p class="hint">Optional — we’ll remember this for next time. You never have to set it.</p>'), u("#sheet [data-section]").forEach(function(t) {
+                        U('<div class="modal-top"><strong>Category for “' + h(e.name) + '”</strong><button class="btn ghost sm" data-close>Close</button></div>' + LHCats.pickerHtml(cur) + '<p class="hint">Optional. We will remember this for next time. You never have to set it.</p>'), u("#sheet [data-section]").forEach(function(t) {
                             t.onclick = async function() {
                                 var resolved = LHCats.fromStored(t.dataset.section, t.dataset.sub || "", e.name, {
                                     trustSection: !0,
@@ -1822,6 +2226,7 @@ function lhAuthRedirect() {
                 var m = l("#clear-done");
                 m && (m.onclick = ce)
             } else d.innerHTML = '<div class="empty">' + emptyListCopy() + "</div>"
+            }
         }
         syncPlanBarPad()
     }
@@ -1851,6 +2256,17 @@ function lhAuthRedirect() {
         return li && li.name ? li.name : ""
     }
 
+    function listOfItemOrRow(row) {
+        if (!row) return null;
+        if (row.list_id) return findList(row.list_id);
+        if (row.item_id) {
+            var item = w.items.find(function(x) { return x.id === row.item_id });
+            if (item) return findList(item.list_id)
+        }
+        if (row.list_name) return (w.lists || []).find(function(li) { return li.name === row.list_name }) || { name: row.list_name, slug: "" };
+        return null
+    }
+
     function tripItemListName(row) {
         if (!row) return "";
         if (row.list_name) return row.list_name;
@@ -1859,16 +2275,34 @@ function lhAuthRedirect() {
     }
 
     function de(e) {
+        var fromAll = isAllView();
         var source = currentList();
         var t = {
             storeId: e || null,
             picked: {},
             extra: {},
             sourceId: source && source.id || null,
-            extraOpen: !1
+            extraOpen: !1,
+            fromAll: fromAll,
+            included: {}
         };
+        if (fromAll) {
+            sortLists(liveLists()).forEach(function(li) {
+                t.included[li.id] = !0
+            })
+        }
 
         function pickable() {
+            if (t.fromAll) {
+                var out = [],
+                    seen = {};
+                Object.keys(t.included).forEach(function(id) {
+                    if (t.included[id]) $(id).forEach(function(it) {
+                        seen[it.id] || (out.push(it), seen[it.id] = 1)
+                    })
+                });
+                return out
+            }
             var ids = {},
                 out = $(t.sourceId);
             Object.keys(t.extra).forEach(function(id) {
@@ -1888,6 +2322,10 @@ function lhAuthRedirect() {
         function n() {
             t.picked = {};
             pickable().forEach(function(e) {
+                if (t.fromAll) {
+                    if (t.storeId) t.picked[e.id] = !0;
+                    return
+                }
                 var fromSource = e.list_id === t.sourceId;
                 var fromExtra = !!t.extra[e.list_id];
                 if (fromExtra) t.picked[e.id] = !0;
@@ -1903,25 +2341,30 @@ function lhAuthRedirect() {
                         return t.picked[e]
                     }).length,
                     c = Y(t.storeId);
-                var extraHtml = others.length ? '<details class="extra-lists"' + (t.extraOpen ? " open" : "") + '><summary>Also include items from other lists</summary>' + others.map(function(li) {
+                var extraHtml = t.fromAll ? '<p class="hint" id="trip-include-hint">All included. Tap a list to leave it out.</p><div class="trip-include" id="trip-include">' + sortLists(liveLists()).map(function(li) {
+                    return listPickHtml(li, { include: !0, on: !!t.included[li.id], count: $(li.id).length, pressed: !0 })
+                }).join("") + "</div>" : (others.length ? '<details class="extra-lists"' + (t.extraOpen ? " open" : "") + '><summary>Also include items from other lists</summary>' + others.map(function(li) {
                     var n = $(li.id).length;
                     return '<div class="pick" data-extra="' + h(li.id) + '"><span class="check-btn' + (t.extra[li.id] ? " on" : "") + '">✓</span><div class="item-body"><div class="item-name">' + h(li.name) + '</div><div class="item-meta"><span class="badge">' + n + " needed</span></div></div></div>"
-                }).join("") + "</details>" : "";
+                }).join("") + "</details>" : "");
                 var mixed = {};
                 o.forEach(function(it) { mixed[it.list_id] = 1 });
-                var showListBadge = Object.keys(mixed).length > 1;
+                var showListBadge = t.fromAll || Object.keys(mixed).length > 1;
                 function pickRow(item) {
                     var st = Y(item.preferred_store_id);
-                    var from = showListBadge ? listNameOfItem(item) : "";
-                    return '<div class="pick" data-pick="' + item.id + '"><span class="check-btn' + (t.picked[item.id] ? " on" : "") + '">✓</span><div class="item-body"><div class="item-name">' + h(item.name) + '</div><div class="item-meta">' + (item.qty ? '<span class="badge">' + h(item.qty) + "</span>" : "") + (st ? '<span class="badge">' + h(st.name) + "</span>" : "") + (from ? '<span class="badge list-from">' + h(from) + "</span>" : "") + "</div></div></div>"
+                    var fromList = showListBadge ? listOfItemOrRow(item) : null;
+                    var from = fromList ? listTagHtml(fromList, { open: !1 }) : "";
+                    return '<div class="pick" data-pick="' + item.id + '"><span class="check-btn' + (t.picked[item.id] ? " on" : "") + '">✓</span><div class="item-body"><div class="item-name">' + h(item.name) + '</div><div class="item-meta">' + (item.qty ? '<span class="badge">' + h(item.qty) + "</span>" : "") + (st ? '<span class="badge">' + h(st.name) + "</span>" : "") + from + "</div></div></div>"
                 }
-                U('<div class="modal-top"><strong>Trip list</strong><button class="btn ghost sm" data-close>Close</button></div><p class="hint" style="margin-top:0">A store run starting from ' + h(sourceName) + '. Checking items off updates them on their own list.</p><p class="hint">Where are you going?</p><div class="chips" id="trip-stores">' + w.stores.map(function(e) {
+                var intro = t.fromAll ? "A store run from every active list. Checking items off updates them on their own list." : "A store run starting from " + h(sourceName) + ". Checking items off updates them on their own list.";
+                var emptyCopy = t.fromAll ? "No items on the included lists. Add some, or tap a list back on." : h(sourceName) + " is empty. Add items first, or include another list.";
+                U('<div class="modal-top"><strong>Trip list</strong><button class="btn ghost sm" data-close>Close</button></div><p class="hint" style="margin-top:0">' + intro + '</p><p class="hint">Where are you going?</p><div class="chips" id="trip-stores">' + w.stores.map(function(e) {
                     return '<button class="chip-btn' + (t.storeId === e.id ? " on" : "") + '" data-store="' + e.id + '">' + h(e.name) + "</button>"
                 }).join("") + '<button class="chip-btn" data-store="__new__">+ Other store…</button></div>' + extraHtml + '<p class="hint">Tick what to get on this trip:</p>' + (o.length ? re(o).map(function(e) {
                     return '<div class="group-title"><span>' + e.emoji + " " + h(e.section) + '</span><button class="btn ghost sm" data-allcat="' + h(e.section) + '">All</button></div>' + e.subs.map(function(s) {
                         return (s.name ? '<div class="subhead"><span>' + h(s.name) + "</span></div>" : "") + s.items.map(pickRow).join("")
                     }).join("")
-                }).join("") : '<div class="empty">' + h(sourceName) + " is empty — add items first, or include another list.</div>") + '<div class="sheet-foot"><button class="btn primary" id="trip-start"' + (s && c ? "" : " disabled") + ">" + (c ? "Start " + h(c.name) + " trip · " + s + " item" + (1 === s ? "" : "s") : "Pick a store") + "</button></div>"), u("#sheet [data-store]").forEach(function(a) {
+                }).join("") : '<div class="empty">' + emptyCopy + "</div>") + '<div class="sheet-foot"><button class="btn primary" id="trip-start"' + (s && c ? "" : " disabled") + ">" + (c ? "Start " + h(c.name) + " trip · " + s + " item" + (1 === s ? "" : "s") : "Pick a store") + "</button></div>"), u("#sheet [data-store]").forEach(function(a) {
                     a.onclick = async function() {
                         if ("__new__" === a.dataset.store) {
                             var i = await te(prompt("Store name?"));
@@ -1935,6 +2378,14 @@ function lhAuthRedirect() {
                         var id = btn.getAttribute("data-extra");
                         t.extra[id] = !t.extra[id];
                         t.extraOpen = !0;
+                        n();
+                        e()
+                    }
+                });
+                u("#sheet [data-include]").forEach(function(btn) {
+                    btn.onclick = function() {
+                        var id = btn.getAttribute("data-include");
+                        t.included[id] = !t.included[id];
                         n();
                         e()
                     }
@@ -2044,8 +2495,9 @@ function lhAuthRedirect() {
             U('<div class="modal-top"><strong>🛒 ' + h(t.store_name) + ' trip list</strong><button class="btn ghost sm" data-close>Close</button></div><p class="hint" style="margin-top:0" id="trip-count">' + o + " of " + n + " in the cart. Tap items as you grab them." + (mixedTrip ? " Items stay on their own lists." : "") + "</p>" + tripTip + s.map(function(e) {
                 return '<div class="group-title"><span>' + e.emoji + " " + h(e.section) + "</span></div>" + e.subs.map(function(sub) {
                     return (sub.name ? '<div class="subhead"><span>' + h(sub.name) + "</span></div>" : "") + sub.items.map(function(e) {
-                        var from = mixedTrip ? tripItemListName(e) : "";
-                        return '<div class="pick" data-ti="' + e.id + '"><span class="check-btn' + (e.checked ? " on" : "") + '">✓</span><div class="item-body"><div class="item-name" style="' + (e.checked ? "text-decoration:line-through;color:var(--muted)" : "") + '">' + h(e.name) + "</div>" + (e.qty || from ? '<div class="item-meta">' + (e.qty ? '<span class="badge">' + h(e.qty) + "</span>" : "") + (from ? '<span class="badge list-from">' + h(from) + "</span>" : "") + "</div>" : "") + "</div></div>"
+                        var fromList = mixedTrip ? listOfItemOrRow(e) : null;
+                        var from = fromList ? listTagHtml(fromList, { open: !1 }) : "";
+                        return '<div class="pick" data-ti="' + e.id + '"><span class="check-btn' + (e.checked ? " on" : "") + '">✓</span><div class="item-body"><div class="item-name" style="' + (e.checked ? "text-decoration:line-through;color:var(--muted)" : "") + '">' + h(e.name) + "</div>" + (e.qty || from ? '<div class="item-meta">' + (e.qty ? '<span class="badge">' + h(e.qty) + "</span>" : "") + from + "</div>" : "") + "</div></div>"
                     }).join("")
                 }).join("")
             }).join("") + (n ? "" : '<div class="empty">No items on this trip yet. Add from a list or snag a one-off below.</div>') + '<div class="trip-oneoff"><input id="trip-snag" type="text" maxlength="200" placeholder="Snag while there (not on a list)"><button type="button" class="btn sm" id="trip-snag-add">Add</button></div>' + '<div class="sheet-foot"><button class="btn" id="trip-more">+ Add more from lists</button><button class="btn primary" id="trip-finish">Finish trip' + (o ? " · " + o + " bought" : "") + '</button><button class="btn ghost sm" id="trip-cancel" style="justify-self:center">Cancel trip</button></div>'), bindAiTips(), u("#sheet [data-ti]").forEach(function(n) {
@@ -2096,8 +2548,9 @@ function lhAuthRedirect() {
                     var r = {};
                     ! function n() {
                         U('<div class="modal-top"><strong>Add to ' + h(e.store_name) + ' trip</strong><button class="btn ghost sm" id="att-back">Back</button></div>' + (i.length ? i.map(function(e) {
-                            var from = listNameOfItem(e);
-                            return '<div class="pick" data-p="' + e.id + '"><span class="check-btn' + (r[e.id] ? " on" : "") + '">✓</span><div class="item-body"><div class="item-name">' + h(e.name) + '</div><div class="item-meta"><span class="badge">' + h(catOf(e).label) + "</span>" + (from ? '<span class="badge list-from">' + h(from) + "</span>" : "") + "</div></div></div>"
+                            var fromList = findList(e.list_id);
+                            var from = fromList ? listTagHtml(fromList, { open: !1 }) : "";
+                            return '<div class="pick" data-p="' + e.id + '"><span class="check-btn' + (r[e.id] ? " on" : "") + '">✓</span><div class="item-body"><div class="item-name">' + h(e.name) + '</div><div class="item-meta"><span class="badge">' + h(catOf(e).label) + "</span>" + from + "</div></div></div>"
                         }).join("") : '<div class="empty">Everything on your lists is already on this trip.</div>') + '<div class="sheet-foot"><button class="btn primary" id="att-add">Add selected</button></div>'), l("#att-back").onclick = t, u("#sheet [data-p]").forEach(function(e) {
                             e.onclick = function() {
                                 r[e.dataset.p] = !r[e.dataset.p], n()
@@ -2165,7 +2618,9 @@ function lhAuthRedirect() {
         }()
     }
 
-    function openCreateList() {
+    function openCreateList(opts) {
+        opts = opts || {};
+        var stayOnAll = !!(opts.stayOnAll && isAllView());
         var kind = "needs";
         var areaId = w.activeAreaId || (w.areas[0] && w.areas[0].id) || null;
         function draw() {
@@ -2195,7 +2650,10 @@ function lhAuthRedirect() {
                     var boot = await lhBootstrap();
                     boot && boot.member && E(boot);
                     var newId = r.data && r.data.id;
-                    newId && selectList(newId, { silent: !0 });
+                    if (newId && stayOnAll) {
+                        rememberAddList(newId);
+                        selectAll({ silent: !0 })
+                    } else newId && selectList(newId, { silent: !0 });
                     se();
                     N();
                     f("Created “" + nm + "”.")
@@ -2656,9 +3114,10 @@ function lhAuthRedirect() {
         if (!items.length) return;
         var b = l("#rc-add");
         b && (b.disabled = !0, b.textContent = "Adding " + items.length + "…");
-        if ("needs" !== w.kind) {
+        if ("needs" !== currentKind()) {
             var grocery = X("needs");
-            grocery && applyList(grocery, { silent: !0 });
+            if (isAllView() && grocery) rememberAddList(grocery.id);
+            else grocery && applyList(grocery, { silent: !0 });
             se()
         }
         var added = await ne(items);
@@ -2671,7 +3130,7 @@ function lhAuthRedirect() {
         var t = l("#item-name"),
             n = t.value.trim();
         if (!n) return t.focus();
-        if ("needs" === w.kind && isLinkOnly(n)) return t.value = "", l("#recipe-chip").classList.add("hidden"), l("#suggest-chips").classList.add("hidden"), void openRecipe(n, !0);
+        if ("needs" === currentKind() && isLinkOnly(n)) return t.value = "", l("#recipe-chip").classList.add("hidden"), l("#suggest-chips").classList.add("hidden"), void openRecipe(n, !0);
         var a = l("#item-store").value;
         "__add__" === a && (a = "");
         var i = {
@@ -2695,12 +3154,12 @@ function lhAuthRedirect() {
         var el = this;
         setTimeout(function() {
             var v = el.value.trim();
-            "needs" === w.kind && isLinkOnly(v) && (el.value = "", l("#recipe-chip").classList.add("hidden"), l("#suggest-chips").classList.add("hidden"), el.blur(), openRecipe(v, !0))
+            "needs" === currentKind() && isLinkOnly(v) && (el.value = "", l("#recipe-chip").classList.add("hidden"), l("#suggest-chips").classList.add("hidden"), el.blur(), openRecipe(v, !0))
         }, 0)
     }), l("#item-name").addEventListener("input", function() {
         (function(v) {
             var c = l("#recipe-chip");
-            if ("needs" !== w.kind || !isLinkOnly(v)) return c.classList.add("hidden"), void(c.innerHTML = "");
+            if ("needs" !== currentKind() || !isLinkOnly(v)) return c.classList.add("hidden"), void(c.innerHTML = "");
             c.innerHTML = '<button type="button" class="chip-btn confirm" id="recipe-chip-btn">🍳 Get the recipe’s ingredients from this link</button>', c.classList.remove("hidden"), l("#recipe-chip-btn").onclick = function() {
                 var u2 = l("#item-name").value.trim();
                 l("#item-name").value = "", c.classList.add("hidden"), openRecipe(u2, !0)
@@ -4149,7 +4608,15 @@ function lhAuthRedirect() {
             formatOpenListMarkdown: formatOpenListMarkdown,
             openAgentSettings: openAgentSettings,
             selectList: selectList,
+            selectAll: selectAll,
+            isAllView: isAllView,
             currentList: currentList,
+            addTargetList: addTargetList,
+            rememberAddList: rememberAddList,
+            allGroupBy: allGroupBy,
+            setAllGroupBy: setAllGroupBy,
+            listAccent: listAccent,
+            moveItemToList: moveItemToList,
             liveLists: liveLists,
             sortLists: sortLists,
             openCreateList: openCreateList,
