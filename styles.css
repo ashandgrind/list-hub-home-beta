@@ -26,7 +26,9 @@ body {
     padding: 0;
     background: var(--bg);
     color: var(--text);
-    min-height: 100%
+    min-height: 100%;
+    max-width: 100%;
+    overflow-x: clip
 }
 
 body {
@@ -285,6 +287,8 @@ select {
 
 .app {
     max-width: 720px;
+    width: 100%;
+    min-width: 0;
     margin: 0 auto;
     padding: 12px 14px calc(16px + var(--safe-b));
     padding-top: calc(12px + var(--safe-t))
@@ -323,7 +327,9 @@ html:has(.app.has-plan-bar) {
     justify-content: space-between;
     align-items: center;
     gap: 10px;
-    margin-bottom: 12px
+    margin-bottom: 12px;
+    min-width: 0;
+    max-width: 100%
 }
 
 .top h1 {
@@ -352,7 +358,8 @@ html:has(.app.has-plan-bar) {
     align-items: stretch;
     gap: 3px;
     margin-bottom: 12px;
-    min-width: 0
+    min-width: 0;
+    max-width: 100%
 }
 
 .list-switcher-scroller {
@@ -392,6 +399,8 @@ html:has(.app.has-plan-bar) {
     font-weight: 650;
     white-space: nowrap;
     max-width: 11.5rem;
+    min-width: 0;
+    overflow: hidden;
     min-height: 38px;
     font-size: .86rem
 }
@@ -588,13 +597,20 @@ html:has(.app.has-plan-bar) {
     border: 1px solid color-mix(in srgb, var(--list-c, var(--accent2)) 45%, var(--line));
     background: color-mix(in srgb, var(--list-c, var(--accent2)) 16%, transparent);
     color: var(--list-c, var(--accent2));
-    max-width: 7.8rem;
+    max-width: min(9.5rem, 46%);
+    min-width: 0;
     white-space: nowrap;
     overflow: hidden;
-    text-overflow: ellipsis;
-    flex: 0 0 auto;
+    flex: 0 1 auto;
     cursor: pointer;
     line-height: 1.2
+}
+
+.list-tag-name {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap
 }
 
 .list-tag .list-swatch,
@@ -608,7 +624,7 @@ html:has(.app.has-plan-bar) {
 }
 
 .list-pick {
-    max-width: none;
+    max-width: 100%;
     padding: 6px 10px 6px 8px;
     font-size: .78rem;
     background: var(--bg2);
@@ -652,7 +668,9 @@ html:has(.app.has-plan-bar) {
 .all-toolbar {
     display: flex;
     justify-content: flex-end;
-    margin: 0 2px 2px
+    margin: 0 2px 2px;
+    min-width: 0;
+    max-width: 100%
 }
 
 .group-by-wrap {
@@ -712,14 +730,25 @@ html:has(.app.has-plan-bar) {
     letter-spacing: 0;
     font-size: .88rem;
     color: var(--text);
-    gap: 8px
+    gap: 8px;
+    min-width: 0;
+    max-width: 100%
 }
 
 .group-title.list-sec > span:first-child {
     display: inline-flex;
     align-items: center;
     gap: 8px;
-    min-width: 0
+    min-width: 0;
+    flex: 1 1 auto;
+    overflow: hidden
+}
+
+.list-sec-name {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap
 }
 
 .open-list-link {
@@ -732,14 +761,17 @@ html:has(.app.has-plan-bar) {
     text-transform: none;
     letter-spacing: 0;
     padding: 4px 0;
-    white-space: nowrap
+    white-space: nowrap;
+    flex: 0 0 auto
 }
 
 .item.all-item {
     padding: 7px 8px 7px 10px;
     gap: 8px;
     flex-wrap: wrap;
-    align-items: center
+    align-items: center;
+    min-width: 0;
+    max-width: 100%
 }
 
 .item.all-item .all-row {
@@ -748,7 +780,8 @@ html:has(.app.has-plan-bar) {
     gap: 8px;
     min-width: 0;
     flex: 1 1 auto;
-    width: 100%
+    width: 100%;
+    overflow: hidden
 }
 
 .item.all-item .all-line {
@@ -756,7 +789,8 @@ html:has(.app.has-plan-bar) {
     align-items: center;
     gap: 8px;
     min-width: 0;
-    flex: 1
+    flex: 1 1 auto;
+    overflow: hidden
 }
 
 .item.all-item .item-name {
@@ -768,8 +802,19 @@ html:has(.app.has-plan-bar) {
     min-width: 0
 }
 
+.item.all-item .list-tag {
+    flex: 0 1 auto;
+    min-width: 0;
+    max-width: min(9.5rem, 42%)
+}
+
 .item.all-item .qty-pill {
-    flex: 0 0 auto;
+    flex: 0 1 auto;
+    min-width: 0;
+    max-width: 5.5rem;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
     font-size: .72rem;
     padding: 2px 7px
 }
@@ -796,7 +841,10 @@ html:has(.app.has-plan-bar) {
     display: grid;
     gap: 8px;
     padding: 6px 4px 4px 38px;
-    width: 100%
+    width: 100%;
+    min-width: 0;
+    max-width: 100%;
+    box-sizing: border-box
 }
 
 .expand-row {
@@ -862,7 +910,9 @@ html:has(.app.has-plan-bar) {
     padding: 12px;
     margin-bottom: 10px;
     display: grid;
-    gap: 10px
+    gap: 10px;
+    min-width: 0;
+    max-width: 100%
 }
 
 .name-row {
@@ -917,7 +967,9 @@ html:has(.app.has-plan-bar) {
 .chips {
     display: flex;
     flex-wrap: wrap;
-    gap: 6px
+    gap: 6px;
+    min-width: 0;
+    max-width: 100%
 }
 
 .chip-btn {
@@ -927,7 +979,12 @@ html:has(.app.has-plan-bar) {
     border-radius: 999px;
     padding: 7px 11px;
     cursor: pointer;
-    font-size: .85rem
+    font-size: .85rem;
+    max-width: 100%;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap
 }
 
 .chip-btn.on,
@@ -970,12 +1027,17 @@ body:has(.app.has-plan-bar) .toast {
 
 .items {
     display: grid;
-    gap: 8px
+    gap: 8px;
+    width: 100%;
+    min-width: 0;
+    max-width: 100%
 }
 
 .group {
     display: grid;
-    gap: 6px
+    gap: 6px;
+    min-width: 0;
+    max-width: 100%
 }
 
 .group-title {
@@ -993,7 +1055,9 @@ body:has(.app.has-plan-bar) .toast {
     font-weight: 700;
     display: flex;
     justify-content: space-between;
-    align-items: center
+    align-items: center;
+    min-width: 0;
+    max-width: 100%
 }
 
 .subhead {
@@ -1026,7 +1090,10 @@ body:has(.app.has-plan-bar) .toast {
     padding: 10px 12px;
     display: flex;
     gap: 10px;
-    align-items: center
+    align-items: center;
+    width: 100%;
+    min-width: 0;
+    max-width: 100%
 }
 
 .item.checked {
@@ -1858,7 +1925,9 @@ body:has(.app.has-plan-bar) .toast {
 }
 #space-bar,
 #area-bar {
-    padding: 0 0 8px
+    padding: 0 0 8px;
+    min-width: 0;
+    max-width: 100%
 }
 #space-bar {
     margin-top: -4px
@@ -1873,7 +1942,12 @@ body:has(.app.has-plan-bar) .toast {
     font-size: .78rem;
     font-weight: 650;
     letter-spacing: .04em;
-    text-transform: uppercase
+    text-transform: uppercase;
+    min-width: 0;
+    max-width: 100%;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap
 }
 .space-heading:first-child {
     margin-top: 4px

@@ -27,6 +27,7 @@ node tests/agent-local/verify-recents-ui.mjs # Recents, Trip list, aisle drag sc
 node scripts/verify-lists-ui.mjs            # list switcher, create/rename, multi-list trips
 node scripts/verify-list-access-ui.mjs      # create/edit Who has access, lock on private lists
 node scripts/verify-all-lists-ui.mjs        # All combined view, grouping, add/move, trips
+node scripts/verify-all-mobile-layout-ui.mjs # All mode phone overflow, aligned columns, list-pill ellipsis
 node scripts/verify-scroll-ui.mjs           # long-list clicks must not jump scroll to the top
 node tests/agent-local/test-list-visibility.mjs # private/selected list RLS and agent tokens
 node tests/agent-local/test-personal-spaces.mjs # Personal space vs shared group isolation

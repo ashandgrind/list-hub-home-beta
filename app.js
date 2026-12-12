@@ -1695,7 +1695,7 @@ function lhAuthRedirect() {
         var open = opts.open !== !1;
         var tag = open ? "button" : "span";
         var extra = open ? ' type="button" data-open-list="' + h(list.id) + '"' : "";
-        return "<" + tag + ' class="list-tag" style="--list-c:' + h(c.fg) + '"' + extra + '><span class="list-swatch" aria-hidden="true"></span>' + h(list.name) + listLockHtml(list) + "</" + tag + ">"
+        return "<" + tag + ' class="list-tag" style="--list-c:' + h(c.fg) + '"' + extra + '><span class="list-swatch" aria-hidden="true"></span><span class="list-tag-name">' + h(list.name) + "</span>" + listLockHtml(list) + "</" + tag + ">"
     }
 
     function listPickHtml(list, opts) {
@@ -1707,7 +1707,7 @@ function lhAuthRedirect() {
         opts.move && (attrs += ' data-move-list="' + h(list.id) + '"');
         opts.include && (attrs += ' data-include="' + h(list.id) + '"');
         opts.pressed && (attrs += ' aria-pressed="' + (opts.on ? "true" : "false") + '"');
-        return "<button" + attrs + '><span class="list-swatch" aria-hidden="true"></span>' + h(list.name) + listLockHtml(list) + (opts.count != null ? " · " + opts.count : "") + "</button>"
+        return "<button" + attrs + '><span class="list-swatch" aria-hidden="true"></span><span class="list-tag-name">' + h(list.name) + "</span>" + listLockHtml(list) + (opts.count != null ? " · " + opts.count : "") + "</button>"
     }
 
     function isAllView() {
@@ -2370,8 +2370,8 @@ function lhAuthRedirect() {
                     var rows = $(li.id);
                     if (!rows.length) return "";
                     var c = listAccent(li);
-                    return '<section class="group" data-list-sec="' + h(li.id) + '"><div class="group-title list-sec" style="--list-c:' + h(c.fg) + '"><span><span class="list-swatch" aria-hidden="true"></span>' + h(li.name) + " · " + rows.length + '</span><button type="button" class="open-list-link" data-open-list="' + h(li.id) + '">Open list ></button></div>' + rows.map(function(it) {
-                        return allItemHtml(it, { showTag: !0 })
+                    return '<section class="group" data-list-sec="' + h(li.id) + '"><div class="group-title list-sec" style="--list-c:' + h(c.fg) + '"><span><span class="list-swatch" aria-hidden="true"></span><span class="list-sec-name">' + h(li.name) + " · " + rows.length + '</span></span><button type="button" class="open-list-link" data-open-list="' + h(li.id) + '">Open list ></button></div>' + rows.map(function(it) {
+                        return allItemHtml(it, { showTag: !1 })
                     }).join("") + "</section>"
                 }).join("");
                 if (!inner) return "";
