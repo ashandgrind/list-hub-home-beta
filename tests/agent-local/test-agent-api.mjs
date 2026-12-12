@@ -153,7 +153,7 @@ try {
 
   await check("openapi: version bumped and add body documents quantity/store/note", async () => {
     const r = await fetch(`${s.apiBase}/openapi.json`).then((x) => x.json());
-    assert(r.info.version === "1.13.0", `version ${r.info.version}`);
+    assert(r.info.version === "1.14.0", `version ${r.info.version}`);
     const props = Object.keys(r.components.schemas.AddBody.properties);
     assert(["name", "quantity", "store", "note"].every((k) => props.includes(k)), `AddBody has ${props}`);
     const tripProps = Object.keys((r.components.schemas.TripBody && r.components.schemas.TripBody.properties) || {});

@@ -235,9 +235,9 @@ try {
     assert(view === "v", `households relkind ${view}`);
   });
 
-  await check("openapi 1.13.0 documents 403, kroger aisles, and group aliases", async () => {
+  await check("openapi 1.14.0 documents 403, kroger aisles, and group aliases", async () => {
     const r = await fetch(`${s.apiBase}/openapi.json`).then((x) => x.json());
-    assert(r.info.version === "1.13.0", `version ${r.info.version}`);
+    assert(r.info.version === "1.14.0", `version ${r.info.version}`);
     assert(r.paths["/"] && r.paths["/store-list"] && r.paths["/me"] && r.paths["/stores"] && r.paths["/lists"] && r.paths["/kroger-aisles"], `paths ${Object.keys(r.paths)}`);
     assert(/oldest needs list/i.test(r.paths["/items"].post.description || ""), "POST /items missing oldest-needs default");
     assert(/Group stores/i.test(r.paths["/stores"].get.summary || ""), `stores summary ${r.paths["/stores"].get.summary}`);

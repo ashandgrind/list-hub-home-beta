@@ -174,7 +174,7 @@ try {
     const bootFleet = ok(await rpc("lh_bootstrap", {}, ellen), "bootstrap after accept");
     assert(bootFleet.member.household_id === fleet, `ellen active ${bootFleet.member && bootFleet.member.household_id}`);
     const mine = ok(await rpc("lh_my_households", {}, ellen), "my households");
-    assert(mine.length === 2 && mine.some((h) => h.id === IDS.household) && mine.some((h) => h.id === fleet), `mine ${JSON.stringify(mine)}`);
+    assert(mine.some((h) => h.id === IDS.household) && mine.some((h) => h.id === fleet) && mine.some((h) => h.is_personal), `mine ${JSON.stringify(mine)}`);
     const switched = ok(await rpc("lh_set_active_household", { p_household_id: IDS.household }, ellen), "switch");
     assert(switched.ok === true, `switch ${JSON.stringify(switched)}`);
     const bootHome = ok(await rpc("lh_bootstrap", {}, ellen), "bootstrap home");

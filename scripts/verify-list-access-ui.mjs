@@ -14,12 +14,14 @@ window.LH_CONFIG = { supabaseUrl: "https://example.supabase.co", supabaseAnonKey
     group: { id: "hh1", name: "Test Home" },
     household: { id: "hh1", name: "Test Home" },
     groups: [
-      { id: "hh1", name: "Test Home", role: "owner", active: true },
-      { id: "hh2", name: "Work crew", role: "member", active: false }
+      { id: "hh1", name: "Test Home", role: "owner", active: true, is_personal: false },
+      { id: "hh2", name: "Work crew", role: "member", active: false, is_personal: false },
+      { id: "hh-me", name: "Personal", role: "owner", active: false, is_personal: true }
     ],
     households: [
-      { id: "hh1", name: "Test Home", role: "owner", active: true },
-      { id: "hh2", name: "Work crew", role: "member", active: false }
+      { id: "hh1", name: "Test Home", role: "owner", active: true, is_personal: false },
+      { id: "hh2", name: "Work crew", role: "member", active: false, is_personal: false },
+      { id: "hh-me", name: "Personal", role: "owner", active: false, is_personal: true }
     ],
     members: [
       { user_id: "u1", display_name: "Chris", role: "owner", email: "christian@cruxibl.com" },
@@ -28,9 +30,9 @@ window.LH_CONFIG = { supabaseUrl: "https://example.supabase.co", supabaseAnonKey
     areas: [{ id: "a-home", name: "Home", slug: "home", sort_order: 0 }],
     stores: [{ id: "s1", slug: "publix", name: "Publix", kind: "grocery", sort_order: 1, app_hint: null }],
     lists: [
-      { id: "l-needs", slug: "list", name: "List", kind: "needs", status: "open", area_id: "a-home", created_at: "2026-01-01T00:00:00Z", visibility: "group", builtin: true, created_by: null, member_ids: [] },
-      { id: "l-wish", slug: "wish", name: "Wishlist", kind: "wish", status: "open", area_id: "a-home", created_at: "2026-01-01T00:00:01Z", visibility: "group", builtin: true, created_by: null, member_ids: [] },
-      { id: "l-gifts", slug: "gifts", name: "Gifts", kind: "wish", status: "open", area_id: "a-home", created_at: "2026-12-01T00:00:00Z", visibility: "private", builtin: false, created_by: "u1", member_ids: [] }
+      { id: "l-needs", slug: "list", name: "List", kind: "needs", status: "open", area_id: "a-home", created_at: "2026-01-01T00:00:00Z", visibility: "group", builtin: true, created_by: null, member_ids: [], group_id: "hh1" },
+      { id: "l-wish", slug: "wish", name: "Wishlist", kind: "wish", status: "open", area_id: "a-home", created_at: "2026-01-01T00:00:01Z", visibility: "group", builtin: true, created_by: null, member_ids: [], group_id: "hh1" },
+      { id: "l-gifts", slug: "gifts", name: "Gifts", kind: "wish", status: "open", area_id: "a-home", created_at: "2026-12-01T00:00:00Z", visibility: "private", builtin: false, created_by: "u1", member_ids: [], group_id: "hh1" }
     ],
     items: [
       { id: "i1", list_id: "l-needs", name: "Eggs", qty: null, status: "needed", created_by: "Chris", category: "Food" },
@@ -80,14 +82,25 @@ window.LH_CONFIG = { supabaseUrl: "https://example.supabase.co", supabaseAnonKey
           if (name === "lh_group_members") return Promise.resolve({ data: BOOT.members, error: null });
           if (name === "lh_create_list") {
             var vis = (args && args.p_visibility) || "group";
+            var gid = (args && args.p_group_id) || "hh1";
             var row = {
               id: "l-new-" + Date.now(), name: args && args.p_name, kind: args && args.p_kind || "needs",
               slug: "new", status: "open", area_id: args && args.p_area_id || "a-home",
               created_at: new Date().toISOString(), visibility: vis, created_by: "u1",
-              member_ids: vis === "selected" ? (args && args.p_member_ids || []) : [], builtin: false
+              member_ids: vis === "selected" ? (args && args.p_member_ids || []) : [], builtin: false,
+              group_id: gid, is_personal: gid === "hh-me"
             };
             BOOT.lists.push(row);
-            return Promise.resolve({ data: { ok: true, id: row.id, name: row.name, kind: row.kind, slug: row.slug, visibility: row.visibility, created_by: row.created_by }, error: null });
+            return Promise.resolve({ data: { ok: true, id: row.id, name: row.name, kind: row.kind, slug: row.slug, visibility: row.visibility, created_by: row.created_by, group_id: gid }, error: null });
+          }
+          if (name === "lh_move_list") {
+            var mv = BOOT.lists.find(function (l) { return l.id === (args && args.p_id); });
+            if (mv) {
+              mv.group_id = args.p_group_id;
+              mv.is_personal = args.p_group_id === "hh-me";
+              mv.visibility = args.p_group_id === "hh-me" ? "group" : (args.p_visibility || mv.visibility);
+            }
+            return Promise.resolve({ data: { ok: true, id: args && args.p_id, group_id: args && args.p_group_id, moved: true, visibility: mv && mv.visibility }, error: null });
           }
           if (name === "lh_set_list_access") {
             var li = BOOT.lists.find(function (l) { return l.id === (args && args.p_id); });
@@ -189,38 +202,45 @@ try {
     await page.click("#list-add-btn");
     await page.waitForSelector("#create-list-name", { timeout: 4000 });
     const create = await page.evaluate(function () {
+      var spaces = Array.from(document.querySelectorAll("#sheet .kind-pick[data-space]")).map(function (b) {
+        return { space: b.getAttribute("data-space"), text: b.textContent.replace(/\s+/g, " ").trim(), on: b.classList.contains("on") };
+      });
       var picks = Array.from(document.querySelectorAll("#sheet .kind-pick[data-access]")).map(function (b) {
         return { access: b.getAttribute("data-access"), text: b.textContent.replace(/\s+/g, " ").trim(), on: b.classList.contains("on") };
       });
       return {
         title: document.querySelector("#sheet .modal-top strong") && document.querySelector("#sheet .modal-top strong").textContent,
+        where: !!Array.from(document.querySelectorAll("#sheet .hint")).some(function (p) { return /Where this list lives/.test(p.textContent); }),
         who: !!Array.from(document.querySelectorAll("#sheet .hint")).some(function (p) { return /Who has access/.test(p.textContent); }),
-        group: !!document.getElementById("create-list-group"),
+        spaces: spaces,
         picks: picks,
         members: !!document.getElementById("access-members")
       };
     });
+    if (!create.where) throw new Error(label + ": create missing Where this list lives " + JSON.stringify(create));
+    if (!create.spaces.some(function (p) { return /Personal \(only me\)/.test(p.text); })) {
+      throw new Error(label + ": missing Personal space " + JSON.stringify(create.spaces));
+    }
+    if (!create.spaces.some(function (p) { return p.on && /Test Home/.test(p.text); })) {
+      throw new Error(label + ": default shared group " + JSON.stringify(create.spaces));
+    }
     if (!create.who) throw new Error(label + ": create missing Who has access " + JSON.stringify(create));
-    if (!create.group) throw new Error(label + ": create missing group picker " + JSON.stringify(create));
     if (!create.picks.some(function (p) { return p.access === "group" && p.on && /Everyone in Test Home/.test(p.text); })) {
       throw new Error(label + ": default Everyone pick " + JSON.stringify(create.picks));
-    }
-    if (!create.picks.some(function (p) { return p.access === "private" && /Just me/.test(p.text); })) {
-      throw new Error(label + ": missing Just me " + JSON.stringify(create.picks));
     }
     if (!create.picks.some(function (p) { return p.access === "selected" && /Specific people/.test(p.text); })) {
       throw new Error(label + ": missing Specific people " + JSON.stringify(create.picks));
     }
     await shot(page, `list-access-create-${label}.png`);
 
-    await page.click('#sheet .kind-pick[data-access="private"]');
+    await page.click('#sheet .kind-pick[data-space="hh-me"]');
     await page.waitForTimeout(80);
     await page.fill("#create-list-name", "Secret gifts");
     await shot(page, `list-access-create-private-${label}.png`);
     await page.click("#create-list-go");
     await page.waitForFunction(function () {
       return Array.from(document.querySelectorAll("#list-switcher-scroller .tab")).some(function (t) {
-        return /Secret gifts/.test(t.textContent || "") && t.querySelector(".list-lock");
+        return /Secret gifts/.test(t.textContent || "");
       });
     }, null, { timeout: 4000 });
 

@@ -46,9 +46,9 @@ try {
     assert(me.json.token && me.json.group, "me missing token/group");
   });
 
-  await check("openapi 1.13.0 lists new household paths and no token management", async () => {
+  await check("openapi 1.14.0 lists new household paths and no token management", async () => {
     const r = await fetch(`${s.apiBase}/openapi.json`).then((x) => x.json());
-    assert(r.info.version === "1.13.0", `version ${r.info.version}`);
+    assert(r.info.version === "1.14.0", `version ${r.info.version}`);
     assert(r.paths["/recents"], "missing path /recents");
     assert(r.paths["/find-requests"], "missing path /find-requests");
     assert(r.paths["/me/webhook"], "missing path /me/webhook");

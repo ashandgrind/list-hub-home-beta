@@ -18,9 +18,10 @@ PR #17 and PR #18 are merged. Production runs on the dedicated Supabase project 
    - `supabase/migrations/20261210140000_list_hub_agent_fixes.sql`
    - `supabase/migrations/20261210150000_list_hub_agent_safety.sql` (applied and live)
    - `supabase/migrations/20261211120000_list_hub_find_webhooks.sql` (applied and live)
-   - `supabase/migrations/20261212120000_list_hub_list_visibility.sql` (OpenAPI 1.13.0; per-list visibility. Apply only when the owner says yes)
+   - `supabase/migrations/20261212120000_list_hub_list_visibility.sql` (applied and live; OpenAPI 1.13.0 per-list visibility)
+   - `supabase/migrations/20261212130000_list_hub_personal_spaces.sql` (OpenAPI 1.14.0; Personal space per user + shared groups. Apply only when the owner says yes)
 
-   These build the whole schema on an empty project (tables, RLS, `lh_*` RPCs and views, invite-only, groups, Kroger location setting, optional agent webhooks, per-list visibility). Historical incrementals live in `supabase/migrations-archive/` and must not be applied to a new project. Apply `20261212120000` to production only when the owner says yes.
+   These build the whole schema on an empty project (tables, RLS, `lh_*` RPCs and views, invite-only, groups, Personal spaces, Kroger location setting, optional agent webhooks, per-list visibility). Historical incrementals live in `supabase/migrations-archive/` and must not be applied to a new project. `20261212120000` is already applied on production. Apply `20261212130000` to production only when the owner says yes.
 4. Deploy edge functions (JWT verification as in `supabase/config.toml`):
 
    ```bash
@@ -30,7 +31,7 @@ PR #17 and PR #18 are merged. Production runs on the dedicated Supabase project 
    supabase functions deploy lh-product-lookup
    ```
 
-   `lh-agent-api` imports `supabase/functions/_shared/webhooks.js`. `supabase functions deploy` bundles `_shared/` with the function; keep that folder. Apply `20261212120000` and ship this `lh-agent-api` to production only when the owner says yes.
+   `lh-agent-api` imports `supabase/functions/_shared/webhooks.js`. `supabase functions deploy` bundles `_shared/` with the function; keep that folder. Apply `20261212130000` and ship this `lh-agent-api` (OpenAPI 1.14.0) to production only when the owner says yes.
 
 5. Point the front end at the new project (Vercel env, names only):
 
@@ -112,4 +113,6 @@ node tests/agent-local/test-agent-ui-parity.mjs
 node tests/agent-local/test-embed.mjs
 node tests/agent-local/test-webhooks.mjs
 LH_SKIP_STACK=1 node tests/agent-local/test-webhooks.mjs
+node tests/agent-local/test-list-visibility.mjs
+node tests/agent-local/test-personal-spaces.mjs
 ```

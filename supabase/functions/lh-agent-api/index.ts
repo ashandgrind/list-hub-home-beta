@@ -818,7 +818,7 @@ function openApiSpec(req: Request) {
     openapi: "3.1.0",
     info: {
       title: "List Hub Agent API",
-      version: "1.13.0",
+      version: "1.14.0",
       description:
         "Household list API for AI agents. First action is GET /me. Tell the user first_run_brief, then wait until they pick. Read GET /lists and GET /items (or GET /list / GET /wishlist) before adding. Plan store trips with GET /store-list then POST /trips. Authenticate with an lh_ agent token. GET / returns tips and first_run_brief. Does not mint agent tokens or change passwords. household_id / household keys are deprecated aliases of group_id / group and will be removed in OpenAPI 2.0.",
     },
@@ -1876,7 +1876,7 @@ function helperTips() {
     "First action is always GET /me. Tell the user first_run_brief from this response, speaking as I can, then wait until they pick.",
     "Read before you write. Before adding, call GET /list?format=json&status=open. Skip what is already on it. If every requested item is already there, skip the write and say so.",
     "Never say you added, marked, removed, or invited until that write came back ok.",
-    "The app shows every open list this person can see, including an All view. GET /lists then GET /items (every kind) or GET /list?list_id= / GET /wishlist?list_id= for one kind. Group-wide tokens do not see private or specific-people lists. A list-scoped token can see that one list even if it is private. POST /items with list_id to add. PATCH /items/{id} with list_id to move an item (same as the app Move to chips).",
+    "The app shows every open list this person can see, including an All view of shared group lists plus their Personal lists. GET /lists then GET /items (every kind) or GET /list?list_id= / GET /wishlist?list_id= for one kind. A token belongs to one group: a shared household, or that user's Personal space. Group-wide tokens do not see private or specific-people lists, and never see another person's Personal lists. A list-scoped token can see that one list even if it is private. POST /items with list_id to add. PATCH /items/{id} with list_id to move an item (same as the app Move to chips).",
     "For a store run, use GET /store-list?store=... so items are in aisle order, then POST /trips with store and those item ids. item_ids may come from more than one list. Optional list_ids pulls every needed item from those lists. Checking a trip item off updates it on its own list.",
     "Use GET /recents for recently checked items (time, trip, store). Use GET /repurchase for restocks (it includes last purchase dates). Say last bought <Mon D> at <store>. Before suggesting a merge, GET /possible-duplicates?name=X (one name vs the group's names). Ask the user, then POST /aliases {from, to}. POST /repurchase/{item}/snooze or /never to dismiss a nudge on their behalf when they say so.",
     "Confirm before removing or clearing more than one item. A single matched item can be removed right away. Ask first for more than one item, a custom list delete, or a store delete. Store delete and custom list delete: call DELETE without confirm, show the preview, then ?confirm=true only after they say yes. If they ask to delete the built-in List or Wishlist, refuse and offer rename or archive (400 protected_list). clear-done only marks already-checked items bought; never use it to empty an open list.",
