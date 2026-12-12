@@ -173,6 +173,26 @@ if (agentDocs.includes("Token IDF is computed once") || /Token IDF is computed o
 if (!agentDocs.includes("1.13.0") || !agentDocs.includes("needs_confirm") || !agentDocs.includes("OpenAPI 2.0") || !agentDocs.includes("confirm=true")) {
   results.push(["docs/AGENT_API.md 1.13.0", "FAIL", "missing 1.13.0, needs_confirm, household_id removal, or confirm=true"]);
 } else results.push(["docs/AGENT_API.md 1.13.0", "PASS", ""]);
+if (!agentDocs.includes("visibility=group") || !agentDocs.includes("list-scoped token can see that one list even if it is private")) {
+  results.push(["docs/AGENT_API.md list visibility", "FAIL", "missing group-wide vs list-scoped private list rules"]);
+} else results.push(["docs/AGENT_API.md list visibility", "PASS", ""]);
+if (!handoff.includes("20261212120000_list_hub_list_visibility.sql")) {
+  results.push(["docs/HANDOFF.md visibility migration", "FAIL", "missing 20261212120000_list_hub_list_visibility.sql"]);
+} else results.push(["docs/HANDOFF.md visibility migration", "PASS", ""]);
+if (!/Who has access/.test(appSrc) || !/lh_set_list_access/.test(appSrc) || !/Just me \(Private\)/.test(appSrc) || !/p_visibility/.test(appSrc)) {
+  results.push(["app.js list access UI", "FAIL", "missing Who has access / Just me / lh_set_list_access / p_visibility"]);
+} else results.push(["app.js list access UI", "PASS", ""]);
+if (!/Group-wide tokens/.test(snip) || !/even if it is private/.test(snip)) {
+  results.push(["app.js copy AI instructions list visibility", "FAIL", "missing group-wide vs private list token rules"]);
+} else results.push(["app.js copy AI instructions list visibility", "PASS", ""]);
+try {
+  const visMig = readFileSync(join(repo, "supabase/migrations/20261212120000_list_hub_list_visibility.sql"), "utf8");
+  if (!/list_hub\.list_members/.test(visMig) || !/list_hub\.can_access_list/.test(visMig) || !/lh_set_list_access/.test(visMig) || !/visibility = 'group'/.test(visMig)) {
+    results.push(["20261212120000 list visibility migration", "FAIL", "missing list_members, can_access_list, lh_set_list_access, or group default"]);
+  } else results.push(["20261212120000 list visibility migration", "PASS", ""]);
+} catch {
+  results.push(["20261212120000 list visibility migration", "FAIL", "file missing"]);
+}
 if (!/confirm=true/.test(snip) || !/Store deletes/.test(snip) && !/store deletes/.test(snip)) {
   results.push(["app.js copy AI instructions store delete confirm", "FAIL", "rule 5 missing store delete confirmation"]);
 } else results.push(["app.js copy AI instructions store delete confirm", "PASS", ""]);

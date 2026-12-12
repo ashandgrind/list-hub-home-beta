@@ -849,7 +849,7 @@ function lhAuthRedirect() {
     }
 
     function E(e) {
-        w.member = e.member, w.stores = e.stores || [], w.lists = e.lists || [], w.items = e.items || [], w.history = e.history || [], w.prefs = e.prefs || [], w.cats = e.cats || {}, w.subcats = e.subcats || {}, w.trips = e.trips || [], w.areas = e.areas || [], w.groups = e.groups || e.households || [], w.households = w.groups, w.aisleOrders = e.aisle_orders || {}, w.aisleMeta = e.aisle_meta || {}, w.recents = e.recents || [], w.recentTrips = e.recent_trips || [], w.displayName = e.member && e.member.display_name || "Member", w.who = p(w.displayName) || "member";
+        w.member = e.member, w.stores = e.stores || [], w.lists = e.lists || [], w.items = e.items || [], w.history = e.history || [], w.prefs = e.prefs || [], w.cats = e.cats || {}, w.subcats = e.subcats || {}, w.trips = e.trips || [], w.areas = e.areas || [], w.groups = e.groups || e.households || [], w.households = w.groups, w.groupMembers = e.members || w.groupMembers || [], w.aisleOrders = e.aisle_orders || {}, w.aisleMeta = e.aisle_meta || {}, w.recents = e.recents || [], w.recentTrips = e.recent_trips || [], w.displayName = e.member && e.member.display_name || "Member", w.who = p(w.displayName) || "member";
         var grp = e.group || e.household;
         grp && grp.name && (w.groupName = String(grp.name).trim(), w.householdName = w.groupName);
         try {
@@ -1493,6 +1493,97 @@ function lhAuthRedirect() {
         return !1
     }
 
+    function isBuiltinList(list) {
+        return !!(list && (list.builtin || isCanonicalList(list, "list") || isCanonicalList(list, "wish")))
+    }
+
+    function listVisibility(list) {
+        var v = list && String(list.visibility || "group").toLowerCase();
+        return v === "private" || v === "selected" ? v : "group"
+    }
+
+    function myUserId() {
+        return w.session && w.session.user && w.session.user.id || w.member && w.member.user_id || null
+    }
+
+    function canManageListAccess(list) {
+        if (!list || isBuiltinList(list)) return !1;
+        var uid = myUserId();
+        if (list.created_by && uid && list.created_by === uid) return !0;
+        if (!list.created_by && w.member && w.member.role === "owner") return !0;
+        return !1
+    }
+
+    function listMemberIds(list) {
+        var ids = list && list.member_ids;
+        if (!ids) return [];
+        if (Array.isArray(ids)) return ids.filter(Boolean);
+        return []
+    }
+
+    function listAccessTitle(list) {
+        var vis = listVisibility(list);
+        if (vis === "private") return "Private";
+        if (vis === "selected") {
+            var n = listMemberIds(list).length + 1;
+            return n <= 1 ? "Private" : "Shared with " + n
+        }
+        return ""
+    }
+
+    function listIsRestricted(list) {
+        var vis = listVisibility(list);
+        return vis === "private" || vis === "selected"
+    }
+
+    var LIST_LOCK_SVG = '<svg class="list-lock-icon" viewBox="0 0 16 16" width="12" height="12" aria-hidden="true"><path fill="currentColor" d="M8 1.5A2.5 2.5 0 0 0 5.5 4v2H4.75A1.75 1.75 0 0 0 3 7.75v4.5C3 13.216 3.784 14 4.75 14h6.5c.966 0 1.75-.784 1.75-1.75v-4.5A1.75 1.75 0 0 0 11.25 6H10.5V4A2.5 2.5 0 0 0 8 1.5Zm1.5 4.5H6.5V4a1.5 1.5 0 1 1 3 0v2Z"/></svg>';
+
+    function listLockHtml(list) {
+        if (!listIsRestricted(list)) return "";
+        var title = listAccessTitle(list);
+        return '<span class="list-lock" title="' + h(title) + '" aria-label="' + h(title) + '">' + LIST_LOCK_SVG + "</span>"
+    }
+
+    function liveGroups() {
+        return (w.groups || w.households || []).filter(function(g) { return g && !g.archived_at })
+    }
+
+    function groupNameOf(id) {
+        var g = liveGroups().find(function(x) { return x.id === id });
+        return g && g.name || w.groupName || w.householdName || "this group"
+    }
+
+    function accessPicksHtml(visibility, groupName) {
+        var g = groupName || "the group";
+        return '<p class="hint" style="margin-top:12px">Who has access</p><div class="kind-picks access-picks">' +
+            '<button type="button" class="kind-pick' + (visibility === "group" ? " on" : "") + '" data-access="group"><div><strong>Everyone in ' + h(g) + "</strong><span>Shared household list</span></div></button>" +
+            '<button type="button" class="kind-pick' + (visibility === "private" ? " on" : "") + '" data-access="private"><div><strong>Just me (Private)</strong><span>Hidden from other group members, ideal for gift lists</span></div></button>' +
+            '<button type="button" class="kind-pick' + (visibility === "selected" ? " on" : "") + '" data-access="selected"><div><strong>Specific people</strong><span>Only the people you pick, plus you</span></div></button></div>'
+    }
+
+    function accessMembersHtml(members, selected, creatorId) {
+        var uid = creatorId || myUserId();
+        var rows = (members || []).filter(function(m) { return m && m.user_id });
+        if (!rows.length) return '<p class="hint">No signed-in members to pick yet.</p>';
+        return '<div class="access-members" id="access-members">' + rows.map(function(m) {
+            var mine = m.user_id === uid;
+            var on = mine || (selected || []).indexOf(m.user_id) >= 0;
+            var label = h(m.display_name || m.email || "Member") + (mine ? " (you)" : "");
+            return '<label class="access-member"><input type="checkbox" data-access-user="' + h(m.user_id) + '"' + (on ? " checked" : "") + (mine ? " disabled" : "") + "> " + label + "</label>"
+        }).join("") + "</div>"
+    }
+
+    function readAccessMemberIds() {
+        var uid = myUserId();
+        var ids = uid ? [uid] : [];
+        u("#access-members [data-access-user]").forEach(function(el) {
+            if (el.disabled || !el.checked) return;
+            var id = el.getAttribute("data-access-user");
+            if (id && ids.indexOf(id) < 0) ids.push(id)
+        });
+        return ids
+    }
+
     function listAccent(list) {
         if (!list) return LIST_ACCENTS[0];
         if (isCanonicalList(list, "list")) return LIST_ACCENTS[0];
@@ -1515,7 +1606,7 @@ function lhAuthRedirect() {
         var open = opts.open !== !1;
         var tag = open ? "button" : "span";
         var extra = open ? ' type="button" data-open-list="' + h(list.id) + '"' : "";
-        return "<" + tag + ' class="list-tag" style="--list-c:' + h(c.fg) + '"' + extra + '><span class="list-swatch" aria-hidden="true"></span>' + h(list.name) + "</" + tag + ">"
+        return "<" + tag + ' class="list-tag" style="--list-c:' + h(c.fg) + '"' + extra + '><span class="list-swatch" aria-hidden="true"></span>' + h(list.name) + listLockHtml(list) + "</" + tag + ">"
     }
 
     function listPickHtml(list, opts) {
@@ -1527,7 +1618,7 @@ function lhAuthRedirect() {
         opts.move && (attrs += ' data-move-list="' + h(list.id) + '"');
         opts.include && (attrs += ' data-include="' + h(list.id) + '"');
         opts.pressed && (attrs += ' aria-pressed="' + (opts.on ? "true" : "false") + '"');
-        return "<button" + attrs + '><span class="list-swatch" aria-hidden="true"></span>' + h(list.name) + (opts.count != null ? " · " + opts.count : "") + "</button>"
+        return "<button" + attrs + '><span class="list-swatch" aria-hidden="true"></span>' + h(list.name) + listLockHtml(list) + (opts.count != null ? " · " + opts.count : "") + "</button>"
     }
 
     function isAllView() {
@@ -1941,7 +2032,7 @@ function lhAuthRedirect() {
         scroller.innerHTML = allTab + lists.map(function(li) {
             var n = $(li.id).length;
             var c = listAccent(li);
-            return '<button class="tab' + (li.id === w.listId ? " active" : "") + '" type="button" role="tab" data-list="' + h(li.id) + '" data-kind="' + h(kindForList(li)) + '" aria-selected="' + (li.id === w.listId ? "true" : "false") + '" style="--list-c:' + h(c.fg) + '"><span class="tab-dot" aria-hidden="true"></span><span class="tab-name">' + h(li.name) + "</span>" + (n ? '<span class="n">' + n + "</span>" : "") + "</button>"
+            return '<button class="tab' + (li.id === w.listId ? " active" : "") + '" type="button" role="tab" data-list="' + h(li.id) + '" data-kind="' + h(kindForList(li)) + '" aria-selected="' + (li.id === w.listId ? "true" : "false") + '" style="--list-c:' + h(c.fg) + '"><span class="tab-dot" aria-hidden="true"></span><span class="tab-name">' + h(li.name) + listLockHtml(li) + "</span>" + (n ? '<span class="n">' + n + "</span>" : "") + "</button>"
         }).join("");
         u("#list-switcher-scroller .tab").forEach(function(btn) {
             btn.onclick = function() {
@@ -2748,24 +2839,79 @@ function lhAuthRedirect() {
         }()
     }
 
+    async function loadMembersForGroup(groupId) {
+        if (!groupId || groupId === hhId()) {
+            if ((w.groupMembers || []).length) return w.groupMembers;
+            try {
+                var local = await _().from("lh_members").select("user_id,display_name,role,email").order("created_at");
+                if (!local.error && Array.isArray(local.data)) {
+                    w.groupMembers = local.data;
+                    return local.data
+                }
+            } catch (e) {}
+        }
+        try {
+            var r = await _().rpc("lh_group_members", { p_group_id: groupId });
+            if (!r.error && Array.isArray(r.data)) return r.data
+        } catch (e2) {}
+        return w.groupMembers || []
+    }
+
     function openCreateList(opts) {
         opts = opts || {};
         var stayOnAll = !!(opts.stayOnAll && isAllView());
         var kind = "needs";
         var areaId = w.activeAreaId || (w.areas[0] && w.areas[0].id) || null;
+        var groupId = hhId();
+        var visibility = "group";
+        var selectedIds = [];
+        var members = w.groupMembers || [];
+        var groups = liveGroups();
+        function restoreFields() {
+            var nm = (l("#create-list-name") && l("#create-list-name").value) || "";
+            var ar = l("#create-list-area") && l("#create-list-area").value;
+            var gr = l("#create-list-group") && l("#create-list-group").value;
+            return { nm: nm, ar: ar, gr: gr }
+        }
         function draw() {
+            var gName = groupNameOf(groupId);
+            var groupPick = groups.length > 1 ? '<label class="field"><span>Group</span><select id="create-list-group">' + groups.map(function(g) {
+                return '<option value="' + h(g.id) + '"' + (g.id === groupId ? " selected" : "") + ">" + h(g.name) + "</option>"
+            }).join("") + "</select></label>" : "";
             U('<div class="modal-top"><strong>New list</strong><button class="btn ghost sm" data-close>Close</button></div><label class="field"><span>Name</span><input id="create-list-name" type="text" maxlength="80" placeholder="Gifts, Costco, Work…" enterkeyhint="done"></label><p class="hint" style="margin-top:0">Type</p><div class="kind-picks"><button type="button" class="kind-pick' + ("needs" === kind ? " on" : "") + '" data-kind="needs"><div><strong>Grocery list</strong><span>Running low, store trips, categories</span></div></button><button type="button" class="kind-pick' + ("wish" === kind ? " on" : "") + '" data-kind="wish"><div><strong>Wishlist</strong><span>Details and finds</span></div></button></div>' + ((w.areas || []).length > 1 ? '<label class="field"><span>Area</span><select id="create-list-area">' + (w.areas || []).map(function(a) {
                 return '<option value="' + h(a.id) + '"' + (a.id === areaId ? " selected" : "") + ">" + h(a.name) + "</option>"
-            }).join("") + "</select></label>" : "") + '<div class="sheet-foot"><button class="btn primary" type="button" id="create-list-go">Create list</button></div>');
-            u("#sheet .kind-pick").forEach(function(btn) {
+            }).join("") + "</select></label>" : "") + groupPick + accessPicksHtml(visibility, gName) + (visibility === "selected" ? accessMembersHtml(members, selectedIds, myUserId()) : "") + '<div class="sheet-foot"><button class="btn primary" type="button" id="create-list-go">Create list</button></div>');
+            u("#sheet .kind-pick[data-kind]").forEach(function(btn) {
                 btn.onclick = function() {
                     kind = btn.getAttribute("data-kind") || "needs";
-                    var nm = (l("#create-list-name") && l("#create-list-name").value) || "";
-                    var ar = l("#create-list-area") && l("#create-list-area").value;
+                    var st = restoreFields();
                     draw();
-                    l("#create-list-name") && (l("#create-list-name").value = nm);
-                    ar && l("#create-list-area") && (l("#create-list-area").value = ar)
+                    l("#create-list-name") && (l("#create-list-name").value = st.nm);
+                    st.ar && l("#create-list-area") && (l("#create-list-area").value = st.ar);
+                    st.gr && l("#create-list-group") && (l("#create-list-group").value = st.gr)
                 }
+            });
+            u("#sheet .kind-pick[data-access]").forEach(function(btn) {
+                btn.onclick = function() {
+                    visibility = btn.getAttribute("data-access") || "group";
+                    var st = restoreFields();
+                    selectedIds = visibility === "selected" ? readAccessMemberIds() : selectedIds;
+                    draw();
+                    l("#create-list-name") && (l("#create-list-name").value = st.nm);
+                    st.ar && l("#create-list-area") && (l("#create-list-area").value = st.ar);
+                    st.gr && l("#create-list-group") && (l("#create-list-group").value = st.gr)
+                }
+            });
+            var gEl = l("#create-list-group");
+            gEl && (gEl.onchange = async function() {
+                var next = gEl.value;
+                if (!next || next === groupId) return;
+                groupId = next;
+                var st = restoreFields();
+                members = await loadMembersForGroup(groupId);
+                draw();
+                l("#create-list-name") && (l("#create-list-name").value = st.nm);
+                st.ar && l("#create-list-area") && (l("#create-list-area").value = st.ar)
             });
             var go = l("#create-list-go"),
                 nameEl = l("#create-list-name");
@@ -2773,11 +2919,16 @@ function lhAuthRedirect() {
                 var nm = (nameEl && nameEl.value || "").trim();
                 if (!nm) return void (nameEl && nameEl.focus());
                 var ar = (l("#create-list-area") && l("#create-list-area").value) || areaId;
+                var gid = (l("#create-list-group") && l("#create-list-group").value) || groupId || hhId();
+                var vis = visibility;
+                var mids = vis === "selected" ? readAccessMemberIds() : [];
                 go.disabled = !0;
                 try {
-                    var r = await _().rpc("lh_create_list", { p_name: nm, p_kind: kind, p_area_id: ar || null, p_group_id: hhId() });
+                    var body = { p_name: nm, p_kind: kind, p_area_id: ar || null, p_group_id: gid, p_visibility: vis };
+                    if (vis === "selected") body.p_member_ids = mids;
+                    var r = await _().rpc("lh_create_list", body);
                     if (r.error) return void f(r.error.message || "Could not create the list.", 6e3);
-                    var boot = await lhBootstrap();
+                    var boot = await lhBootstrap(gid !== hhId() ? gid : null);
                     boot && boot.member && E(boot);
                     var newId = r.data && r.data.id;
                     if (newId && stayOnAll) {
@@ -2795,52 +2946,95 @@ function lhAuthRedirect() {
             });
             setTimeout(function() { nameEl && nameEl.focus() }, 50)
         }
+        loadMembersForGroup(groupId).then(function(rows) {
+            members = rows || [];
+            draw()
+        });
         draw()
     }
 
     function openListMenu() {
         var list = currentList();
         if (!list) return;
-        U('<div class="modal-top"><strong>' + h(list.name) + '</strong><button class="btn ghost sm" data-close>Close</button></div><p class="hint" style="margin-top:0">' + h(isWishKind(list.kind) ? "Wishlist" : "Grocery list") + '</p><label class="field"><span>Rename</span><input id="rename-list-name" type="text" maxlength="80" value="' + h(list.name) + '" enterkeyhint="done"></label><div class="sheet-foot"><button class="btn primary" type="button" id="rename-list-go">Save name</button><button class="btn ghost" type="button" id="archive-list-go">Archive</button></div>');
-        var save = l("#rename-list-go"),
-            arch = l("#archive-list-go");
-        save && (save.onclick = async function() {
-            var nm = (l("#rename-list-name") && l("#rename-list-name").value || "").trim();
-            if (!nm) return;
-            save.disabled = !0;
-            try {
-                var r = await _().rpc("lh_rename_list", { p_id: list.id, p_name: nm });
-                if (r.error) return void f(r.error.message || "Could not rename.", 6e3);
-                list.name = nm;
-                var boot = await lhBootstrap();
-                boot && boot.member && E(boot);
-                selectList(list.id, { silent: !0 });
-                se();
-                N();
-                f("Renamed list.")
-            } catch (err) {
-                f(err && err.message, 6e3)
-            } finally {
-                save.disabled = !1
+        var visibility = listVisibility(list);
+        var selectedIds = listMemberIds(list);
+        var members = w.groupMembers || [];
+        var manage = canManageListAccess(list);
+        var builtin = isBuiltinList(list);
+        function accessBlock() {
+            if (builtin) return '<p class="hint">Everyone in ' + h(w.groupName || w.householdName || "the group") + " can see the shared List and Wishlist.</p>";
+            if (!manage) {
+                var title = listAccessTitle(list) || "Shared with you";
+                return '<p class="hint">' + listLockHtml(list) + " " + h(title) + ". Only the person who created this list can change access.</p>"
             }
-        });
-        arch && (arch.onclick = async function() {
-            if (!confirm("Archive “" + list.name + "”? It stays in the group but hides from the switcher. You can restore it from Menu.")) return;
-            arch.disabled = !0;
-            try {
-                var r = await _().rpc("lh_archive_list", { p_id: list.id, p_archived: true });
-                if (r.error) return void f(r.error.message || "Could not archive.", 6e3);
-                var boot = await lhBootstrap();
-                boot && boot.member && E(boot);
-                se();
-                N();
-                f("List archived.")
-            } catch (err) {
-                f(err && err.message, 6e3)
-            } finally {
-                arch.disabled = !1
-            }
-        })
+            return accessPicksHtml(visibility, w.groupName || w.householdName || "the group") + (visibility === "selected" ? accessMembersHtml(members, selectedIds, list.created_by || myUserId()) : "")
+        }
+        function draw() {
+            U('<div class="modal-top"><strong>' + h(list.name) + listLockHtml(list) + '</strong><button class="btn ghost sm" data-close>Close</button></div><p class="hint" style="margin-top:0">' + h(isWishKind(list.kind) ? "Wishlist" : "Grocery list") + (listIsRestricted(list) ? " · " + h(listAccessTitle(list)) : "") + '</p><label class="field"><span>Rename</span><input id="rename-list-name" type="text" maxlength="80" value="' + h(list.name) + '" enterkeyhint="done"></label>' + accessBlock() + '<div class="sheet-foot"><button class="btn primary" type="button" id="rename-list-go">Save</button><button class="btn ghost" type="button" id="archive-list-go">Archive</button></div>');
+            u("#sheet .kind-pick[data-access]").forEach(function(btn) {
+                btn.onclick = function() {
+                    visibility = btn.getAttribute("data-access") || "group";
+                    var nm = (l("#rename-list-name") && l("#rename-list-name").value) || list.name;
+                    draw();
+                    l("#rename-list-name") && (l("#rename-list-name").value = nm)
+                }
+            });
+            var save = l("#rename-list-go"),
+                arch = l("#archive-list-go");
+            save && (save.onclick = async function() {
+                var nm = (l("#rename-list-name") && l("#rename-list-name").value || "").trim();
+                if (!nm) return;
+                save.disabled = !0;
+                try {
+                    if (nm !== list.name) {
+                        var r = await _().rpc("lh_rename_list", { p_id: list.id, p_name: nm });
+                        if (r.error) return void f(r.error.message || "Could not rename.", 6e3);
+                        list.name = nm
+                    }
+                    if (manage && !builtin) {
+                        var vis = visibility;
+                        var body = { p_id: list.id, p_visibility: vis };
+                        if (vis === "selected") body.p_member_ids = readAccessMemberIds();
+                        var a = await _().rpc("lh_set_list_access", body);
+                        if (a.error) return void f(a.error.message || "Could not update access.", 6e3)
+                    }
+                    var boot = await lhBootstrap();
+                    boot && boot.member && E(boot);
+                    selectList(list.id, { silent: !0 });
+                    se();
+                    N();
+                    f("Saved list.")
+                } catch (err) {
+                    f(err && err.message, 6e3)
+                } finally {
+                    save.disabled = !1
+                }
+            });
+            arch && (arch.onclick = async function() {
+                if (!confirm("Archive “" + list.name + "”? It stays in the group but hides from the switcher. You can restore it from Menu.")) return;
+                arch.disabled = !0;
+                try {
+                    var r = await _().rpc("lh_archive_list", { p_id: list.id, p_archived: true });
+                    if (r.error) return void f(r.error.message || "Could not archive.", 6e3);
+                    var boot = await lhBootstrap();
+                    boot && boot.member && E(boot);
+                    se();
+                    N();
+                    f("List archived.")
+                } catch (err) {
+                    f(err && err.message, 6e3)
+                } finally {
+                    arch.disabled = !1
+                }
+            })
+        }
+        if (manage && !builtin) {
+            loadMembersForGroup(hhId()).then(function(rows) {
+                members = rows || [];
+                draw()
+            })
+        }
+        draw()
     }
 
     /* ---------- Recipe link import: link/text -> preview sheet -> normal add path ---------- */
@@ -3718,7 +3912,7 @@ function lhAuthRedirect() {
                 "Which do you want first?",
                 "",
                 "Rules for every request",
-                "1. Read before you write. Call GET /lists, then GET /list?format=json&status=open (and GET /wishlist for wish lists, or GET /items for every list like the app All view). The app shows every open list. Use list_id when adding so the item lands on the right one (Gifts, Costco run, and so on). Skip anything already on that list and say so, for example \"milk is already on the list\".",
+                "1. Read before you write. Call GET /lists, then GET /list?format=json&status=open (and GET /wishlist for wish lists, or GET /items for every list like the app All view). GET /lists is only the lists this token can see. Group-wide tokens see shared household lists, not private or specific-people lists. A list-scoped token can see that one list even if it is private. Use list_id when adding so the item lands on the right one (Gifts, Costco run, and so on). Skip anything already on that list and say so, for example \"milk is already on the list\".",
                 "2. Never say you added, marked, removed, or invited anything until that call came back ok. Reading the list is not adding. After GET /list, if anything still needs adding or marking, your very next step is that write call (POST /items, POST /items/batch, or POST /items/{id}/status), before you write any reply. If every requested item is already on the list, skip the write, tell them it is already there, and stop. Do not invent a write. If you did not make the call, you did not do it.",
                 "3. Make only the calls the request needs. No repeat reads, no extra writes. Use only the endpoints listed below. There is no endpoint for tokens or passwords. DELETE is for custom lists, stores, trips, aisle reset, restock snooze/never, and item aliases.",
                 "4. Use ids from your latest GET. Never guess an id, a store, or a Kroger location id. If you need one the user has not given, ask.",
@@ -4287,7 +4481,9 @@ function lhAuthRedirect() {
             var liveLists = (w.lists || []).filter(function(li) { return li.status !== "archived" });
             var archivedLists = (w.lists || []).filter(function(li) { return li.status === "archived" });
             var listRows = liveLists.map(function(li) {
-                return '<div class="agent-row"><div class="agent-row-main"><strong>' + h(li.name) + '</strong><p class="meta">' + h("wish" === li.kind ? "Wishlist" : "List") + '</p></div><div class="invite-actions"><button type="button" class="btn ghost sm" data-list-rename="' + h(li.id) + '">Rename</button><button type="button" class="btn ghost sm" data-list-archive="' + h(li.id) + '">Archive</button><button type="button" class="btn ghost sm danger" data-list-delete="' + h(li.id) + '">Delete</button></div></div>'
+                var accessNote = listAccessTitle(li);
+                var accessBtn = canManageListAccess(li) ? '<button type="button" class="btn ghost sm" data-list-access="' + h(li.id) + '">Access</button>' : "";
+                return '<div class="agent-row"><div class="agent-row-main"><strong>' + h(li.name) + listLockHtml(li) + '</strong><p class="meta">' + h("wish" === li.kind ? "Wishlist" : "List") + (accessNote ? " · " + h(accessNote) : "") + '</p></div><div class="invite-actions">' + accessBtn + '<button type="button" class="btn ghost sm" data-list-rename="' + h(li.id) + '">Rename</button><button type="button" class="btn ghost sm" data-list-archive="' + h(li.id) + '">Archive</button><button type="button" class="btn ghost sm danger" data-list-delete="' + h(li.id) + '">Delete</button></div></div>'
             }).join("");
             var archivedListRows = archivedLists.length ? '<p class="hint">Archived lists</p>' + archivedLists.map(function(li) {
                 return '<div class="agent-row"><div class="agent-row-main"><strong>' + h(li.name) + '</strong></div><button type="button" class="btn ghost sm" data-list-restore="' + h(li.id) + '">Restore</button></div>'
@@ -4305,9 +4501,7 @@ function lhAuthRedirect() {
                 '<div class="agent-sec" id="areas-sec"><h3>Areas of life</h3><p class="hint" style="margin-top:0">Group lists by Home, Work, a two-person list, and so on. The list switcher follows the area you pick above the lists.</p>' +
                 (areaRows || '<p class="hint">Home is created for you.</p>') +
                 '<div class="agent-create"><input id="area-name" type="text" maxlength="80" placeholder="Area name (Work, Just us…)"><button type="button" class="btn primary" id="area-create-btn">Add area</button></div>' +
-                '<div class="agent-create list-create" style="margin-top:8px"><input id="new-list-name" type="text" maxlength="80" placeholder="New list name"><select id="new-list-kind"><option value="needs">List</option><option value="wish">Wishlist</option></select><select id="new-list-area">' +
-                (w.areas || []).map(function(a) { return '<option value="' + h(a.id) + '">' + h(a.name) + "</option>" }).join("") +
-                '</select><button type="button" class="btn primary" id="list-create-btn">Add list</button></div>' +
+                '<div class="agent-create" style="margin-top:8px"><button type="button" class="btn primary" id="list-create-btn">Add list</button></div>' +
                 (listRows || archivedListRows ? '<div class="group-title"><span>Lists</span></div>' + listRows + archivedListRows : "") + "</div>" +
                 '<div class="agent-sec" id="aisle-sec"><h3>Store aisle order</h3><p class="hint" style="margin-top:0">Walk order at each store. List Hub learns this from trip check-off order. Drag, or tap the arrows, to reorder; your order wins over the learned one. An AI uses this when it builds a store list. We never log into a store site.</p>' +
                 aiTipHtml("aisle-history", "Sign in to grocery sites to pull purchase history and aisle numbers, then drag the sections here to match how you walk the store.", '<button type="button" class="btn sm" data-open-ai>Copy AI instructions</button>') +
@@ -4480,25 +4674,16 @@ function lhAuthRedirect() {
                 }
             });
             var listBtn = l("#list-create-btn");
-            listBtn && (listBtn.onclick = async function() {
-                var nm = (l("#new-list-name").value || "").trim(),
-                    kind = (l("#new-list-kind") && l("#new-list-kind").value) || "needs",
-                    areaId = (l("#new-list-area") && l("#new-list-area").value) || null;
-                if (!nm) return void f("Name the list first.");
-                listBtn.disabled = !0;
-                try {
-                    var r = await _().rpc("lh_create_list", { p_name: nm, p_kind: kind, p_area_id: areaId, p_group_id: hhId() });
-                    if (r.error) return void f(inviteRpcError(r.error), 6e3);
-                    var boot = await lhBootstrap();
-                    boot && boot.member && E(boot);
-                    r.data && r.data.id && selectList(r.data.id, { silent: !0 });
+            listBtn && (listBtn.onclick = function() {
+                openCreateList()
+            });
+            u("#sheet [data-list-access]").forEach(function(btn) {
+                btn.onclick = function() {
+                    var id = btn.getAttribute("data-list-access");
+                    if (!id) return;
+                    selectList(id, { silent: !0 });
                     se();
-                    f("Added " + nm + ".");
-                    openAgentSettings()
-                } catch (err) {
-                    f(inviteRpcError(err), 6e3)
-                } finally {
-                    listBtn.disabled = !1
+                    openListMenu()
                 }
             });
             async function refreshMenu() {
