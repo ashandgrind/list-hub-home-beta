@@ -218,24 +218,23 @@ function bearerToken(req: Request) {
   return raw.replace(/^Bearer\s+/i, "").trim();
 }
 
-function jwtRole(raw: string): string {
-  try {
-    const parts = raw.split(".");
-    if (parts.length < 2) return "";
-    const b64 = parts[1].replace(/-/g, "+").replace(/_/g, "/");
-    const pad = b64 + "=".repeat((4 - (b64.length % 4)) % 4);
-    const payload = JSON.parse(atob(pad));
-    return String(payload.role || "");
-  } catch {
-    return "";
+function timingSafeEqualString(a: string, b: string): boolean {
+  const enc = new TextEncoder();
+  const ba = enc.encode(a);
+  const bb = enc.encode(b);
+  const n = Math.max(ba.length, bb.length, 1);
+  let diff = ba.length ^ bb.length;
+  for (let i = 0; i < n; i++) {
+    diff |= (i < ba.length ? ba[i] : 0) ^ (i < bb.length ? bb[i] : 0);
   }
+  return diff === 0;
 }
 
 function isServiceRoleBearer(raw: string | null): boolean {
   if (!raw) return false;
   const key = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY") || "";
-  if (key && raw === key) return true;
-  return jwtRole(raw) === "service_role";
+  if (!key) return false;
+  return timingSafeEqualString(raw, key);
 }
 
 function routePath(req: Request) {
@@ -1816,7 +1815,7 @@ Deno.serve(async (req) => {
       const sweep = body?.sweep === true || body?.mode === "sweep";
       const sweepSecret = Deno.env.get("LISTHUB_WEBHOOK_SWEEP_SECRET") || "";
       const sweepHdr = req.headers.get("x-list-hub-sweep") || "";
-      const secretOk = !!(sweepSecret && sweepHdr === sweepSecret);
+      const secretOk = !!(sweepSecret && timingSafeEqualString(sweepHdr, sweepSecret));
       const service = isServiceRoleBearer(raw);
       if (sweep) {
         if (!service && !secretOk) {
@@ -1839,11 +1838,15 @@ Deno.serve(async (req) => {
         return json(req, 200, { ok: true, delivered: result.delivered || [] });
       }
       const { data: userData, error: userErr } = await svc.auth.getUser(raw);
-      if (userErr || !userData?.user) {
+      const uid = userData?.user?.id ? String(userData.user.id) : "";
+      const memberUuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(uid);
+      if (userErr || !userData?.user || !memberUuid) {
+        if (raw) {
+          return json(req, 403, { error: "forbidden", message: "Sign in, or send an lh_ agent token, to deliver webhooks." });
+        }
         return json(req, 401, { error: "unauthorized", message: "Sign in, or send an lh_ agent token, to deliver webhooks." });
       }
       const email = String(userData.user.email || "").toLowerCase();
-      const uid = userData.user.id;
       let groupId = groupFromBody;
       if (requestId) {
         const { data: reqRow } = await hub.from("find_requests").select("id, group_id").eq("id", requestId).maybeSingle();

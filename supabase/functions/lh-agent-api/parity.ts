@@ -1910,7 +1910,7 @@ export function mergeOpenApiPaths(paths: Record<string, unknown>) {
       post: {
         tags: ["meta"],
         summary: "Process queued webhook deliveries",
-        description: "Signed-in group member JWT, an lh_ token, or the service role. A member or agent kick claims every due queued/retryable job in that group (next_attempt_at <= now()), not only one find_request_id. Body { find_request_id?, group_id?, sweep? }. sweep:true with the service role, or X-List-Hub-Sweep matching LISTHUB_WEBHOOK_SWEEP_SECRET, claims due jobs in every group. Does not block find-request writes; the app and API call this in the background after create/resume.",
+        description: "Signed-in group member JWT, an lh_ token, or Authorization exactly equal to SUPABASE_SERVICE_ROLE_KEY. A member or agent kick claims every due queued/retryable job in that group (next_attempt_at <= now()), not only one find_request_id. Body { find_request_id?, group_id?, sweep? }. sweep:true with that service-role key, or X-List-Hub-Sweep matching LISTHUB_WEBHOOK_SWEEP_SECRET (constant-time), claims due jobs in every group. Forged JWTs that only claim role service_role are rejected. Does not block find-request writes; the app and API call this in the background after create/resume.",
         requestBody: { content: { "application/json": { schema: { type: "object", properties: { find_request_id: { type: "string" }, group_id: { type: "string" }, sweep: { type: "boolean" } } } } } },
         responses: { ...ok, ...errs },
       },

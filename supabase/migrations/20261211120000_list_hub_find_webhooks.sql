@@ -478,7 +478,7 @@ BEGIN
     RETURN true;
   END IF;
   IF h ~ '^[0-9]+$' THEN RETURN true; END IF;
-  IF h ~* '0x' THEN RETURN true; END IF;
+  IF h ~* '(^|\.)0x[0-9a-f]+(\.|$)' THEN RETURN true; END IF;
   IF h ~ '^[0-9]+(\.[0-9]+){1,2}$' THEN RETURN true; END IF;
   IF h ~ '^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$' AND h ~ '(^|\.)0[0-9]' THEN RETURN true; END IF;
   IF h LIKE '%.localhost' OR h LIKE '%.local' OR h LIKE '%.internal' OR h LIKE '%.lan'

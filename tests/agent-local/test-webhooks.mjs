@@ -97,6 +97,8 @@ await check("SSRF: deny-by-default, IPv6 mapped/NAT64/6to4, special ranges, port
   assert(parseWebhookUrl("https://0x7f.1/h").ok === false, "hex host url");
   assert(parseWebhookUrl("https://2130706433/h").ok === false, "integer host url");
   assert(parseWebhookUrl("https://127.1/h").ok === false, "short host url");
+  assert(hostLooksUnsafe("10x.example.com") === false, "10x.example.com is a hostname");
+  assert(parseWebhookUrl("https://10x.example.com/h").ok === true, "10x.example.com url");
   const resolved = await assertSafeWebhookUrl("https://example.com/wake", async () => ["10.0.0.1"]);
   assert(resolved.ok === false, "resolved private IP should fail");
   const mapped = await assertSafeWebhookUrl("https://example.com/wake", async () => ["::ffff:127.0.0.1"]);
@@ -307,6 +309,8 @@ try {
     assert(s.sql(`select list_hub.webhook_host_unsafe('0x7f.1')`) === "t", "sql hex host");
     assert(s.sql(`select list_hub.webhook_host_unsafe('2130706433')`) === "t", "sql integer host");
     assert(s.sql(`select list_hub.webhook_host_unsafe('127.1')`) === "t", "sql short host");
+    assert(s.sql(`select list_hub.webhook_host_unsafe('10x.example.com')`) === "f", "sql 10x hostname");
+    assert(s.sql(`select list_hub.webhook_url_ok('https://10x.example.com/h')`) === "t", "sql 10x url");
   });
 
   await check("creating a find-request enqueues a delivery and GET /find-requests stamps fetched_at", async () => {
@@ -444,6 +448,24 @@ try {
     assert(after !== "failed|1" && after !== "sending|1", `http sweep did not process job ${after} ${JSON.stringify(sweep.json)}`);
     const kickFn = s.sql(`select list_hub.webhook_sweep_kick()::text`);
     assert(/not_configured/.test(kickFn), `sweep kick without vault ${kickFn}`);
+  });
+
+  await check("forged unsigned service_role JWT is 403 on /webhooks/deliver", async () => {
+    const head = Buffer.from(JSON.stringify({ alg: "none", typ: "JWT" })).toString("base64url");
+    const payload = Buffer.from(JSON.stringify({ role: "service_role", iss: "supabase" })).toString("base64url");
+    const forged = `${head}.${payload}.`;
+    const sweep = await fetch(`${s.apiBase}/webhooks/deliver`, {
+      method: "POST",
+      headers: { Authorization: `Bearer ${forged}`, "Content-Type": "application/json" },
+      body: JSON.stringify({ sweep: true }),
+    }).then(async (r) => ({ status: r.status, json: await r.json().catch(() => null) }));
+    assert(sweep.status === 403, `sweep forged ${sweep.status} ${JSON.stringify(sweep.json)}`);
+    const plain = await fetch(`${s.apiBase}/webhooks/deliver`, {
+      method: "POST",
+      headers: { Authorization: `Bearer ${forged}`, "Content-Type": "application/json" },
+      body: JSON.stringify({}),
+    }).then(async (r) => ({ status: r.status, json: await r.json().catch(() => null) }));
+    assert(plain.status === 403, `plain forged ${plain.status} ${JSON.stringify(plain.json)}`);
   });
 
   await check("PUT /me/webhook and GET /me expose url not secret", async () => {

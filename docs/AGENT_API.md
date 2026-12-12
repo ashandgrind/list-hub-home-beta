@@ -49,7 +49,7 @@ Merging to `main` deploys the front end only (Vercel). Migrations and edge funct
 
 3. **Function env (names only):** auto-injected `SUPABASE_URL` and `SUPABASE_SERVICE_ROLE_KEY`. Optional: `LISTHUB_API_BASE`, `KROGER_CLIENT_ID`, `KROGER_CLIENT_SECRET`, `LISTHUB_WEBHOOK_SWEEP_SECRET` (if set, global sweeps may send header `X-List-Hub-Sweep` instead of putting the service-role JWT in Vault). Do not hardcode them. If Kroger env is missing, aisle fields come back null and `kroger_aisles.credentials_configured` is false.
 
-3b. **Webhook retry cron (one-time, after `20261211120000` is applied).** The migration creates `list_hub.webhook_sweep_kick()` and, when `pg_cron` and `pg_net` exist, schedules `lh-webhook-retry-sweep` every minute. The kick is a no-op until you store the public deliver URL and a bearer that the function accepts (service-role JWT, or the optional sweep secret as the bearer with header `X-List-Hub-Sweep` set to the same value — prefer the service-role JWT in Vault):
+3b. **Webhook retry cron (one-time, after `20261211120000` is applied).** The migration creates `list_hub.webhook_sweep_kick()` and, when `pg_cron` and `pg_net` exist, schedules `lh-webhook-retry-sweep` every minute. The kick is a no-op until you store the public deliver URL and a bearer that the function accepts (the exact `SUPABASE_SERVICE_ROLE_KEY` string, compared in constant time — not an unverified JWT that merely claims `role: service_role`). Prefer that key in Vault. Optional: set `LISTHUB_WEBHOOK_SWEEP_SECRET` and send header `X-List-Hub-Sweep` (also compared in constant time):
 
    ```sql
    select vault.create_secret(

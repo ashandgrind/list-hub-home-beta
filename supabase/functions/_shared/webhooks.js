@@ -31,7 +31,7 @@ export function looksLikeNonStandardIpv4(host) {
   const h = String(host || "").trim().toLowerCase().replace(/^\[|\]$/g, "");
   if (!h) return false;
   if (/^\d+$/.test(h)) return true;
-  if (/0x/.test(h)) return true;
+  if (/(^|\.)0x[0-9a-f]+(\.|$)/i.test(h)) return true;
   if (/^(?:\d+\.){1,2}\d+$/.test(h)) return true;
   if (/^(?:\d+\.){3}\d+$/.test(h) && /(^|\.)0[0-9]/.test(h)) return true;
   return false;
