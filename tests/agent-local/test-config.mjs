@@ -170,18 +170,27 @@ if (/CREATE OR REPLACE FUNCTION list_hub\.receipt_token_idf/.test(safetySql)) {
 if (agentDocs.includes("Token IDF is computed once") || /Token IDF is computed once/.test(snip)) {
   results.push(["docs no unused Token IDF claim", "FAIL", "docs must not claim IDF is computed once per import"]);
 } else results.push(["docs no unused Token IDF claim", "PASS", ""]);
-if (!agentDocs.includes("1.13.0") || !agentDocs.includes("needs_confirm") || !agentDocs.includes("OpenAPI 2.0") || !agentDocs.includes("confirm=true")) {
-  results.push(["docs/AGENT_API.md 1.13.0", "FAIL", "missing 1.13.0, needs_confirm, household_id removal, or confirm=true"]);
-} else results.push(["docs/AGENT_API.md 1.13.0", "PASS", ""]);
+if (!agentDocs.includes("1.14.0") || !agentDocs.includes("needs_confirm") || !agentDocs.includes("OpenAPI 2.0") || !agentDocs.includes("confirm=true")) {
+  results.push(["docs/AGENT_API.md 1.14.0", "FAIL", "missing 1.14.0, needs_confirm, household_id removal, or confirm=true"]);
+} else results.push(["docs/AGENT_API.md 1.14.0", "PASS", ""]);
 if (!agentDocs.includes("visibility=group") || !agentDocs.includes("list-scoped token can see that one list even if it is private")) {
   results.push(["docs/AGENT_API.md list visibility", "FAIL", "missing group-wide vs list-scoped private list rules"]);
 } else results.push(["docs/AGENT_API.md list visibility", "PASS", ""]);
-if (!handoff.includes("20261212120000_list_hub_list_visibility.sql")) {
-  results.push(["docs/HANDOFF.md visibility migration", "FAIL", "missing 20261212120000_list_hub_list_visibility.sql"]);
+if (!handoff.includes("20261212120000_list_hub_list_visibility.sql") || !/applied and live/.test(handoff.split("20261212120000")[1] || "")) {
+  results.push(["docs/HANDOFF.md visibility migration", "FAIL", "missing 20261212120000_list_hub_list_visibility.sql or not marked applied"]);
 } else results.push(["docs/HANDOFF.md visibility migration", "PASS", ""]);
+if (!handoff.includes("20261212130000_list_hub_personal_spaces.sql") || !agentDocs.includes("20261212130000_list_hub_personal_spaces.sql")) {
+  results.push(["docs personal-spaces migration", "FAIL", "missing 20261212130000_list_hub_personal_spaces.sql"]);
+} else results.push(["docs personal-spaces migration", "PASS", ""]);
 if (!/Who has access/.test(appSrc) || !/lh_set_list_access/.test(appSrc) || !/Just me \(Private\)/.test(appSrc) || !/p_visibility/.test(appSrc)) {
   results.push(["app.js list access UI", "FAIL", "missing Who has access / Just me / lh_set_list_access / p_visibility"]);
 } else results.push(["app.js list access UI", "PASS", ""]);
+if (!/Where this list lives/.test(appSrc) || !/Personal \(only me\)/.test(appSrc) || !/lh_move_list/.test(appSrc) || !/isPersonalGroup/.test(appSrc)) {
+  results.push(["app.js personal space UI", "FAIL", "missing Where this list lives / Personal (only me) / lh_move_list"]);
+} else results.push(["app.js personal space UI", "PASS", ""]);
+if (!/id="space-bar"/.test(indexHtml)) {
+  results.push(["index.html space bar", "FAIL", "missing #space-bar"]);
+} else results.push(["index.html space bar", "PASS", ""]);
 if (!/Group-wide tokens/.test(snip) || !/even if it is private/.test(snip)) {
   results.push(["app.js copy AI instructions list visibility", "FAIL", "missing group-wide vs private list token rules"]);
 } else results.push(["app.js copy AI instructions list visibility", "PASS", ""]);
@@ -192,6 +201,14 @@ try {
   } else results.push(["20261212120000 list visibility migration", "PASS", ""]);
 } catch {
   results.push(["20261212120000 list visibility migration", "FAIL", "file missing"]);
+}
+try {
+  const persMig = readFileSync(join(repo, "supabase/migrations/20261212130000_list_hub_personal_spaces.sql"), "utf8");
+  if (!/is_personal/.test(persMig) || !/ensure_personal_group/.test(persMig) || !/lh_move_list/.test(persMig) || !/list_visible_to_group_token/.test(persMig)) {
+    results.push(["20261212130000 personal spaces migration", "FAIL", "missing is_personal, ensure_personal_group, lh_move_list, or list_visible_to_group_token"]);
+  } else results.push(["20261212130000 personal spaces migration", "PASS", ""]);
+} catch {
+  results.push(["20261212130000 personal spaces migration", "FAIL", "file missing"]);
 }
 if (!/confirm=true/.test(snip) || !/Store deletes/.test(snip) && !/store deletes/.test(snip)) {
   results.push(["app.js copy AI instructions store delete confirm", "FAIL", "rule 5 missing store delete confirmation"]);

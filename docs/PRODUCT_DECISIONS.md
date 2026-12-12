@@ -4,6 +4,10 @@
 
 A group can be a household, roommates, or a shop crew. Database, API, and UI use **group**. The grocery category name **Household** stays.
 
+## Personal space + shared groups
+
+Every List Hub member gets a **Personal** space (an auto-provisioned `is_personal` group, single member, no invites), created when they join (invite, existing membership backfill, or self-serve group) — not on a bare Auth user, so invite-only still refuses unknown emails. Shared groups are how people share lists. Chris and Ellen each have their own Personal space; Pollock Home stays a shared group that holds the household List and Wishlist. The main app shows shared lists and that user's Personal lists together (All, plus chips to filter by space). Creating or moving a custom list picks **Personal (only me)** or a shared group. Built-in List and Wishlist cannot leave their shared group. Existing private lists inside a shared group are not auto-moved; the owner can move them into Personal from list settings (`lh_move_list`).
+
 ## Caps (documented, not enforced)
 
 This build does **not** enforce any owned or joined group cap. Testing and early invite-only use need unlimited groups.

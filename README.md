@@ -62,7 +62,7 @@ Start with `GET /me`. Then:
 | `GET /stores/{id}/aisles` | Walk order (`id`, name, or slug). `DELETE` resets to learned/default |
 | `POST /purchases/import` | Backdated history without checking items off the list. Receipt qty (`1.90 lb`, `2 ct`), dry_run (same imported/merged counts), skip, match report. Same `(group, order_ref, receipt_key)` skips (`receipt_key` is the normalized receipt name, not `item_id` or `purchased_at`). No `order_ref`: not idempotent |
 
-OpenAPI: `GET {base}/openapi.json` (version 1.13.0). Full list: [docs/AGENT_API.md](docs/AGENT_API.md).
+OpenAPI: `GET {base}/openapi.json` (version 1.14.0). Full list: [docs/AGENT_API.md](docs/AGENT_API.md).
 
 ## Config
 

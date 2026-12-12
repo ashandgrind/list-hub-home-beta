@@ -222,9 +222,9 @@ try {
     assert(new Set(eps).size === eps.length, `duplicates ${eps.filter((e, i) => eps.indexOf(e) !== i)}`);
   });
 
-  await check("D: OpenAPI 1.13.0 has response and request schemas", async () => {
+  await check("D: OpenAPI 1.14.0 has response and request schemas", async () => {
     const spec = await fetch(`${s.apiBase}/openapi.json`).then((r) => r.json());
-    assert(spec.info.version === "1.13.0", `version ${spec.info.version}`);
+    assert(spec.info.version === "1.14.0", `version ${spec.info.version}`);
     for (const key of ["HistoryResult", "RecentsResult", "RepurchaseResult", "RepurchaseItem", "PossibleDuplicatesResult", "TripsResult", "AislesResult", "PrefsResult", "ImportResult", "ImportBody", "AddBody", "AislesBody", "TripBody", "AliasBody", "AliasesResult", "StoreRenameResult", "StoreDeletePreview", "StoreDeleteResult", "StoreDeleteNeedsConfirm", "ListDeletePreview", "ListDeleteResult", "ListDeleteNeedsConfirm", "AliasResult", "AliasDeleteResult", "NudgeResult"]) {
       assert(spec.components.schemas[key], `missing schema ${key}`);
     }

@@ -849,9 +849,16 @@ function lhAuthRedirect() {
     }
 
     function E(e) {
-        w.member = e.member, w.stores = e.stores || [], w.lists = e.lists || [], w.items = e.items || [], w.history = e.history || [], w.prefs = e.prefs || [], w.cats = e.cats || {}, w.subcats = e.subcats || {}, w.trips = e.trips || [], w.areas = e.areas || [], w.groups = e.groups || e.households || [], w.households = w.groups, w.groupMembers = e.members || w.groupMembers || [], w.aisleOrders = e.aisle_orders || {}, w.aisleMeta = e.aisle_meta || {}, w.recents = e.recents || [], w.recentTrips = e.recent_trips || [], w.displayName = e.member && e.member.display_name || "Member", w.who = p(w.displayName) || "member";
+        w.member = e.member, w.stores = e.stores || [], w.lists = e.lists || [], w.items = e.items || [], w.history = e.history || [], w.prefs = e.prefs || [], w.cats = e.cats || {}, w.subcats = e.subcats || {}, w.trips = e.trips || [], w.areas = e.areas || [], w.groups = e.groups || e.households || [], w.households = w.groups, w.groupMembers = e.members || w.groupMembers || [], w.aisleOrders = e.aisle_orders || {}, w.aisleMeta = e.aisle_meta || {}, w.recents = e.recents || [], w.recentTrips = e.recent_trips || [],         w.displayName = e.member && e.member.display_name || "Member", w.who = p(w.displayName) || "member";
         var grp = e.group || e.household;
         grp && grp.name && (w.groupName = String(grp.name).trim(), w.householdName = w.groupName);
+        try {
+            var savedSpace = localStorage.getItem("lh-space:" + (myUserId() || hhId() || "me"));
+            var spaces = liveGroups();
+            w.spaceFilter = savedSpace === "all" || spaces.some(function(g) { return g.id === savedSpace }) ? savedSpace : "all"
+        } catch (err) {
+            w.spaceFilter = w.spaceFilter || "all"
+        }
         try {
             var savedArea = localStorage.getItem("lh-area:" + hhId());
             w.activeAreaId = savedArea && w.areas.some(function(a) { return a.id === savedArea; }) ? savedArea : (w.areas[0] && w.areas[0].id) || null
@@ -1427,6 +1434,7 @@ function lhAuthRedirect() {
     }
 
     function listInArea(t) {
+        if (spaceFilter() === "all") return !0;
         var area = w.activeAreaId;
         return !area || !t.area_id || t.area_id === area
     }
@@ -1436,8 +1444,16 @@ function lhAuthRedirect() {
     }
 
     function liveLists() {
+        var space = spaceFilter();
         return (w.lists || []).filter(function(t) {
-            return listIsLive(t) && listInArea(t)
+            if (!listIsLive(t)) return !1;
+            var gid = listGroupId(t);
+            if (space && space !== "all" && gid !== space) return !1;
+            if (space && space !== "all") {
+                var area = w.activeAreaId;
+                if (area && t.area_id && t.area_id !== area) return !1
+            }
+            return !0
         })
     }
 
@@ -1510,7 +1526,10 @@ function lhAuthRedirect() {
         if (!list || isBuiltinList(list)) return !1;
         var uid = myUserId();
         if (list.created_by && uid && list.created_by === uid) return !0;
-        if (!list.created_by && w.member && w.member.role === "owner") return !0;
+        if (list.is_personal || (liveGroups().find(function(g) { return g.id === listGroupId(list) && isPersonalGroup(g) }))) return !0;
+        var g = liveGroups().find(function(x) { return x.id === listGroupId(list) });
+        if (!list.created_by && g && g.role === "owner") return !0;
+        if (!list.created_by && w.member && w.member.role === "owner" && listGroupId(list) === hhId()) return !0;
         return !1
     }
 
@@ -1548,17 +1567,87 @@ function lhAuthRedirect() {
         return (w.groups || w.households || []).filter(function(g) { return g && !g.archived_at })
     }
 
+    function isPersonalGroup(g) {
+        return !!(g && (g.is_personal || g.personal))
+    }
+
+    function personalGroup() {
+        return liveGroups().find(isPersonalGroup) || null
+    }
+
+    function sharedGroups() {
+        return liveGroups().filter(function(g) { return !isPersonalGroup(g) })
+    }
+
+    function listGroupId(list) {
+        return list && (list.group_id || hhId()) || null
+    }
+
+    function spaceFilter() {
+        return w.spaceFilter || "all"
+    }
+
+    function spaceLabelOf(list) {
+        if (!list) return "";
+        if (list.is_personal) return "Personal";
+        var g = liveGroups().find(function(x) { return x.id === listGroupId(list) });
+        if (g && isPersonalGroup(g)) return "Personal";
+        return (g && g.name) || list.group_name || groupNameOf(listGroupId(list))
+    }
+
     function groupNameOf(id) {
         var g = liveGroups().find(function(x) { return x.id === id });
+        if (g && isPersonalGroup(g)) return "Personal";
         return g && g.name || w.groupName || w.householdName || "this group"
     }
 
-    function accessPicksHtml(visibility, groupName) {
+    function currentSpaceId() {
+        if (spaceFilter() !== "all") return spaceFilter();
+        var list = currentList() || addTargetList();
+        return listGroupId(list) || hhId()
+    }
+
+    function areasForSpace() {
+        var space = spaceFilter();
+        var rows = w.areas || [];
+        if (space === "all") return [];
+        return rows.filter(function(a) { return !a.group_id || a.group_id === space })
+    }
+
+    function storesForList(list) {
+        var gid = listGroupId(list) || currentSpaceId();
+        return (w.stores || []).filter(function(s) { return !s.group_id || s.group_id === gid })
+    }
+
+    function tripsForCurrent() {
+        var gid = currentSpaceId();
+        return (w.trips || []).filter(function(t) { return !t.group_id || t.group_id === gid || spaceFilter() === "all" })
+    }
+
+    function spacePicksHtml(spaceId) {
+        var personal = personalGroup();
+        var shared = sharedGroups();
+        var html = '<p class="hint" style="margin-top:12px">Where this list lives</p><div class="kind-picks space-picks">';
+        if (personal) {
+            html += '<button type="button" class="kind-pick' + (spaceId === personal.id ? " on" : "") + '" data-space="' + h(personal.id) + '"><div><strong>Personal (only me)</strong><span>Private to your account</span></div></button>'
+        }
+        shared.forEach(function(g) {
+            html += '<button type="button" class="kind-pick' + (spaceId === g.id ? " on" : "") + '" data-space="' + h(g.id) + '"><div><strong>' + h(g.name) + "</strong><span>Shared with everyone in this group</span></div></button>"
+        });
+        return html + "</div>"
+    }
+
+    function accessPicksHtml(visibility, groupName, opts) {
+        opts = opts || {};
         var g = groupName || "the group";
-        return '<p class="hint" style="margin-top:12px">Who has access</p><div class="kind-picks access-picks">' +
-            '<button type="button" class="kind-pick' + (visibility === "group" ? " on" : "") + '" data-access="group"><div><strong>Everyone in ' + h(g) + "</strong><span>Shared household list</span></div></button>" +
-            '<button type="button" class="kind-pick' + (visibility === "private" ? " on" : "") + '" data-access="private"><div><strong>Just me (Private)</strong><span>Hidden from other group members, ideal for gift lists</span></div></button>' +
-            '<button type="button" class="kind-pick' + (visibility === "selected" ? " on" : "") + '" data-access="selected"><div><strong>Specific people</strong><span>Only the people you pick, plus you</span></div></button></div>'
+        if (opts.personal) return '<p class="hint" style="margin-top:12px">Only you can see lists in Personal.</p>';
+        var html = '<p class="hint" style="margin-top:12px">Who has access</p><div class="kind-picks access-picks">' +
+            '<button type="button" class="kind-pick' + (visibility === "group" || visibility === "private" && !opts.keepPrivate ? " on" : "") + '" data-access="group"><div><strong>Everyone in ' + h(g) + "</strong><span>Shared with the group</span></div></button>";
+        if (opts.keepPrivate) {
+            html += '<button type="button" class="kind-pick' + (visibility === "private" ? " on" : "") + '" data-access="private"><div><strong>Just me (Private)</strong><span>Hidden from other group members</span></div></button>'
+        }
+        html += '<button type="button" class="kind-pick' + (visibility === "selected" ? " on" : "") + '" data-access="selected"><div><strong>Specific people</strong><span>Only the people you pick, plus you</span></div></button></div>';
+        return html
     }
 
     function accessMembersHtml(members, selected, creatorId) {
@@ -1810,7 +1899,8 @@ function lhAuthRedirect() {
     }
 
     function ee(e) {
-        return '<option value="">Any store (optional)</option>' + w.stores.map(function(t) {
+        var stores = storesForList(currentList() || addTargetList());
+        return '<option value="">Any store (optional)</option>' + stores.map(function(t) {
             return '<option value="' + t.id + '"' + (e === t.id ? " selected" : "") + ">" + h(t.name) + "</option>"
         }).join("") + '<option value="__add__">+ Add store…</option>'
     }
@@ -1820,7 +1910,7 @@ function lhAuthRedirect() {
                 return e.slug === t
             });) t = n + "-" + i++;
         var r = await _().from("lh_stores").insert({
-            group_id: hhId(),
+            group_id: currentSpaceId() || hhId(),
             name: e,
             slug: t,
             kind: "other",
@@ -2027,12 +2117,14 @@ function lhAuthRedirect() {
         var lists = sortLists(liveLists());
         var allOn = isAllView();
         var total = allNeededCount();
+        var showSpace = spaceFilter() === "all" && liveGroups().length > 1;
         scroller.classList.toggle("few", lists.length <= 1);
         var allTab = '<button class="tab' + (allOn ? " active" : "") + '" type="button" role="tab" data-list="all" aria-selected="' + (allOn ? "true" : "false") + '"><span class="tab-dot" aria-hidden="true"></span><span class="tab-name">All</span>' + (total ? '<span class="n">' + total + "</span>" : "") + "</button>";
         scroller.innerHTML = allTab + lists.map(function(li) {
             var n = $(li.id).length;
             var c = listAccent(li);
-            return '<button class="tab' + (li.id === w.listId ? " active" : "") + '" type="button" role="tab" data-list="' + h(li.id) + '" data-kind="' + h(kindForList(li)) + '" aria-selected="' + (li.id === w.listId ? "true" : "false") + '" style="--list-c:' + h(c.fg) + '"><span class="tab-dot" aria-hidden="true"></span><span class="tab-name">' + h(li.name) + listLockHtml(li) + "</span>" + (n ? '<span class="n">' + n + "</span>" : "") + "</button>"
+            var space = showSpace ? '<span class="tab-space">' + h(spaceLabelOf(li)) + "</span>" : "";
+            return '<button class="tab' + (li.id === w.listId ? " active" : "") + '" type="button" role="tab" data-list="' + h(li.id) + '" data-kind="' + h(kindForList(li)) + '" aria-selected="' + (li.id === w.listId ? "true" : "false") + '" style="--list-c:' + h(c.fg) + '"><span class="tab-dot" aria-hidden="true"></span><span class="tab-name">' + h(li.name) + listLockHtml(li) + space + "</span>" + (n ? '<span class="n">' + n + "</span>" : "") + "</button>"
         }).join("");
         u("#list-switcher-scroller .tab").forEach(function(btn) {
             btn.onclick = function() {
@@ -2261,13 +2353,29 @@ function lhAuthRedirect() {
                 }).join("") + "</section>"
             }).join("")
         } else {
-            body = sortLists(liveLists()).map(function(li) {
-                var rows = $(li.id);
-                if (!rows.length) return "";
-                var c = listAccent(li);
-                return '<section class="group" data-list-sec="' + h(li.id) + '"><div class="group-title list-sec" style="--list-c:' + h(c.fg) + '"><span><span class="list-swatch" aria-hidden="true"></span>' + h(li.name) + " · " + rows.length + '</span><button type="button" class="open-list-link" data-open-list="' + h(li.id) + '">Open list ></button></div>' + rows.map(function(it) {
-                    return allItemHtml(it, { showTag: !0 })
-                }).join("") + "</section>"
+            var bySpace = [];
+            var spaceOrder = [];
+            sortLists(liveLists()).forEach(function(li) {
+                var key = listGroupId(li) || "x";
+                if (!bySpace[key]) {
+                    bySpace[key] = { label: spaceLabelOf(li), lists: [] };
+                    spaceOrder.push(key)
+                }
+                bySpace[key].lists.push(li)
+            });
+            var multi = spaceOrder.length > 1;
+            body = spaceOrder.map(function(key) {
+                var space = bySpace[key];
+                var inner = space.lists.map(function(li) {
+                    var rows = $(li.id);
+                    if (!rows.length) return "";
+                    var c = listAccent(li);
+                    return '<section class="group" data-list-sec="' + h(li.id) + '"><div class="group-title list-sec" style="--list-c:' + h(c.fg) + '"><span><span class="list-swatch" aria-hidden="true"></span>' + h(li.name) + " · " + rows.length + '</span><button type="button" class="open-list-link" data-open-list="' + h(li.id) + '">Open list ></button></div>' + rows.map(function(it) {
+                        return allItemHtml(it, { showTag: !0 })
+                    }).join("") + "</section>"
+                }).join("");
+                if (!inner) return "";
+                return (multi ? '<p class="space-heading">' + h(space.label) + "</p>" : "") + inner
             }).join("")
         }
         replaceHtmlKeepScroll(d, allToolbarHtml() + body, opts);
@@ -2278,12 +2386,39 @@ function lhAuthRedirect() {
         opts = opts || {};
         var keepY = pageScrollY();
         if (w.member) {
-            l("#who-line").textContent = "Signed in as " + w.displayName + ((w.groupName || w.householdName) ? " · " + (w.groupName || w.householdName) : "");
+            var spaceNow = spaceFilter();
+            var whoSpace = spaceNow === "all" ? "" : " · " + (spaceNow && groupNameOf(spaceNow) || "");
+            l("#who-line").textContent = "Signed in as " + w.displayName + whoSpace;
+            var spaceBar = l("#space-bar");
+            if (spaceBar) {
+                var spaces = liveGroups();
+                if (spaces.length > 1) {
+                    spaceBar.classList.remove("hidden");
+                    var chips = '<button type="button" class="chip-btn' + (spaceNow === "all" ? " on" : "") + '" data-space="all">All</button>';
+                    chips += spaces.map(function(g) {
+                        var label = isPersonalGroup(g) ? "Personal" : g.name;
+                        return '<button type="button" class="chip-btn' + (spaceNow === g.id ? " on" : "") + '" data-space="' + h(g.id) + '">' + h(label) + "</button>"
+                    }).join("");
+                    spaceBar.innerHTML = chips;
+                    u("#space-bar [data-space]").forEach(function(btn) {
+                        btn.onclick = function() {
+                            w.spaceFilter = btn.getAttribute("data-space") || "all";
+                            try { localStorage.setItem("lh-space:" + (myUserId() || hhId() || "me"), w.spaceFilter) } catch (err) {}
+                            resolveSelectedList();
+                            se({ resetScroll: !0 })
+                        }
+                    })
+                } else {
+                    spaceBar.classList.add("hidden");
+                    spaceBar.innerHTML = ""
+                }
+            }
             var areaBar = l("#area-bar");
             if (areaBar) {
-                if ((w.areas || []).length > 1) {
+                var spaceAreas = areasForSpace();
+                if (spaceAreas.length > 1) {
                     areaBar.classList.remove("hidden");
-                    areaBar.innerHTML = w.areas.map(function(a) {
+                    areaBar.innerHTML = spaceAreas.map(function(a) {
                         return '<button type="button" class="chip-btn' + (w.activeAreaId === a.id ? " on" : "") + '" data-area="' + h(a.id) + '">' + h(a.name) + "</button>"
                     }).join("");
                     u("#area-bar [data-area]").forEach(function(btn) {
@@ -2304,7 +2439,7 @@ function lhAuthRedirect() {
             var e = l("#item-store"),
                 t = e.value;
             var showTrips = isAllView() || "needs" === w.kind;
-            e.innerHTML = ee(t), w.pending || (l("#item-name").placeholder = addPlaceholder()), l("#trip-banners").innerHTML = showTrips ? w.trips.map(function(e) {
+            e.innerHTML = ee(t), w.pending || (l("#item-name").placeholder = addPlaceholder()), l("#trip-banners").innerHTML = showTrips ? tripsForCurrent().map(function(e) {
                 var t = e.items.length,
                     n = e.items.filter(function(e) {
                         return e.checked
@@ -2861,34 +2996,52 @@ function lhAuthRedirect() {
         opts = opts || {};
         var stayOnAll = !!(opts.stayOnAll && isAllView());
         var kind = "needs";
+        var personal = personalGroup();
+        var shared = sharedGroups();
+        var groupId = spaceFilter() !== "all" ? spaceFilter() : (shared[0] && shared[0].id) || hhId();
         var areaId = w.activeAreaId || (w.areas[0] && w.areas[0].id) || null;
-        var groupId = hhId();
         var visibility = "group";
         var selectedIds = [];
         var members = w.groupMembers || [];
-        var groups = liveGroups();
+        function isPersonalSpace() {
+            return !!(personal && groupId === personal.id)
+        }
         function restoreFields() {
             var nm = (l("#create-list-name") && l("#create-list-name").value) || "";
             var ar = l("#create-list-area") && l("#create-list-area").value;
-            var gr = l("#create-list-group") && l("#create-list-group").value;
-            return { nm: nm, ar: ar, gr: gr }
+            return { nm: nm, ar: ar }
+        }
+        function spaceAreas() {
+            return (w.areas || []).filter(function(a) { return !a.group_id || a.group_id === groupId })
         }
         function draw() {
             var gName = groupNameOf(groupId);
-            var groupPick = groups.length > 1 ? '<label class="field"><span>Group</span><select id="create-list-group">' + groups.map(function(g) {
-                return '<option value="' + h(g.id) + '"' + (g.id === groupId ? " selected" : "") + ">" + h(g.name) + "</option>"
-            }).join("") + "</select></label>" : "";
-            U('<div class="modal-top"><strong>New list</strong><button class="btn ghost sm" data-close>Close</button></div><label class="field"><span>Name</span><input id="create-list-name" type="text" maxlength="80" placeholder="Gifts, Costco, Work…" enterkeyhint="done"></label><p class="hint" style="margin-top:0">Type</p><div class="kind-picks"><button type="button" class="kind-pick' + ("needs" === kind ? " on" : "") + '" data-kind="needs"><div><strong>Grocery list</strong><span>Running low, store trips, categories</span></div></button><button type="button" class="kind-pick' + ("wish" === kind ? " on" : "") + '" data-kind="wish"><div><strong>Wishlist</strong><span>Details and finds</span></div></button></div>' + ((w.areas || []).length > 1 ? '<label class="field"><span>Area</span><select id="create-list-area">' + (w.areas || []).map(function(a) {
+            var personalOn = isPersonalSpace();
+            var vis = personalOn ? "group" : visibility;
+            var areaOpts = spaceAreas();
+            var areaPick = !personalOn && areaOpts.length > 1 ? '<label class="field"><span>Area</span><select id="create-list-area">' + areaOpts.map(function(a) {
                 return '<option value="' + h(a.id) + '"' + (a.id === areaId ? " selected" : "") + ">" + h(a.name) + "</option>"
-            }).join("") + "</select></label>" : "") + groupPick + accessPicksHtml(visibility, gName) + (visibility === "selected" ? accessMembersHtml(members, selectedIds, myUserId()) : "") + '<div class="sheet-foot"><button class="btn primary" type="button" id="create-list-go">Create list</button></div>');
+            }).join("") + "</select></label>" : "";
+            U('<div class="modal-top"><strong>New list</strong><button class="btn ghost sm" data-close>Close</button></div><label class="field"><span>Name</span><input id="create-list-name" type="text" maxlength="80" placeholder="Gifts, Costco, Work…" enterkeyhint="done"></label><p class="hint" style="margin-top:0">Type</p><div class="kind-picks"><button type="button" class="kind-pick' + ("needs" === kind ? " on" : "") + '" data-kind="needs"><div><strong>Grocery list</strong><span>Running low, store trips, categories</span></div></button><button type="button" class="kind-pick' + ("wish" === kind ? " on" : "") + '" data-kind="wish"><div><strong>Wishlist</strong><span>Details and finds</span></div></button></div>' + spacePicksHtml(groupId) + areaPick + accessPicksHtml(vis, gName, { personal: personalOn }) + (!personalOn && vis === "selected" ? accessMembersHtml(members, selectedIds, myUserId()) : "") + '<div class="sheet-foot"><button class="btn primary" type="button" id="create-list-go">Create list</button></div>');
             u("#sheet .kind-pick[data-kind]").forEach(function(btn) {
                 btn.onclick = function() {
                     kind = btn.getAttribute("data-kind") || "needs";
                     var st = restoreFields();
                     draw();
                     l("#create-list-name") && (l("#create-list-name").value = st.nm);
-                    st.ar && l("#create-list-area") && (l("#create-list-area").value = st.ar);
-                    st.gr && l("#create-list-group") && (l("#create-list-group").value = st.gr)
+                    st.ar && l("#create-list-area") && (l("#create-list-area").value = st.ar)
+                }
+            });
+            u("#sheet .kind-pick[data-space]").forEach(function(btn) {
+                btn.onclick = async function() {
+                    var next = btn.getAttribute("data-space");
+                    if (!next || next === groupId) return;
+                    groupId = next;
+                    visibility = "group";
+                    var st = restoreFields();
+                    if (!isPersonalSpace()) members = await loadMembersForGroup(groupId);
+                    draw();
+                    l("#create-list-name") && (l("#create-list-name").value = st.nm)
                 }
             });
             u("#sheet .kind-pick[data-access]").forEach(function(btn) {
@@ -2898,20 +3051,8 @@ function lhAuthRedirect() {
                     selectedIds = visibility === "selected" ? readAccessMemberIds() : selectedIds;
                     draw();
                     l("#create-list-name") && (l("#create-list-name").value = st.nm);
-                    st.ar && l("#create-list-area") && (l("#create-list-area").value = st.ar);
-                    st.gr && l("#create-list-group") && (l("#create-list-group").value = st.gr)
+                    st.ar && l("#create-list-area") && (l("#create-list-area").value = st.ar)
                 }
-            });
-            var gEl = l("#create-list-group");
-            gEl && (gEl.onchange = async function() {
-                var next = gEl.value;
-                if (!next || next === groupId) return;
-                groupId = next;
-                var st = restoreFields();
-                members = await loadMembersForGroup(groupId);
-                draw();
-                l("#create-list-name") && (l("#create-list-name").value = st.nm);
-                st.ar && l("#create-list-area") && (l("#create-list-area").value = st.ar)
             });
             var go = l("#create-list-go"),
                 nameEl = l("#create-list-name");
@@ -2919,8 +3060,8 @@ function lhAuthRedirect() {
                 var nm = (nameEl && nameEl.value || "").trim();
                 if (!nm) return void (nameEl && nameEl.focus());
                 var ar = (l("#create-list-area") && l("#create-list-area").value) || areaId;
-                var gid = (l("#create-list-group") && l("#create-list-group").value) || groupId || hhId();
-                var vis = visibility;
+                var gid = groupId || hhId();
+                var vis = isPersonalSpace() ? "group" : visibility;
                 var mids = vis === "selected" ? readAccessMemberIds() : [];
                 go.disabled = !0;
                 try {
@@ -2928,7 +3069,7 @@ function lhAuthRedirect() {
                     if (vis === "selected") body.p_member_ids = mids;
                     var r = await _().rpc("lh_create_list", body);
                     if (r.error) return void f(r.error.message || "Could not create the list.", 6e3);
-                    var boot = await lhBootstrap(gid !== hhId() ? gid : null);
+                    var boot = await lhBootstrap();
                     boot && boot.member && E(boot);
                     var newId = r.data && r.data.id;
                     if (newId && stayOnAll) {
@@ -2946,10 +3087,12 @@ function lhAuthRedirect() {
             });
             setTimeout(function() { nameEl && nameEl.focus() }, 50)
         }
-        loadMembersForGroup(groupId).then(function(rows) {
-            members = rows || [];
-            draw()
-        });
+        if (!isPersonalSpace()) {
+            loadMembersForGroup(groupId).then(function(rows) {
+                members = rows || [];
+                draw()
+            })
+        }
         draw()
     }
 
@@ -2961,16 +3104,30 @@ function lhAuthRedirect() {
         var members = w.groupMembers || [];
         var manage = canManageListAccess(list);
         var builtin = isBuiltinList(list);
+        var destGroupId = listGroupId(list);
+        function destIsPersonal() {
+            var g = liveGroups().find(function(x) { return x.id === destGroupId });
+            return !!(g && isPersonalGroup(g))
+        }
         function accessBlock() {
-            if (builtin) return '<p class="hint">Everyone in ' + h(w.groupName || w.householdName || "the group") + " can see the shared List and Wishlist.</p>";
+            if (builtin) return '<p class="hint">Everyone in ' + h(spaceLabelOf(list) || "the group") + " can see the shared List and Wishlist.</p>";
             if (!manage) {
                 var title = listAccessTitle(list) || "Shared with you";
                 return '<p class="hint">' + listLockHtml(list) + " " + h(title) + ". Only the person who created this list can change access.</p>"
             }
-            return accessPicksHtml(visibility, w.groupName || w.householdName || "the group") + (visibility === "selected" ? accessMembersHtml(members, selectedIds, list.created_by || myUserId()) : "")
+            return spacePicksHtml(destGroupId) + accessPicksHtml(visibility, groupNameOf(destGroupId), { personal: destIsPersonal(), keepPrivate: visibility === "private" && !destIsPersonal() }) + (!destIsPersonal() && visibility === "selected" ? accessMembersHtml(members, selectedIds, list.created_by || myUserId()) : "")
         }
         function draw() {
             U('<div class="modal-top"><strong>' + h(list.name) + listLockHtml(list) + '</strong><button class="btn ghost sm" data-close>Close</button></div><p class="hint" style="margin-top:0">' + h(isWishKind(list.kind) ? "Wishlist" : "Grocery list") + (listIsRestricted(list) ? " · " + h(listAccessTitle(list)) : "") + '</p><label class="field"><span>Rename</span><input id="rename-list-name" type="text" maxlength="80" value="' + h(list.name) + '" enterkeyhint="done"></label>' + accessBlock() + '<div class="sheet-foot"><button class="btn primary" type="button" id="rename-list-go">Save</button><button class="btn ghost" type="button" id="archive-list-go">Archive</button></div>');
+            u("#sheet .kind-pick[data-space]").forEach(function(btn) {
+                btn.onclick = function() {
+                    destGroupId = btn.getAttribute("data-space") || destGroupId;
+                    if (destIsPersonal()) visibility = "group";
+                    var nm = (l("#rename-list-name") && l("#rename-list-name").value) || list.name;
+                    draw();
+                    l("#rename-list-name") && (l("#rename-list-name").value = nm)
+                }
+            });
             u("#sheet .kind-pick[data-access]").forEach(function(btn) {
                 btn.onclick = function() {
                     visibility = btn.getAttribute("data-access") || "group";
@@ -2992,11 +3149,17 @@ function lhAuthRedirect() {
                         list.name = nm
                     }
                     if (manage && !builtin) {
-                        var vis = visibility;
-                        var body = { p_id: list.id, p_visibility: vis };
-                        if (vis === "selected") body.p_member_ids = readAccessMemberIds();
-                        var a = await _().rpc("lh_set_list_access", body);
-                        if (a.error) return void f(a.error.message || "Could not update access.", 6e3)
+                        var moved = destGroupId && destGroupId !== listGroupId(list);
+                        if (moved) {
+                            var mv = await _().rpc("lh_move_list", { p_id: list.id, p_group_id: destGroupId, p_visibility: destIsPersonal() ? "group" : visibility });
+                            if (mv.error) return void f(mv.error.message || "Could not move the list.", 6e3)
+                        } else {
+                            var vis = destIsPersonal() ? "group" : visibility;
+                            var body = { p_id: list.id, p_visibility: vis };
+                            if (vis === "selected") body.p_member_ids = readAccessMemberIds();
+                            var a = await _().rpc("lh_set_list_access", body);
+                            if (a.error) return void f(a.error.message || "Could not update access.", 6e3)
+                        }
                     }
                     var boot = await lhBootstrap();
                     boot && boot.member && E(boot);
@@ -3029,7 +3192,7 @@ function lhAuthRedirect() {
             })
         }
         if (manage && !builtin) {
-            loadMembersForGroup(hhId()).then(function(rows) {
+            loadMembersForGroup(listGroupId(list)).then(function(rows) {
                 members = rows || [];
                 draw()
             })
@@ -3912,7 +4075,7 @@ function lhAuthRedirect() {
                 "Which do you want first?",
                 "",
                 "Rules for every request",
-                "1. Read before you write. Call GET /lists, then GET /list?format=json&status=open (and GET /wishlist for wish lists, or GET /items for every list like the app All view). GET /lists is only the lists this token can see. Group-wide tokens see shared household lists, not private or specific-people lists. A list-scoped token can see that one list even if it is private. Use list_id when adding so the item lands on the right one (Gifts, Costco run, and so on). Skip anything already on that list and say so, for example \"milk is already on the list\".",
+                "1. Read before you write. Call GET /lists, then GET /list?format=json&status=open (and GET /wishlist for wish lists, or GET /items for every list like the app All view). GET /lists is only the lists this token can see. A token belongs to one group: a shared household, or that user's Personal space. Group-wide tokens see that group's shared lists, not private or specific-people lists, and never another person's Personal lists. A list-scoped token can see that one list even if it is private. Use list_id when adding so the item lands on the right one (Gifts, Costco run, and so on). Skip anything already on that list and say so, for example \"milk is already on the list\".",
                 "2. Never say you added, marked, removed, or invited anything until that call came back ok. Reading the list is not adding. After GET /list, if anything still needs adding or marking, your very next step is that write call (POST /items, POST /items/batch, or POST /items/{id}/status), before you write any reply. If every requested item is already on the list, skip the write, tell them it is already there, and stop. Do not invent a write. If you did not make the call, you did not do it.",
                 "3. Make only the calls the request needs. No repeat reads, no extra writes. Use only the endpoints listed below. There is no endpoint for tokens or passwords. DELETE is for custom lists, stores, trips, aisle reset, restock snooze/never, and item aliases.",
                 "4. Use ids from your latest GET. Never guess an id, a store, or a Kroger location id. If you need one the user has not given, ask.",
@@ -4471,19 +4634,23 @@ function lhAuthRedirect() {
             var liveGroups = households.filter(function(hh) { return !hh.archived_at });
             var archivedGroups = households.filter(function(hh) { return hh.archived_at });
             var isOwner = w.member && w.member.role === "owner";
+            var activeGroup = liveGroups.find(function(hh) { return hh.active; }) || liveGroups[0];
+            var currentIsPersonal = isPersonalGroup(activeGroup);
             var switcher = liveGroups.length > 1 ? '<div class="hh-switch">' + liveGroups.map(function(hh) {
-                return '<button type="button" class="chip-btn' + (hh.active ? " on" : "") + '" data-switch-hh="' + h(hh.id) + '">' + h(hh.name) + (hh.active ? " (here)" : "") + "</button>"
+                var label = isPersonalGroup(hh) ? "Personal" : hh.name;
+                return '<button type="button" class="chip-btn' + (hh.active ? " on" : "") + '" data-switch-hh="' + h(hh.id) + '">' + h(label) + (hh.active ? " (here)" : "") + "</button>"
             }).join("") + "</div>" : "";
             var archivedGroupRows = isOwner && archivedGroups.length ? '<p class="hint">Archived groups</p>' + archivedGroups.map(function(hh) {
                 return '<div class="agent-row"><div class="agent-row-main"><strong>' + h(hh.name) + '</strong></div><button type="button" class="btn ghost sm" data-group-restore="' + h(hh.id) + '">Restore</button></div>'
             }).join("") : "";
-            var groupActions = isOwner ? '<div class="invite-actions" style="margin-top:8px"><button type="button" class="btn ghost sm" id="group-rename-btn">Rename group</button><button type="button" class="btn ghost sm" id="group-archive-btn">Archive group</button><button type="button" class="btn ghost sm danger" id="group-delete-btn">Delete group</button></div>' : "";
+            var groupActions = isOwner && !currentIsPersonal ? '<div class="invite-actions" style="margin-top:8px"><button type="button" class="btn ghost sm" id="group-rename-btn">Rename group</button><button type="button" class="btn ghost sm" id="group-archive-btn">Archive group</button><button type="button" class="btn ghost sm danger" id="group-delete-btn">Delete group</button></div>' : "";
             var liveLists = (w.lists || []).filter(function(li) { return li.status !== "archived" });
             var archivedLists = (w.lists || []).filter(function(li) { return li.status === "archived" });
             var listRows = liveLists.map(function(li) {
                 var accessNote = listAccessTitle(li);
+                var space = spaceLabelOf(li);
                 var accessBtn = canManageListAccess(li) ? '<button type="button" class="btn ghost sm" data-list-access="' + h(li.id) + '">Access</button>' : "";
-                return '<div class="agent-row"><div class="agent-row-main"><strong>' + h(li.name) + listLockHtml(li) + '</strong><p class="meta">' + h("wish" === li.kind ? "Wishlist" : "List") + (accessNote ? " · " + h(accessNote) : "") + '</p></div><div class="invite-actions">' + accessBtn + '<button type="button" class="btn ghost sm" data-list-rename="' + h(li.id) + '">Rename</button><button type="button" class="btn ghost sm" data-list-archive="' + h(li.id) + '">Archive</button><button type="button" class="btn ghost sm danger" data-list-delete="' + h(li.id) + '">Delete</button></div></div>'
+                return '<div class="agent-row"><div class="agent-row-main"><strong>' + h(li.name) + listLockHtml(li) + '</strong><p class="meta">' + h("wish" === li.kind ? "Wishlist" : "List") + (space ? " · " + h(space) : "") + (accessNote ? " · " + h(accessNote) : "") + '</p></div><div class="invite-actions">' + accessBtn + '<button type="button" class="btn ghost sm" data-list-rename="' + h(li.id) + '">Rename</button><button type="button" class="btn ghost sm" data-list-archive="' + h(li.id) + '">Archive</button><button type="button" class="btn ghost sm danger" data-list-delete="' + h(li.id) + '">Delete</button></div></div>'
             }).join("");
             var archivedListRows = archivedLists.length ? '<p class="hint">Archived lists</p>' + archivedLists.map(function(li) {
                 return '<div class="agent-row"><div class="agent-row-main"><strong>' + h(li.name) + '</strong></div><button type="button" class="btn ghost sm" data-list-restore="' + h(li.id) + '">Restore</button></div>'
@@ -4496,7 +4663,7 @@ function lhAuthRedirect() {
             var aisleStores = (w.stores || []).map(function(s) {
                 return '<option value="' + h(s.id) + '">' + h(s.name) + "</option>"
             }).join("");
-            return '<div class="agent-sec" id="households-sec"><h3>Your groups</h3><p class="hint" style="margin-top:0">' + (liveGroups.length > 1 ? "You belong to more than one. Tap to switch." : "You can start another group, or join one with an invite.") + "</p>" + switcher + archivedGroupRows +
+            return '<div class="agent-sec" id="households-sec"><h3>Your groups</h3><p class="hint" style="margin-top:0">' + (liveGroups.length > 1 ? "Personal is only you. Shared groups are how you share lists. Tap to switch which group Menu uses for invites." : "You can start a shared group, or join one with an invite. Personal stays only yours.") + "</p>" + switcher + archivedGroupRows +
                 '<div class="agent-create"><input id="own-hh-name" type="text" maxlength="80" placeholder="New group name"><button type="button" class="btn primary" id="own-hh-create-btn">Start another</button></div></div>' +
                 '<div class="agent-sec" id="areas-sec"><h3>Areas of life</h3><p class="hint" style="margin-top:0">Group lists by Home, Work, a two-person list, and so on. The list switcher follows the area you pick above the lists.</p>' +
                 (areaRows || '<p class="hint">Home is created for you.</p>') +
@@ -4522,11 +4689,11 @@ function lhAuthRedirect() {
                     }).join("")
                     : '<p class="hint">No aliases. Use Same as… on a Running low card, or ask your AI.</p>') +
                 "</div>" +
-                '<div class="agent-sec" id="household-sec"><h3>' + h(name) + "</h3>" + (who ? '<p class="hint" style="margin-top:0">Members: ' + who + "</p>" : "") + groupActions +
+                '<div class="agent-sec" id="household-sec"><h3>' + h(currentIsPersonal ? "Personal" : name) + "</h3>" + (currentIsPersonal ? '<p class="hint" style="margin-top:0">Only you. Lists here stay on your account. Invite people to a shared group instead.</p>' : (who ? '<p class="hint" style="margin-top:0">Members: ' + who + "</p>" : "") + groupActions +
                 '<p class="hint" style="margin-top:0">Invite someone to this group. Add their email so only they can join, or leave it blank for a one-time link. Invites expire after 7 days or one use.</p>' +
                 '<div class="agent-create invite-create"><input id="invite-email" type="email" inputmode="email" autocomplete="off" placeholder="Their email (optional)"><input id="invite-name" type="text" maxlength="80" placeholder="Name (optional)"><button type="button" class="btn primary" id="invite-create-btn">Invite</button></div>' +
                 freshInviteHtml(inviteFresh, name, "invite-fresh") + (err ? '<p class="error">' + h(err) + "</p>" : "") +
-                '<div class="group-title"><span>Pending invites</span></div>' + rows + "</div>" +
+                '<div class="group-title"><span>Pending invites</span></div>' + rows) + "</div>" +
                 (isAdmin ? '<div class="agent-sec" id="admin-sec"><h3>Create a group (admin)</h3><p class="hint" style="margin-top:0">Starts with an empty List and Wishlist. You get an owner invite link to send them.</p>' +
                     '<div class="admin-create"><input id="admin-hh-name" type="text" maxlength="80" placeholder="Group name"><input id="admin-owner-email" type="email" inputmode="email" autocomplete="off" placeholder="Owner email"><input id="admin-owner-name" type="text" maxlength="80" placeholder="Owner name (optional)"><button type="button" class="btn primary" id="admin-create-btn">Create group</button></div>' +
                     (adminFresh ? '<p class="hint">Created <b>' + h(adminFresh.name) + "</b>.</p>" + freshInviteHtml(adminFresh.invite, adminFresh.name, "admin-fresh") : "") + "</div>" : "")

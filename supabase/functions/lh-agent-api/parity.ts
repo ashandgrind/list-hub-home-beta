@@ -255,6 +255,16 @@ async function tokenListItemIds(c: ParityCtx): Promise<string[] | null> {
   return rows ? rows.map((r) => r.id) : null;
 }
 
+/** Item ids on lists this token can see. Group-wide tokens omit private/selected lists. */
+async function groupVisibleItemIds(c: ParityCtx): Promise<Set<string>> {
+  const lists = await c.loadGroupLists(c.token);
+  const listIds = lists.map((row: { id: string }) => row.id);
+  if (!listIds.length) return new Set();
+  const { data, error } = await c.hub.from("items").select("id").in("list_id", listIds);
+  if (error) throw error;
+  return new Set((data || []).map((row: { id: string }) => row.id));
+}
+
 async function tokenListNameKeys(c: ParityCtx): Promise<Set<string> | null> {
   const rows = await tokenListItems(c);
   return rows ? new Set(rows.map((r) => nameKey(r.name))) : null;
@@ -1102,6 +1112,9 @@ export async function handleParity(c: ParityCtx): Promise<Response | null> {
       const ids = await tokenListItemIds(c);
       const allow = new Set(ids || []);
       rows = rows.filter((r: any) => allow.has(r.item_id));
+    } else {
+      const allow = await groupVisibleItemIds(c);
+      rows = rows.filter((r: any) => r.item_id && allow.has(r.item_id));
     }
     const itemIds = [...new Set(rows.map((r: any) => r.item_id).filter(Boolean))];
     let names: Record<string, string> = {};
@@ -1444,7 +1457,13 @@ export async function handleParity(c: ParityCtx): Promise<Response | null> {
       p_limit: limit,
     });
     if (error) return rpcFail(c, error);
-    return c.json(req, 200, { recents: data || [] });
+    let recents = Array.isArray(data) ? data : [];
+    if (!token.list_id) {
+      const lists = await c.loadGroupLists(token);
+      const allow = new Set(lists.map((row: { id: string }) => row.id));
+      recents = recents.filter((row: { list_id?: string | null }) => !row.list_id || allow.has(row.list_id));
+    }
+    return c.json(req, 200, { recents });
   }
 
   if (method === "GET" && path === "/history") {
@@ -1465,6 +1484,8 @@ export async function handleParity(c: ParityCtx): Promise<Response | null> {
     }
     if (ids) q = q.in("item_id", ids);
     const { data, error } = await q;
+    const visibleItems = ids ? null : await groupVisibleItemIds(c);
+    const keepPurchase = (row: { item_id?: string | null }) => !visibleItems || !row.item_id || visibleItems.has(row.item_id);
     if (error && /price|order_ref/i.test(error.message || "")) {
       let q2 = c.hub
         .from("purchases")
@@ -1476,11 +1497,11 @@ export async function handleParity(c: ParityCtx): Promise<Response | null> {
       if (ids) q2 = q2.in("item_id", ids);
       const retry = await q2;
       if (retry.error) throw retry.error;
-      const rows = retry.data || [];
+      const rows = (retry.data || []).filter(keepPurchase);
       return c.json(req, 200, { purchases: rows, next_before: rows.length === limit ? rows[rows.length - 1].purchased_at : null });
     }
     if (error) throw error;
-    const rows = data || [];
+    const rows = (data || []).filter(keepPurchase);
     return c.json(req, 200, { purchases: rows, next_before: rows.length === limit ? rows[rows.length - 1].purchased_at : null });
   }
 
@@ -2110,7 +2131,7 @@ export function mergeOpenApiPaths(paths: Record<string, unknown>) {
       get: {
         tags: ["wishlist"],
         summary: "Open or due find-requests for this group",
-        description: "Default due=1 returns pending jobs and active jobs whose next_run_at is due. status=open returns pending, active, and paused. Listing a due pending/active job stamps fetched_at via lh_claim_find_request (scoped to this token's group and list). Then log finds with POST /items/{id}/finds and POST /find-requests/{id}/complete.",
+        description: "Default due=1 returns pending jobs and active jobs whose next_run_at is due. status=open returns pending, active, and paused. Listing a due pending/active job stamps fetched_at via lh_claim_find_request (scoped to this token's group and list). Group-wide tokens only see jobs for lists this token can see (never private, selected, or another person's Personal lists). Then log finds with POST /items/{id}/finds and POST /find-requests/{id}/complete.",
         parameters: [
           { name: "due", in: "query", schema: { type: "string", enum: ["0", "1"] }, description: "Default 1." },
           { name: "status", in: "query", schema: { type: "string", enum: ["open", "pending", "active", "paused", "done", "cancelled"] } },
@@ -2153,7 +2174,7 @@ export function mergeOpenApiPaths(paths: Record<string, unknown>) {
       get: {
         tags: ["items"],
         summary: "Recent purchases",
-        description: "List-scoped tokens only see purchases for items on that list. limit up to 200. Pass before=next_before for the next page.",
+        description: "List-scoped tokens only see purchases for items on that list. Group-wide tokens omit purchases tied to private or inaccessible lists (including another person's Personal lists). limit up to 200. Pass before=next_before for the next page.",
         parameters: [
           { name: "limit", in: "query", schema: { type: "integer", default: 50, maximum: 200 } },
           { name: "before", in: "query", schema: { type: "string", format: "date-time" }, description: "Cursor: purchased_at of the last row from the previous page." },
@@ -2165,7 +2186,7 @@ export function mergeOpenApiPaths(paths: Record<string, unknown>) {
       get: {
         tags: ["items"],
         summary: "Recently checked items",
-        description: "Check-off log with time, trip, and store. Includes list check-offs, not only trips. Survives Clear. List-scoped tokens are limited to that list.",
+        description: "Check-off log with time, trip, and store. Includes list check-offs, not only trips. Survives Clear. List-scoped tokens are limited to that list. Group-wide tokens only return recents from lists this token can see (never private or Personal lists in another space).",
         parameters: [{ name: "limit", in: "query", schema: { type: "integer", default: 40, maximum: 80 } }],
         responses: { "200": { description: "Recents", content: { "application/json": { schema: { $ref: "#/components/schemas/RecentsResult" } } } }, "401": { $ref: "#/components/responses/Error" } },
       },
@@ -2182,7 +2203,7 @@ export function mergeOpenApiPaths(paths: Record<string, unknown>) {
       get: {
         tags: ["items"],
         summary: "Possible duplicate names for one item",
-        description: "On-demand lookup. Query name= is required. Compares that one name against the group's purchase and item names (pg_trgm similarity on precomputed normalized names plus a generic-token stoplist). Informational only; never auto-merge. Ask the user, then POST /aliases. List-scoped tokens only see names on that list. There is no group-wide pair scan.",
+        description: "On-demand lookup. Query name= is required. Compares that one name against the group's purchase and item names (pg_trgm similarity on precomputed normalized names plus a generic-token stoplist). Group-wide tokens never echo names from private or inaccessible lists. Informational only; never auto-merge. Ask the user, then POST /aliases. List-scoped tokens only see names on that list. There is no group-wide pair scan.",
         parameters: [{ name: "name", in: "query", required: true, schema: { type: "string" }, description: "Item name to compare" }],
         responses: { "200": { description: "Suggested names", content: { "application/json": { schema: { $ref: "#/components/schemas/PossibleDuplicatesResult" } } } }, "400": { $ref: "#/components/responses/Error" }, "401": { $ref: "#/components/responses/Error" } },
       },

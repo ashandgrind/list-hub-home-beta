@@ -42,7 +42,7 @@ try {
   one(`insert into list_hub.agent_tokens (id, group_id, name, label, token_hash, created_by, capability, list_id)
        values ('${LIST_ID}', '${IDS.group}', 'list-only', 'list-only', list_hub.agent_token_hash('${LIST}'), 'Chris', 'write', '${IDS.needs}')`);
 
-  await check("discovery and OpenAPI 1.13.0 document GET /items and PATCH/DELETE /lists/{id}", async () => {
+  await check("discovery and OpenAPI 1.14.0 document GET /items and PATCH/DELETE /lists/{id}", async () => {
     const root = await api("/");
     assert(root.status === 200, `GET / ${root.status}`);
     const eps = root.json.endpoints || [];
@@ -51,7 +51,7 @@ try {
     assert(eps.includes("DELETE /lists/{id}"), "GET / missing DELETE /lists/{id}");
     assert(new Set(eps).size === eps.length, "duplicate discovery endpoints");
     const spec = await fetch(`${s.apiBase}/openapi.json`).then((r) => r.json());
-    assert(spec.info.version === "1.13.0", `version ${spec.info.version}`);
+    assert(spec.info.version === "1.14.0", `version ${spec.info.version}`);
     assert(spec.paths["/items"]?.get && spec.paths["/items"]?.post, "GET and POST /items");
     assert(spec.paths["/lists/{id}"]?.patch && spec.paths["/lists/{id}"]?.delete, "PATCH and DELETE /lists/{id}");
     assert(/list_id/.test(spec.paths["/items/{id}"]?.patch?.description || ""), "PATCH /items/{id} missing list_id");
