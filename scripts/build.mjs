@@ -33,6 +33,7 @@ for (const [src, base, ext] of [
   ["categories.js", "categories", "js"],
   ["rename-item.js", "rename-item", "js"],
   ["find-status.js", "find-status", "js"],
+  ["space-area.js", "space-area", "js"],
   ["app.js", "app", "js"],
   ["styles.css", "styles", "css"],
   ["embed.js", "embed", "js"],
@@ -52,7 +53,7 @@ for (const [src, base, ext] of [
 }
 
 const pages = {
-  "index.html": ["config.js", "categories.js", "rename-item.js", "find-status.js", "app.js", "styles.css"],
+  "index.html": ["config.js", "categories.js", "rename-item.js", "find-status.js", "space-area.js", "app.js", "styles.css"],
   "embed.html": ["config.js", "categories.js", "embed.js", "embed.css"]
 };
 const sha = (process.env.VERCEL_GIT_COMMIT_SHA || "local").slice(0, 7);

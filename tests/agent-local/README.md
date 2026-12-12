@@ -15,6 +15,7 @@ Needs `psql`, `postgrest` (v12+), `deno` (v2), and a local Postgres superuser
 
 ```bash
 node scripts/test-find-status.mjs           # find-request status copy (no hardcoded bot name)
+node scripts/test-space-area.mjs            # space-scoped area filter (Pollock Home vs Personal)
 node tests/agent-local/test-config.mjs      # no hardcoded Supabase URL/key
 node tests/agent-local/test-move.mjs        # export / dry-run / import / verify
 node tests/agent-local/test-agent-api.mjs   # API checks
@@ -32,6 +33,7 @@ node scripts/verify-scroll-ui.mjs           # long-list clicks must not jump scr
 node tests/agent-local/test-list-visibility.mjs # private/selected list RLS and agent tokens
 node tests/agent-local/test-personal-spaces.mjs # Personal space vs shared group isolation
 node scripts/verify-personal-spaces-ui.mjs      # Chris vs Ellen unified lists + create/move space picker
+node scripts/verify-space-area-ui.mjs           # space chips keep lists when Home areas collide
 node tests/agent-local/verify-find-ui.mjs    # Find options + webhook screenshots (phone 390 + desktop)
 node tests/agent-local/test-households.mjs  # invites, isolation, several groups
 node tests/agent-local/test-phase-one.mjs   # invite-only, groups, store-list, scoped tokens
