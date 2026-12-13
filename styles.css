@@ -153,6 +153,19 @@ select {
     font-size: .9rem
 }
 
+.otp-field {
+    margin: 12px 0 0
+}
+
+#login-otp {
+    letter-spacing: .28em;
+    font-size: 1.35rem;
+    font-variant-numeric: tabular-nums;
+    text-align: center;
+    width: 100%;
+    max-width: 100%
+}
+
 .note {
     background: rgba(91, 140, 255, .12);
     border: 1px solid rgba(91, 140, 255, .35);

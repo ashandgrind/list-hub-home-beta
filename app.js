@@ -804,11 +804,36 @@ function lhAuthRedirect() {
     };
     var k = null;
 
+    function prepareAuthUrl() {
+        try {
+            if (window.LHAuthUrl && typeof window.LHAuthUrl.prepareFromWindow === "function") {
+                var prep = window.LHAuthUrl.prepareFromWindow() || {};
+                if (prep.error && !s.err) s.err = prep.error;
+                if (prep.stripped) s.hash = !1;
+                if (prep.kept) s.hash = !0;
+                if (prep.recovery) s.recovery = !0;
+                return prep
+            }
+        } catch (e) {}
+        return null
+    }
+
+    function scrubAuthUrl() {
+        try {
+            if (window.LHAuthUrl && typeof window.LHAuthUrl.scrubHashFromWindow === "function") {
+                window.LHAuthUrl.scrubHashFromWindow()
+            } else if (location.hash && /access_token=|error=|error_description=/.test(location.hash)) {
+                history.replaceState(null, "", location.pathname + location.search)
+            }
+        } catch (e) {}
+    }
+
     function _() {
         if (!t || !n) {
             console.error("List Hub: set window.LH_CONFIG (config.js) or SUPABASE_URL and SUPABASE_ANON_KEY at build time.");
             return null;
         }
+        prepareAuthUrl();
         return k || (k = window.supabase.createClient(t, n, {
             auth: {
                 persistSession: !0,
@@ -816,6 +841,8 @@ function lhAuthRedirect() {
                 detectSessionInUrl: !0,
                 flowType: "implicit",
                 storage: window.localStorage,
+                // Keep the no-op lock: supabase-js's default navigator.locks path has
+                // deadlocked WebKit / iOS Safari auth. Do not restore the default lock.
                 lock: function(e, t, n) {
                     return n()
                 }
@@ -823,6 +850,7 @@ function lhAuthRedirect() {
         }), window.lhSupabase = k, k.auth.onAuthStateChange(function(e, t) {
             (window.__lh.events = window.__lh.events || []).push(e), setTimeout(function() {
                 ! function(e, t) {
+                    if ("SIGNED_IN" === e || "INITIAL_SESSION" === e || "PASSWORD_RECOVERY" === e) scrubAuthUrl();
                     if ("SIGNED_OUT" === e) return w.session = null, void("app" === w.view && y("gate"));
                     "PASSWORD_RECOVERY" === e && (s.recovery = !0), !t || "SIGNED_IN" !== e && "PASSWORD_RECOVERY" !== e && "INITIAL_SESSION" !== e && "TOKEN_REFRESHED" !== e && "USER_UPDATED" !== e || (w.session = t, "app" === w.view || T ? s.recovery && "app" === w.view && H() : x(t), P())
                 }(e, t)
@@ -979,20 +1007,35 @@ function lhAuthRedirect() {
     function A(e) {
         return /security purposes|rate limit|429|seconds/i.test(e || "") ? "An email was just sent — please wait about a minute before requesting another, and check your inbox (and spam)." : e
     }
-    // Email link sent: swap the form for a clear "check your email" card.
+    // Email link sent: swap the form for a code-entry card (same browser, no cross-app jump).
     function magicSent(email) {
         var on = !!email;
         l("#login-email").closest(".field").classList.toggle("hidden", on);
         l("#magic-btn").classList.toggle("hidden", on);
         l("#magic-hint").classList.toggle("hidden", on);
         l("#magic-sent").classList.toggle("hidden", !on);
-        l("#magic-sent-detail").textContent = on ? "We sent it to " + email + ". Open it on this phone to sign in. It can take a minute, so check spam too." : ""
+        l("#magic-sent-detail").textContent = on ? "We sent a link and a 6-digit code to " + email + ". Enter the code here to stay in this browser, or tap the link. It can take a minute, so check spam too." : "";
+        if (on) {
+            var otp = l("#login-otp");
+            otp && (otp.value = "", setTimeout(function() { otp.focus() }, 40))
+        }
     }
-    async function M() {
+    function otpDigits(raw) {
+        return String(raw || "").replace(/\D/g, "").slice(0, 6)
+    }
+    function otpError(msg) {
+        var m = A(msg || "");
+        if (/expired|invalid|token/i.test(m)) return "That code is wrong or has expired. Try again, or resend a new one.";
+        return m || "Couldn’t verify that code. Try again."
+    }
+    async function M(opts) {
+        var resend = !!(opts && opts.resend);
         var e = p(l("#login-email").value);
-        if (v(""), b(""), magicSent(""), !e) return v("Enter your email");
-        var t = l("#magic-btn");
-        t.disabled = !0, t.textContent = "Sending…";
+        if (v(""), b(""), !resend) magicSent("");
+        if (!e) return v("Enter your email");
+        var t = resend ? l("#magic-resend") : l("#magic-btn");
+        var idle = resend ? "Resend code" : "Email me a sign-in link";
+        t && (t.disabled = !0, t.textContent = "Sending…");
         try {
             var n = await I(e);
             if (!mayCreateUser(n) && !(n && n.member)) return v(unknownEmailMessage(n));
@@ -1004,11 +1047,35 @@ function lhAuthRedirect() {
                 }
             });
             if (a.error) return v("Couldn’t send the sign-in link. " + A(a.error.message));
-            magicSent(e)
+            magicSent(e);
+            resend && b("Sent a new code. Check your email.")
         } catch (e) {
             v("Couldn’t send the sign-in link. " + (e.message || "Check your connection and try again."))
         } finally {
-            t.disabled = !1, t.textContent = "Email me a sign-in link"
+            t && (t.disabled = !1, t.textContent = idle)
+        }
+    }
+    async function verifyEmailOtp() {
+        var email = p(l("#login-email").value);
+        var otp = l("#login-otp");
+        var code = otpDigits(otp && otp.value);
+        if (otp && otp.value !== code) otp.value = code;
+        if (v(""), b(""), !email) return v("Enter your email");
+        if (code.length !== 6) return v("Enter the 6-digit code from your email");
+        var btn = l("#otp-verify-btn");
+        btn && (btn.disabled = !0, btn.textContent = "Verifying…");
+        try {
+            var a = await _().auth.verifyOtp({
+                email: email,
+                token: code,
+                type: "email"
+            });
+            if (a.error) return v(otpError(a.error.message));
+            if (a.data && a.data.session) await x(a.data.session)
+        } catch (e) {
+            v(otpError(e.message))
+        } finally {
+            btn && (btn.disabled = !1, btn.textContent = "Verify code")
         }
     }
 
@@ -1022,7 +1089,8 @@ function lhAuthRedirect() {
     // missing a required id by fetching this release's index.html, and refuse to
     // bind until the shell matches so login is not killed mid-init.
     var REQUIRED_IDS = [
-        "login-email", "magic-btn", "barcode-btn", "scan-modal", "scan-close",
+        "login-email", "magic-btn", "login-otp", "otp-verify-btn", "magic-resend",
+        "barcode-btn", "scan-modal", "scan-close",
         "scan-file-btn", "scan-video", "scan-hint", "toast",
         "setup", "setup-hh-name", "setup-create-btn", "signup-start-btn", "area-bar"
     ];
@@ -1198,7 +1266,13 @@ function lhAuthRedirect() {
         magicSent(""), v(""), b("");
         var i = l("#login-email");
         i.focus(), i.select()
-    }, mustEl("magic-btn").onclick = M, mustEl("login-email").addEventListener("keydown", function(e) {
+    }, mustEl("magic-resend").onclick = function() {
+        M({ resend: !0 })
+    }, mustEl("otp-verify-btn").onclick = verifyEmailOtp, mustEl("login-otp").addEventListener("input", function() {
+        this.value = otpDigits(this.value)
+    }), mustEl("login-otp").addEventListener("keydown", function(e) {
+        "Enter" === e.key && (e.preventDefault(), verifyEmailOtp())
+    }), mustEl("magic-btn").onclick = M, mustEl("login-email").addEventListener("keydown", function(e) {
         "Enter" === e.key && (e.preventDefault(), M())
     }), l("#pw-signin-btn").onclick = D, l("#pw-password").addEventListener("keydown", function(e) {
         "Enter" === e.key && (e.preventDefault(), D())
@@ -5236,9 +5310,11 @@ function lhAuthRedirect() {
                 var e = _();
                 try {
                     var t = await e.auth.getSession();
+                    scrubAuthUrl();
                     if (d("session"), t.error) throw t.error;
                     t.data.session ? await x(t.data.session) : "splash" === w.view && (y("gate"), s.hash && v("That sign-in link has expired or was already used — request a new one."))
                 } catch (e) {
+                    scrubAuthUrl();
                     d("sessionErr"), y("gate"), v("Sign-in problem: " + (e.message || e) + " — try again.")
                 }
             }(): setTimeout(e, 10)

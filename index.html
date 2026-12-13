@@ -1,5 +1,5 @@
 <!DOCTYPE html>
-<html lang="en" data-lh-shell="barcode-v2">
+<html lang="en" data-lh-shell="otp-v1">
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
@@ -10,6 +10,7 @@
   <link rel="preconnect" href="" data-lh-preconnect crossorigin>
   <link rel="stylesheet" href="styles.css">
   <script src="config.js"></script>
+  <script src="auth-url.js"></script>
   <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.49.1/dist/umd/supabase.min.js" defer></script>
   <script src="categories.js" defer></script>
   <script src="rename-item.js" defer></script>
@@ -18,6 +19,10 @@
   <script src="app.js" defer></script>
   <script>
     !function () {
+      var prep = { error: "", kept: false, recovery: false };
+      try {
+        if (window.LHAuthUrl) prep = window.LHAuthUrl.prepareFromWindow() || prep;
+      } catch (err) {}
       var o = location.hash || "", e = 0;
       var url = (window.LH_CONFIG && window.LH_CONFIG.supabaseUrl) || "";
       var ref = "";
@@ -31,11 +36,15 @@
           }
         }
       } catch (err) {}
+      var err = prep.error || "";
+      if (!err && /error_description=/.test(o)) {
+        try { err = decodeURIComponent((o.match(/error_description=([^&]*)/) || [])[1] || "").replace(/\+/g, " "); } catch (x) { err = "That sign-in link didn’t work"; }
+      }
       window.__lhBoot = {
         t0: Date.now(),
-        hash: /access_token=|token_hash=|[?&#]code=/.test(o + location.search),
-        recovery: /type=recovery/.test(o + location.search),
-        err: /error_description=/.test(o) ? decodeURIComponent((o.match(/error_description=([^&]*)/) || [])[1] || "").replace(/\+/g, " ") : "",
+        hash: !!prep.kept || /access_token=|token_hash=|[?&#]code=/.test(o + location.search),
+        recovery: !!prep.recovery || /type=recovery/.test(o + location.search),
+        err: err,
         stored: e
       };
       document.documentElement.className = !window.__lhBoot.hash && !e || window.__lhBoot.err ? "boot-gate" : "boot-splash";
@@ -68,10 +77,16 @@
           <input id="login-email" type="email" autocomplete="email" placeholder="you@example.com" enterkeyhint="go">
         </label>
         <button id="magic-btn" class="btn primary" type="button">Email me a sign-in link</button>
-        <p class="hint" id="magic-hint">Open the link on this phone. You’ll stay signed in afterwards.</p>
+        <p class="hint" id="magic-hint">Enter the 6-digit code from your email to stay in this browser, or tap the link.</p>
         <div id="magic-sent" class="magic-sent hidden" role="status" aria-live="polite">
-          <strong>Check your email for a sign-in link.</strong>
+          <strong>Check your email for a sign-in link and code.</strong>
           <p id="magic-sent-detail"></p>
+          <label class="field otp-field">
+            <span>6-digit code</span>
+            <input id="login-otp" type="text" inputmode="numeric" autocomplete="one-time-code" maxlength="6" pattern="[0-9]*" placeholder="000000" enterkeyhint="go" aria-label="6-digit sign-in code">
+          </label>
+          <button id="otp-verify-btn" class="btn primary wide" type="button">Verify code</button>
+          <button id="magic-resend" class="btn ghost wide" type="button">Resend code</button>
           <button id="magic-again" class="btn ghost wide" type="button">Use a different email</button>
         </div>
       </div>
