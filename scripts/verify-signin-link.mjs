@@ -72,10 +72,11 @@ async function run(tag, viewport, touch) {
     record(`${tag}: button shows Sending… while the request is in flight`, /Sending/.test(busy), `button says "${busy}"`);
     await page.waitForFunction(() => { const s = document.getElementById("magic-sent"); const i = document.getElementById("gate-info"); return (s && !s.classList.contains("hidden")) || (i && !i.classList.contains("hidden")); }, null, { timeout: 8000 }).catch(() => {});
     const sent = await text(page, "#magic-sent");
-    record(`${tag}: success shows "Check your email for a sign-in link."`, (await visible(page, "#magic-sent")) && /Check your email for a sign-in link\./.test(sent), `magic-sent "${sent}" gate-info "${await text(page, "#gate-info")}"`);
+    record(`${tag}: success shows "Check your email for a sign-in link and code."`, (await visible(page, "#magic-sent")) && /Check your email for a sign-in link and code\./.test(sent), `magic-sent "${sent}" gate-info "${await text(page, "#gate-info")}"`);
     record(`${tag}: success card names the email`, sent.includes(EMAIL), `card "${sent}"`);
     const formGone = !(await visible(page, "#login-email")) && !(await visible(page, "#magic-btn"));
     record(`${tag}: the email form is replaced, not left as is`, formGone, "email field or send button still visible");
+    record(`${tag}: 6-digit code input is shown after send`, (await visible(page, "#login-otp")) && (await visible(page, "#otp-verify-btn")), "code input or verify button missing");
     record(`${tag}: no error shown on success`, !(await visible(page, "#gate-error")), `error "${await text(page, "#gate-error")}"`);
     await page.screenshot({ path: join(OUT, `signin-${tag}-01-sent.png`) });
 
