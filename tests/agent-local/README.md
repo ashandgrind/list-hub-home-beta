@@ -39,6 +39,7 @@ node tests/agent-local/test-households.mjs  # invites, isolation, several groups
 node tests/agent-local/test-phase-one.mjs   # invite-only, groups, store-list, scoped tokens
 node tests/agent-local/test-kroger.mjs      # Kroger aisle API against a mocked Products server
 node tests/agent-local/test-embed.mjs       # embed tokens
+node scripts/test-embed-params.mjs          # title=0, bg=transparent, text=light|dark, literal vercel headers
 ```
 
 All exit 1 when any check fails.
