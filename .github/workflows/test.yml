@@ -24,3 +24,32 @@ jobs:
         env:
           LH_SKIP_STACK: "1"
         run: node tests/agent-local/test-webhooks.mjs
+
+  ship:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+      - name: Install Playwright browsers
+        run: |
+          npm ci
+          npx playwright install --with-deps chromium webkit
+      - name: Ship suite (mock supabase, no secrets)
+        env:
+          SHIP_OUT: artifacts/ship
+        run: node tests/ship/run.mjs
+      - name: Prove scroll test fails when jump-to-top is forced
+        env:
+          SHIP_OUT: artifacts/ship-break
+          LH_SHIP_BREAK_SCROLL: "1"
+        run: node tests/ship/run.mjs --only scroll-keeps-place
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: ship-matrix
+          path: artifacts/ship
+          if-no-files-found: ignore

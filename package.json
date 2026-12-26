@@ -1,0 +1,11 @@
+{
+  "name": "list-hub-home-beta",
+  "private": true,
+  "scripts": {
+    "test:ship": "node tests/ship/run.mjs",
+    "test:ship:break": "LH_SHIP_BREAK_SCROLL=1 node tests/ship/run.mjs --only scroll-keeps-place"
+  },
+  "devDependencies": {
+    "playwright": "^1.56.1"
+  }
+}
