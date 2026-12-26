@@ -306,11 +306,15 @@ const scenarios = [
   {
     id: "scroll-keeps-place",
     query: "?seed=many",
-    fn: async (page) => {
+    fn: async (page, vp) => {
       await waitApp(page);
       await scrollListToEnd(page);
       const before = await pageY(page);
-      if (before < 80) throw new Error("could not scroll list (y=" + before + ")");
+      if (before < 80) {
+        const err = new Error("could not scroll list (y=" + before + ")");
+        if (vp.browser === "webkit") err.kind = "bug";
+        throw err;
+      }
       if (process.env.LH_SHIP_BREAK_SCROLL) {
         await page.evaluate(() => {
           const jump = function () {

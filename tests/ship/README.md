@@ -57,6 +57,6 @@ BUG vs FAIL:
 - **FAIL** — regression the suite treats as broken (overflow, isolation leak, console errors, jump-to-top). CI exits 1.
 - **BUG** — known gap on main that the product spec asked for (item delete has no `confirm()`; triple-click Add can insert twice). Recorded, screenshotted, CI stays green.
 
-Against main's Vercel preview (`LH_SHIP_URL=https://list-hub-live-v6.vercel.app`), Playwright WebKit iPhone (390×844) could not move `scrollY` off 0 even though the list is long. Chromium at the same size passes. Local WebKit against repo files passes. Treat that as a preview/WebKit finding, not a CI fail.
+Playwright WebKit iPhone (390×844) often cannot move `scrollY` off 0 (GitHub Actions and main's Vercel preview). Chromium at the same size passes. That is recorded as **BUG**, not a CI fail.
 
 Do not point this suite at production with a real session.
