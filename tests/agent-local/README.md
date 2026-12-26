@@ -14,6 +14,7 @@ Needs `psql`, `postgrest` (v12+), `deno` (v2), and a local Postgres superuser
 (`PGHOST`, `PGUSER`, `PGPASSWORD`; default `localhost` / `postgres` / `postgres`).
 
 ```bash
+node scripts/test-no-emdash.mjs             # no em/en dashes in user-facing copy
 node scripts/test-find-status.mjs           # find-request status copy (no hardcoded bot name)
 node scripts/test-space-area.mjs            # space-scoped area filter (Pollock Home vs Personal)
 node tests/agent-local/test-config.mjs      # no hardcoded Supabase URL/key

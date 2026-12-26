@@ -7,7 +7,7 @@ import { chromium, webkit } from "playwright";
 const dist = "dist";
 let index = readFileSync(join(dist, "index.html"), "utf8");
 if (/var C = window\.LHCats|C = window\.LHCats/.test(readFileSync("app.js", "utf8"))) {
-  throw new Error("app.js still aliases LHCats as C — that shadows lhBootstrap");
+  throw new Error("app.js still aliases LHCats as C, which shadows lhBootstrap");
 }
 if (!/async function lhBootstrap\(/.test(readFileSync("app.js", "utf8"))) {
   throw new Error("app.js is missing async function lhBootstrap");

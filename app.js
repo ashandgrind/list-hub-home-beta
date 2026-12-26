@@ -429,7 +429,7 @@ function lhAuthRedirect() {
         function p(e, t) {
             return '<div class="detail-row"><span class="detail-k">' + h(e) + '</span><span class="detail-v">' + t + "</span></div>"
         }
-        U('<div class="modal-top"><strong>' + h(e.name) + '</strong><button class="btn ghost sm" data-close>Close</button></div><div class="detail-head">' + p("Category", h((catOf(e).emoji || "📦") + " " + catOf(e).label)) + p("Added", h(c || "—") + (o ? " · " + h(o) : " · adder unknown")) + (i ? p("Preferred store", h(i.name)) : "") + (e.preferred_source ? p("Preferred source", h(e.preferred_source)) : "") + "</div>" + (n ? '<div class="deal-card"><div class="deal-price">Best find · $' + h(money(n.price)) + '</div><div class="deal-sub">' + h(n.title) + (n.source ? " · " + h(n.source) : "") + "</div>" + (d ? '<div class="deal-cmp">' + h(d) + "</div>" : "") + (n.url ? '<a class="deal-link" href="' + h(n.url) + '" target="_blank" rel="noopener">Open listing</a>' : "") + "</div>" : null != e.target_price ? '<div class="deal-card muted">No priced finds yet. Target $' + h(money(e.target_price)) + ".</div>" : '<div class="deal-card muted">No finds yet — log a deal below.</div>') + reqHtml + '<form id="wish-edit" class="wish-form"><label class="field"><span>Notes / description</span><textarea id="wish-notes" rows="3" placeholder="What you want, size, must-haves…">' + h(e.notes || "") + '</textarea></label><label class="field"><span>Target price (USD)</span><input id="wish-price" inputmode="decimal" enterkeyhint="done" placeholder="e.g. 400" value="' + h(null != e.target_price ? String(e.target_price) : "") + '"></label><label class="field"><span>Preferred store</span><select id="wish-store" class="sel">' + ee(e.preferred_store_id) + '</select></label><label class="field"><span>Preferred source / seller</span><input id="wish-source" placeholder="Amazon, eBay, FB Marketplace…" value="' + h(e.preferred_source || "") + '"></label><label class="field"><span>Product links <small>(one per line, optional “Label URL”)</small></span><textarea id="wish-links" rows="3" placeholder="https://…">' + h(formatLinks(e.product_links)) + "</textarea></label>" + (links.length ? '<div class="link-list">' + links.map(function(e) {
+        U('<div class="modal-top"><strong>' + h(e.name) + '</strong><button class="btn ghost sm" data-close>Close</button></div><div class="detail-head">' + p("Category", h((catOf(e).emoji || "📦") + " " + catOf(e).label)) + p("Added", h(c || "Date unknown") + (o ? " · " + h(o) : " · adder unknown")) + (i ? p("Preferred store", h(i.name)) : "") + (e.preferred_source ? p("Preferred source", h(e.preferred_source)) : "") + "</div>" + (n ? '<div class="deal-card"><div class="deal-price">Best find · $' + h(money(n.price)) + '</div><div class="deal-sub">' + h(n.title) + (n.source ? " · " + h(n.source) : "") + "</div>" + (d ? '<div class="deal-cmp">' + h(d) + "</div>" : "") + (n.url ? '<a class="deal-link" href="' + h(n.url) + '" target="_blank" rel="noopener">Open listing</a>' : "") + "</div>" : null != e.target_price ? '<div class="deal-card muted">No priced finds yet. Target $' + h(money(e.target_price)) + ".</div>" : '<div class="deal-card muted">No finds yet. Log a deal below.</div>') + reqHtml + '<form id="wish-edit" class="wish-form"><label class="field"><span>Notes / description</span><textarea id="wish-notes" rows="3" placeholder="What you want, size, must-haves…">' + h(e.notes || "") + '</textarea></label><label class="field"><span>Target price (USD)</span><input id="wish-price" inputmode="decimal" enterkeyhint="done" placeholder="e.g. 400" value="' + h(null != e.target_price ? String(e.target_price) : "") + '"></label><label class="field"><span>Preferred store</span><select id="wish-store" class="sel">' + ee(e.preferred_store_id) + '</select></label><label class="field"><span>Preferred source / seller</span><input id="wish-source" placeholder="Amazon, eBay, FB Marketplace…" value="' + h(e.preferred_source || "") + '"></label><label class="field"><span>Product links <small>(one per line, optional “Label URL”)</small></span><textarea id="wish-links" rows="3" placeholder="https://…">' + h(formatLinks(e.product_links)) + "</textarea></label>" + (links.length ? '<div class="link-list">' + links.map(function(e) {
             return '<a href="' + h(e.url) + '" target="_blank" rel="noopener">' + h(e.label || e.url) + "</a>"
         }).join("") + "</div>" : "") + '<button class="btn primary" type="submit" id="wish-save">Save details</button></form><div class="finds-block"><div class="group-title"><span>Finds · ' + t.length + "</span></div>" + (t.length ? t.map(function(e) {
             var t = e.found_by && !/^unknown$/i.test(e.found_by) ? e.found_by : e.found_by_kind === "assistant" ? "AI" : "",
@@ -441,7 +441,7 @@ function lhAuthRedirect() {
                     minute: "2-digit"
                 }) : "";
             return '<article class="find-card" data-find="' + e.id + '"><div class="find-top"><strong>' + h(e.title) + "</strong>" + (null != e.price ? '<span class="find-price">$' + h(money(e.price)) + "</span>" : "") + '</div><div class="item-meta">' + (e.source ? '<span class="badge">' + h(e.source) + "</span>" : "") + (e.condition ? '<span class="badge">' + h(e.condition) + "</span>" : "") + (t ? '<span class="badge who">' + h(t) + "</span>" : "") + (a ? '<span class="badge">' + h(a) + "</span>" : "") + "</div>" + (e.notes ? '<p class="find-notes">' + h(e.notes) + "</p>" : "") + '<div class="find-actions">' + (e.url ? '<a class="btn sm" href="' + h(e.url) + '" target="_blank" rel="noopener">Open</a>' : "") + '<button type="button" class="btn ghost sm" data-delfind="' + e.id + '">Remove</button></div></article>'
-        }).join("") : '<p class="hint">Nothing logged yet. Add a listing you or a connected AI found.</p>') + '<form id="find-add" class="wish-form"><div class="group-title"><span>Log a find</span></div><label class="field"><span>Title</span><input id="find-title" required placeholder="Listing title" enterkeyhint="next"></label><div class="find-grid"><label class="field"><span>Price</span><input id="find-price" inputmode="decimal" placeholder="0.00"></label><label class="field"><span>Condition</span><select id="find-cond" class="sel"><option value="">—</option><option value="new">New</option><option value="used">Used</option><option value="refurb">Refurb</option></select></label></div><label class="field"><span>Source / seller</span><input id="find-source" placeholder="Amazon, eBay, FB Marketplace, Best Buy…"></label><label class="field"><span>URL</span><input id="find-url" inputmode="url" autocomplete="off" placeholder="https://"></label><label class="field"><span>Notes</span><input id="find-notes" placeholder="Optional"></label><button class="btn accent" type="submit">Add find</button></form></div>');
+        }).join("") : '<p class="hint">Nothing logged yet. Add a listing you or a connected AI found.</p>') + '<form id="find-add" class="wish-form"><div class="group-title"><span>Log a find</span></div><label class="field"><span>Title</span><input id="find-title" required placeholder="Listing title" enterkeyhint="next"></label><div class="find-grid"><label class="field"><span>Price</span><input id="find-price" inputmode="decimal" placeholder="0.00"></label><label class="field"><span>Condition</span><select id="find-cond" class="sel"><option value="">Not set</option><option value="new">New</option><option value="used">Used</option><option value="refurb">Refurb</option></select></label></div><label class="field"><span>Source / seller</span><input id="find-source" placeholder="Amazon, eBay, FB Marketplace, Best Buy…"></label><label class="field"><span>URL</span><input id="find-url" inputmode="url" autocomplete="off" placeholder="https://"></label><label class="field"><span>Notes</span><input id="find-notes" placeholder="Optional"></label><button class="btn accent" type="submit">Add find</button></form></div>');
         var m = l("#wish-store");
         m && m.addEventListener("change", async function() {
             if ("__add__" === this.value) {
@@ -944,7 +944,7 @@ function lhAuthRedirect() {
                 setSignupIntent(!1);
                 E(a), L(t, a), w.loadedAt = Date.now(), a.member.user_id || _().rpc("lh_claim_member").then(function() {}, function() {}), await hydrateExtras(), y("app"), se(), g(""), d("signedIn"), P(), H()
             } catch (e) {
-                d("bootstrapErr"), n ? g("Offline — showing saved list (" + (e.message || "network") + ")", !0) : (y("gate"), v("Signed in, but couldn’t load your list: " + (e.message || "network error") + ". Try again."))
+                d("bootstrapErr"), n ? g("Offline. Showing saved list (" + (e.message || "network") + ")", !0) : (y("gate"), v("Signed in, but couldn’t load your list: " + (e.message || "network error") + ". Try again."))
             }
         }();
         try {
@@ -977,7 +977,7 @@ function lhAuthRedirect() {
     }
 
     function A(e) {
-        return /security purposes|rate limit|429|seconds/i.test(e || "") ? "An email was just sent — please wait about a minute before requesting another, and check your inbox (and spam)." : e
+        return /security purposes|rate limit|429|seconds/i.test(e || "") ? "An email was just sent. Please wait about a minute before requesting another, and check your inbox (and spam)." : e
     }
     // Email link sent: swap the form for a clear "check your email" card.
     function magicSent(email) {
@@ -1113,12 +1113,12 @@ function lhAuthRedirect() {
         if (v(""), !e) return v("Enter your email first");
         var t = await I(e);
         if (t && !t.member && !mayCreateUser(t)) return v(unknownEmailMessage(t));
-        if (t && !t.account) return j("No account for this email yet — type the password you want and tap <b>Create my password</b>.", !1, !0);
+        if (t && !t.account) return j("No account for this email yet. Type the password you want and tap <b>Create my password</b>.", !1, !0);
         var n = await _().auth.resetPasswordForEmail(e, {
             redirectTo: lhAuthRedirect()
         });
         if (n.error) return v(A(n.error.message));
-        j("Sent! Open the email on this phone and tap the link — you’ll be signed in and asked to choose your password.", !1, !1)
+        j("Sent! Open the email on this phone and tap the link, and you’ll be signed in and asked to choose your password.", !1, !1)
     }
 
     function P() {
@@ -1152,7 +1152,7 @@ function lhAuthRedirect() {
                 }
             });
             if (this.disabled = !1, i.error) return a(i.error.message);
-            i.data && i.data.user && w.session && (w.session.user = i.data.user), N(), P(), f("Password saved — you can use the Password tab from now on.", 5e3)
+            i.data && i.data.user && w.session && (w.session.user = i.data.user), N(), P(), f("Password saved. You can use the Password tab from now on.", 5e3)
         }
     }
 
@@ -1218,7 +1218,7 @@ function lhAuthRedirect() {
                 }
             }
         });
-        return a.error ? v(A(a.error.message)) : a.data.session ? x(a.data.session) : void j("Account created — check your email to confirm, then sign in.", !1, !1)
+        return a.error ? v(A(a.error.message)) : a.data.session ? x(a.data.session) : void j("Account created. Check your email to confirm, then sign in.", !1, !1)
     },     l("#pw-forgot").onclick = function(e) {
         e.preventDefault(), R()
     };
@@ -1269,7 +1269,7 @@ function lhAuthRedirect() {
         if (e) {
             var t = ++q,
                 n = await I(e);
-            t === q && (n && n.member && n.account && !n.password_set ? j("Heads up: this account has no password yet (it was made with an email link). Use the Email link tab, or tap below to set a password.", !0, !1) : n && n.member && !n.account ? j("No account yet for this email — type a password and tap <b>Create my password</b>.", !1, !0) : j(""))
+            t === q && (n && n.member && n.account && !n.password_set ? j("Heads up: this account has no password yet (it was made with an email link). Use the Email link tab, or tap below to set a password.", !0, !1) : n && n.member && !n.account ? j("No account yet for this email. Type a password and tap <b>Create my password</b>.", !1, !0) : j(""))
         }
     }), l("#signout-btn").onclick = async function() {
         ye();
@@ -2993,7 +2993,7 @@ function lhAuthRedirect() {
                             return i.indexOf(e.id) < 0
                         }), w.trips = w.trips.filter(function(t) {
                             return t !== e
-                        }), N(), se(), f("Trip done — " + (a.data && null != a.data.bought ? a.data.bought : t) + " bought" + (n ? ", " + n + " still on their list" : "") + ".", 5e3), window.__lh.lastTrip = a.data
+                        }), N(), se(), f("Trip done: " + (a.data && null != a.data.bought ? a.data.bought : t) + " bought" + (n ? ", " + n + " still on their list" : "") + ".", 5e3), window.__lh.lastTrip = a.data
                     }
                 }(t)
             }, l("#trip-cancel").onclick = async function() {
@@ -3516,7 +3516,7 @@ function lhAuthRedirect() {
         if (!r) return;
         var top = '<div class="modal-top"><strong>🍳 Add from a recipe</strong><button class="btn ghost sm" type="button" id="rc-close">Close</button></div>';
         if ("input" === r.step) {
-            U(top + '<textarea id="rc-in" class="rc-input" rows="4" autocapitalize="off" autocorrect="off" spellcheck="false" placeholder="Paste a recipe link (website, YouTube, X, TikTok…) — or paste the recipe text">' + h(r.input) + "</textarea>" + (r.err ? '<p class="error" id="rc-err">' + h(r.err) + "</p>" : "") + '<p class="hint">You’ll see the ingredients first — nothing is added until you tap Add.</p><div class="sheet-foot"><button class="btn primary" type="button" id="rc-go">Get ingredients</button></div>');
+            U(top + '<textarea id="rc-in" class="rc-input" rows="4" autocapitalize="off" autocorrect="off" spellcheck="false" placeholder="Paste a recipe link (website, YouTube, X, TikTok…) or paste the recipe text">' + h(r.input) + "</textarea>" + (r.err ? '<p class="error" id="rc-err">' + h(r.err) + "</p>" : "") + '<p class="hint">You’ll see the ingredients first. Nothing is added until you tap Add.</p><div class="sheet-foot"><button class="btn primary" type="button" id="rc-go">Get ingredients</button></div>');
             var ta = l("#rc-in");
             l("#rc-go").onclick = function() {
                 r.input = ta.value.trim();
@@ -3573,7 +3573,7 @@ function lhAuthRedirect() {
         r.step = "loading", r.err = "", rcRender();
         var slow = setTimeout(function() {
                 var m = l("#rc-msg");
-                m && rcState === r && my === r.seq && (m.textContent = "Still reading — checking the page / video description…")
+                m && rcState === r && my === r.seq && (m.textContent = "Still reading. Checking the page / video description…")
             }, 9e3),
             out = null,
             fail = "";
@@ -3606,7 +3606,7 @@ function lhAuthRedirect() {
             if (!res.ok && !(out && out.message)) throw new Error("Server error " + res.status);
             window.__lh.lastRecipe = out
         } catch (e) {
-            fail = e && "AbortError" === e.name ? "That took too long — try again, or paste the recipe text." : String(e && e.message || e)
+            fail = e && "AbortError" === e.name ? "That took too long. Try again, or paste the recipe text." : String(e && e.message || e)
         }
         clearTimeout(slow);
         if (rcState !== r || my !== r.seq || "loading" !== r.step) return;
@@ -3718,7 +3718,7 @@ function lhAuthRedirect() {
             n.src = "https://cdn.jsdelivr.net/npm/@zxing/library@0.21.3/umd/index.min.js", n.async = !0, n.crossOrigin = "anonymous", n.onload = function() {
                 window.ZXing && window.ZXing.MultiFormatReader ? e(window.ZXing) : t(new Error("scanner library missing"))
             }, n.onerror = function() {
-                ue = null, t(new Error("Barcode scanner failed to load — check your connection"))
+                ue = null, t(new Error("Barcode scanner failed to load. Check your connection."))
             }, document.head.appendChild(n)
         }))
     }
@@ -3863,7 +3863,7 @@ function lhAuthRedirect() {
                 }, o
             })
         }(e).then(function(e) {
-            if (!e) return g(""), void f("Couldn’t find a barcode in that photo — get close so the barcode fills the frame, hold steady, avoid glare. (decode failed)", 8e3);
+            if (!e) return g(""), void f("Couldn’t find a barcode in that photo. Get close so the barcode fills the frame, hold steady, avoid glare. (decode failed)", 8e3);
             window.__lh.lastScan = {
                 rawValue: e.text,
                 format: e.format,
@@ -3873,7 +3873,7 @@ function lhAuthRedirect() {
             g(""), f(e && e.message || "Could not read that photo", 6e3)
         })
     }), mustEl("barcode-btn").onclick = function() {
-        if (ye(), !navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) return f("Camera not available — pick a photo"), void l("#barcode-file").click();
+        if (ye(), !navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) return f("Camera not available. Pick a photo."), void l("#barcode-file").click();
         var e = l("#scan-video");
         e.muted = !0, e.playsInline = !0;
         var t = me = {
@@ -3927,7 +3927,7 @@ function lhAuthRedirect() {
         }).catch(function(e) {
             ye();
             var t = e && e.name;
-            f("NotAllowedError" === t ? "Camera blocked — allow camera for this site (Settings › Chrome/Safari › Camera), or use a photo." : "Camera unavailable (" + (t || "error") + ") — use a photo.", 7e3)
+            f("NotAllowedError" === t ? "Camera blocked. Allow camera for this site (Settings › Chrome/Safari › Camera), or use a photo." : "Camera unavailable (" + (t || "error") + "). Use a photo.", 7e3)
         })
     }, mustEl("scan-close").onclick = ye, mustEl("scan-file-btn").onclick = function() {
         ye(), l("#barcode-file").click()
@@ -4032,7 +4032,7 @@ function lhAuthRedirect() {
             code: e,
             at: Date.now(),
             hint: null
-        }, g("Scanned " + e + " — looking it up…"), Le(e).then(function(n) {
+        }, g("Scanned " + e + ": looking it up…"), Le(e).then(function(n) {
             if (n && n.found) {
                 var a = [n.name, n.brand, n.quantity].filter(Boolean).join(" · ").trim() || "Product " + e,
                     i = n.source || "",
@@ -4042,13 +4042,13 @@ function lhAuthRedirect() {
                     section: r.section,
                     subsection: r.subsection,
                     text: [n.name, n.brand, n.categories].filter(Boolean).join(" | ").slice(0, 160)
-                }, t.placeholder = "Add item…", t.value = a, ie(a), g("Barcode matched (" + i + ") — review & tap Add"), f("Found: " + a, 5e3)
+                }, t.placeholder = "Add item…", t.value = a, ie(a), g("Barcode matched (" + i + "). Review & tap Add."), f("Found: " + a, 5e3)
             } else {
                 t.value = "", t.placeholder = "Name for " + e + "…";
                 try {
                     t.focus()
                 } catch (e) {}
-                g("Scanned " + e + " — not found in product databases"), f("Scanned " + e + " — not in product databases. Name it:", 8e3)
+                g("Scanned " + e + ": not found in product databases"), f("Scanned " + e + ": not in product databases. Name it:", 8e3)
             }
         })
     }
@@ -4472,7 +4472,7 @@ function lhAuthRedirect() {
             l("#agent-copy-fresh") && (l("#agent-copy-fresh").onclick = function() {
                 if (!agentSettingsFresh || !agentSettingsFresh.token) return;
                 copyTextToClipboard(agentSettingsFresh.token).then(function(ok) {
-                    f(ok ? "Token copied. It won’t be shown again after you leave this screen." : "Couldn’t copy — select the token and copy it.")
+                    f(ok ? "Token copied. It won’t be shown again after you leave this screen." : "Couldn’t copy. Select the token and copy it.")
                 })
             });
             l("#agent-copy-url") && (l("#agent-copy-url").onclick = function() {
@@ -4482,7 +4482,7 @@ function lhAuthRedirect() {
             });
             l("#agent-copy-instructions") && (l("#agent-copy-instructions").onclick = function() {
                 copyTextToClipboard(agentInstructionsSnippet()).then(function(ok) {
-                    f(ok ? "Instructions copied — paste them into your AI." : "Couldn’t copy the instructions.")
+                    f(ok ? "Instructions copied. Paste them into your AI." : "Couldn’t copy the instructions.")
                 })
             });
             l("#agent-setpw") && (l("#agent-setpw").onclick = function() {
@@ -5237,9 +5237,9 @@ function lhAuthRedirect() {
                 try {
                     var t = await e.auth.getSession();
                     if (d("session"), t.error) throw t.error;
-                    t.data.session ? await x(t.data.session) : "splash" === w.view && (y("gate"), s.hash && v("That sign-in link has expired or was already used — request a new one."))
+                    t.data.session ? await x(t.data.session) : "splash" === w.view && (y("gate"), s.hash && v("That sign-in link has expired or was already used. Request a new one."))
                 } catch (e) {
-                    d("sessionErr"), y("gate"), v("Sign-in problem: " + (e.message || e) + " — try again.")
+                    d("sessionErr"), y("gate"), v("Sign-in problem: " + (e.message || e) + ". Try again.")
                 }
             }(): setTimeout(e, 10)
         }()
