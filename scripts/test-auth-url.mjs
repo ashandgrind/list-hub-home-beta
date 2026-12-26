@@ -90,6 +90,13 @@ assert.match(app, /detectSessionInUrl:\s*!0/);
 assert.match(app, /verifyOtp\s*\(/);
 assert.match(app, /type:\s*"email"/);
 assert.match(app, /lock:\s*function\(e,\s*t,\s*n\)\s*\{\s*return n\(\)/);
+assert.match(app, /var magicBusy = !1, otpBusy = !1/);
+assert.match(app, /if \(otpBusy\) return/);
+assert.match(app, /if \(magicBusy\) return/);
+assert.match(app, /history\.pushState\(\{ lhOtp: 1 \}/);
+assert.match(app, /addEventListener\("popstate"/);
+assert.match(app, /function resetMagicForm\(/);
+assert.match(app, /resetMagicForm\(\)/);
 
 // Expired hash, no saved session: strip so supabase-js never sees it.
 {

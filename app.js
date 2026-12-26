@@ -949,6 +949,7 @@ function lhAuthRedirect() {
     async function x(e) {
         if (T) return T;
         T = async function() {
+            resetMagicForm();
             w.session = e;
             var t = p(e.user && e.user.email),
                 n = function(e) {
@@ -1008,18 +1009,41 @@ function lhAuthRedirect() {
         return /security purposes|rate limit|429|seconds/i.test(e || "") ? "An email was just sent — please wait about a minute before requesting another, and check your inbox (and spam)." : e
     }
     // Email link sent: swap the form for a code-entry card (same browser, no cross-app jump).
+    var magicBusy = !1, otpBusy = !1;
     function magicSent(email) {
         var on = !!email;
+        var sent = l("#magic-sent");
+        var wasOn = sent && !sent.classList.contains("hidden");
         l("#login-email").closest(".field").classList.toggle("hidden", on);
         l("#magic-btn").classList.toggle("hidden", on);
         l("#magic-hint").classList.toggle("hidden", on);
-        l("#magic-sent").classList.toggle("hidden", !on);
+        sent && sent.classList.toggle("hidden", !on);
         l("#magic-sent-detail").textContent = on ? "We sent a link and a 6-digit code to " + email + ". Enter the code here to stay in this browser, or tap the link. It can take a minute, so check spam too." : "";
         if (on) {
             var otp = l("#login-otp");
-            otp && (otp.value = "", setTimeout(function() { otp.focus() }, 40))
+            otp && (otp.value = "", setTimeout(function() { otp.focus() }, 40));
+            if (!wasOn) {
+                try { history.pushState({ lhOtp: 1 }, "", location.pathname + location.search) } catch (e) {}
+            }
         }
     }
+    function resetMagicForm() {
+        magicSent("");
+        var otp = l("#login-otp");
+        otp && (otp.value = "");
+        try {
+            if (history.state && history.state.lhOtp) history.replaceState(null, "", location.pathname + location.search)
+        } catch (e) {}
+    }
+    window.addEventListener("popstate", function() {
+        if (l("#magic-sent") && !l("#magic-sent").classList.contains("hidden")) {
+            magicSent("");
+            v("");
+            b("");
+            var i = l("#login-email");
+            i && i.focus()
+        }
+    });
     function otpDigits(raw) {
         return String(raw || "").replace(/\D/g, "").slice(0, 6)
     }
@@ -1030,13 +1054,15 @@ function lhAuthRedirect() {
     }
     async function M(opts) {
         var resend = !!(opts && opts.resend);
+        if (magicBusy) return;
+        magicBusy = !0;
         var e = p(l("#login-email").value);
         if (v(""), b(""), !resend) magicSent("");
-        if (!e) return v("Enter your email");
         var t = resend ? l("#magic-resend") : l("#magic-btn");
         var idle = resend ? "Resend code" : "Email me a sign-in link";
         t && (t.disabled = !0, t.textContent = "Sending…");
         try {
+            if (!e) return v("Enter your email");
             var n = await I(e);
             if (!mayCreateUser(n) && !(n && n.member)) return v(unknownEmailMessage(n));
             var a = await _().auth.signInWithOtp({
@@ -1052,10 +1078,12 @@ function lhAuthRedirect() {
         } catch (e) {
             v("Couldn’t send the sign-in link. " + (e.message || "Check your connection and try again."))
         } finally {
+            magicBusy = !1;
             t && (t.disabled = !1, t.textContent = idle)
         }
     }
     async function verifyEmailOtp() {
+        if (otpBusy) return;
         var email = p(l("#login-email").value);
         var otp = l("#login-otp");
         var code = otpDigits(otp && otp.value);
@@ -1063,6 +1091,7 @@ function lhAuthRedirect() {
         if (v(""), b(""), !email) return v("Enter your email");
         if (code.length !== 6) return v("Enter the 6-digit code from your email");
         var btn = l("#otp-verify-btn");
+        otpBusy = !0;
         btn && (btn.disabled = !0, btn.textContent = "Verifying…");
         try {
             var a = await _().auth.verifyOtp({
@@ -1075,6 +1104,7 @@ function lhAuthRedirect() {
         } catch (e) {
             v(otpError(e.message))
         } finally {
+            otpBusy = !1;
             btn && (btn.disabled = !1, btn.textContent = "Verify code")
         }
     }
@@ -1345,7 +1375,7 @@ function lhAuthRedirect() {
                 n = await I(e);
             t === q && (n && n.member && n.account && !n.password_set ? j("Heads up: this account has no password yet (it was made with an email link). Use the Email link tab, or tap below to set a password.", !0, !1) : n && n.member && !n.account ? j("No account yet for this email — type a password and tap <b>Create my password</b>.", !1, !0) : j(""))
         }
-    }), l("#signout-btn").onclick = async function() {
+    }),     l("#signout-btn").onclick = async function() {
         ye();
         try {
             await _().auth.signOut()
@@ -1353,7 +1383,7 @@ function lhAuthRedirect() {
         try {
             localStorage.removeItem(o)
         } catch (e) {}
-        w.session = null, y("gate"), v(""), b("Signed out.")
+        w.session = null, resetMagicForm(), y("gate"), v(""), b("Signed out.")
     }, l("#setpw-btn").onclick = function() {
         z("Set a password", "Lets you sign in with email + password when you don’t want to wait for an email.")
     }, l("#sheet").addEventListener("click", function(e) {

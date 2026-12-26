@@ -120,6 +120,13 @@ select {
     border-color: var(--accent2)
 }
 
+.btn:focus-visible,
+.auth-tab:focus-visible,
+.field input:focus-visible {
+    outline: 2px solid var(--accent2);
+    outline-offset: 2px
+}
+
 .error {
     color: var(--danger);
     margin: 12px 0 0;
