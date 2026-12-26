@@ -1,5 +1,5 @@
 -- Schema-only snapshot of list_hub (tables, constraints, functions, public lh_* views, triggers, RLS)
--- read from project dphkvcdohqsvefbdhsfx on 2026-10-16 (main b803394 live). No data. Test harness use only.
+-- read from project previous-shared-project on 2026-10-16 (main b803394 live). No data. Test harness use only.
 
 -- ===== tables
 CREATE TABLE list_hub.agent_tokens (
@@ -324,7 +324,7 @@ begin
   perform 1 from lh_private.setup_tokens where purpose = 'xai_api_key' and used_at is null and token_sha256 = encode(extensions.digest(p_nonce, 'sha256'), 'hex');
   if not found then raise exception 'invalid or used setup token'; end if;
   select id into v_id from vault.secrets where name = 'lh_xai_api_key';
-  if v_id is null then perform vault.create_secret(p_key, 'lh_xai_api_key', 'List Hub xAI key for lh-transcribe');
+  if v_id is null then perform vault.create_secret(p_key, 'lh_xai_api_key', 'List Hub xAI key for categorize and recipe import');
   else perform vault.update_secret(v_id, p_key); end if;
   update lh_private.setup_tokens set used_at = now() where purpose = 'xai_api_key';
   return 'stored';

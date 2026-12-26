@@ -13,7 +13,7 @@
 --   public.lh_agent_remove_item(item, token) service_role only: delete + log with the token
 --   public.lh_item_removals(p_limit)       recent removals for the signed-in household
 --
--- Apply on project dphkvcdohqsvefbdhsfx BEFORE deploying the matching
+-- Historical. Do not apply to a new project. Originally applied before the matching
 -- lh-agent-api. The current app and edge function keep working once this is
 -- applied: every new column is nullable and unused until the new code ships.
 

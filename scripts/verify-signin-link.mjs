@@ -44,7 +44,7 @@ async function run(tag, viewport, touch) {
   const browser = await chromium.launch();
   const context = await browser.newContext({ viewport, hasTouch: touch, isMobile: touch, deviceScaleFactor: touch ? 3 : 1 });
   const state = { otp: "ok", otpCalls: 0 };
-  await context.route("https://dphkvcdohqsvefbdhsfx.supabase.co/**", async (route) => {
+  await context.route("https://example.supabase.co/**", async (route) => {
     const u = new URL(route.request().url());
     const json = (status, body) => route.fulfill({ status, contentType: "application/json", headers: { "Access-Control-Allow-Origin": "*" }, body: JSON.stringify(body) });
     if (route.request().method() === "OPTIONS") return route.fulfill({ status: 200, headers: { "Access-Control-Allow-Origin": "*", "Access-Control-Allow-Headers": "*", "Access-Control-Allow-Methods": "*" } });

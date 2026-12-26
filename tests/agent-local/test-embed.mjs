@@ -48,7 +48,7 @@ try {
       ('${IDS.needs}', 'Already bought', 'have', 'Food', null, null, null, null, false, 'Chris', now() - interval '1 minutes'),
       ('${IDS.wish}', 'Kayak', 'needed', null, null, null, null, null, false, 'Chris', now()),
       ('${IDS.otherNeeds}', 'Other home oat milk', 'needed', 'Food', null, null, null, null, false, 'Someone', now());
-    insert into list_hub.category_cache (household_id, name_key, category, subsection, source) values
+    insert into list_hub.category_cache (group_id, name_key, category, subsection, source) values
       ('${IDS.household}', 'paper towels', 'Household', 'Paper & wraps', 'ai');
   `);
 
@@ -57,7 +57,7 @@ try {
     tok = r.token; tokId = r.id;
     assert(typeof tok === "string" && /^lhe_[A-Za-z0-9_-]{40,}$/.test(tok), "token shape");
     assert(r.label === "Kitchen TV" && r.created_by === "Chris", `reply ${redact(r)}`);
-    assert(one(`select count(*) from list_hub.embed_tokens where id='${tokId}' and token_hash='${sha(tok)}' and household_id='${IDS.household}'`) === "1", "hash row missing");
+    assert(one(`select count(*) from list_hub.embed_tokens where id='${tokId}' and token_hash='${sha(tok)}' and group_id='${IDS.household}'`) === "1", "hash row missing");
     assert(one(`select count(*) from list_hub.embed_tokens where row_to_json(embed_tokens)::text like '%${tok.slice(4, 24)}%'`) === "0", "plain token stored");
     assert(one(`select count(*) from list_hub.agent_tokens where token_hash='${sha(tok)}'`) === "0", "landed in agent_tokens");
   });
@@ -150,8 +150,8 @@ try {
     const mine = (await embed(tok)).items.map((i) => i.name);
     assert(!mine.includes("Other home oat milk"), "Test Home token sees Other Home");
     // members can't mint, list, or revoke for another household
-    assert((await rpc("lh_create_embed_token", { p_label: "x", p_household_id: IDS.otherHousehold }, chris)).status >= 400, "Chris minted for Other Home");
-    assert((await rpc("lh_list_embed_tokens", { p_household_id: IDS.otherHousehold }, chris)).status >= 400, "Chris listed Other Home");
+    assert((await rpc("lh_create_embed_token", { p_label: "x", p_group_id: IDS.otherHousehold }, chris)).status >= 400, "Chris minted for Other Home");
+    assert((await rpc("lh_list_embed_tokens", { p_group_id: IDS.otherHousehold }, chris)).status >= 400, "Chris listed Other Home");
     const mineList = ok(await rpc("lh_list_embed_tokens", {}, chris), "list");
     assert(!mineList.some((t) => t.id === r.id), "Other Home token in Test Home list");
     assert((await rpc("lh_revoke_embed_token", { p_id: r.id }, chris)).status >= 400, "Chris revoked Other Home token");

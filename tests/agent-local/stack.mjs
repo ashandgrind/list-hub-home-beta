@@ -1,6 +1,6 @@
-// Local List Hub stack for tests: Postgres (schema snapshot + this repo's newer
-// migrations) + PostgREST + the real lh-agent-api edge function under Deno,
-// behind one proxy that looks like https://<ref>.supabase.co.
+// Local List Hub stack for tests: Postgres (from-scratch migrations) + PostgREST
+// + the real lh-agent-api edge function under Deno, behind one proxy shaped like
+// a Supabase project URL.
 //
 // Needs: a local Postgres superuser (PGHOST/PGUSER/PGPASSWORD, default
 // localhost/postgres/postgres), `psql`, `postgrest`, and `deno` on PATH.
@@ -15,11 +15,12 @@ import { fileURLToPath } from "node:url";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const repo = join(here, "..", "..");
-const SNAPSHOT_CUTOFF = "20261016000000"; // migrations newer than the snapshot get applied
 export const JWT_SECRET = "local-test-secret-local-test-secret-0123456789";
 export const IDS = {
-  // Same id as the production household so the app's old hardcoded id lines up (fail-first checks).
+  // Stable ids for local seeds (not a live project id).
+  group: "a0000000-0000-4000-8000-000000000001",
   household: "a0000000-0000-4000-8000-000000000001",
+  otherGroup: "b0000000-0000-4000-8000-000000000002",
   otherHousehold: "b0000000-0000-4000-8000-000000000002",
   chris: "c0000000-0000-4000-8000-0000000000c1",
   ellen: "c0000000-0000-4000-8000-0000000000e1",
@@ -33,6 +34,7 @@ export const IDS = {
   wishItem: "a1000000-0000-4000-8000-000000000002",
 };
 export const TOKEN = "lh_localtesttoken_house_0123456789abcdefghijklmnop";
+export const GROUP_NAME = "Test Home";
 export const HOUSEHOLD_NAME = "Test Home";
 
 function b64url(buf) {
@@ -72,19 +74,19 @@ function seedSql() {
   const hash = createHash("sha256").update(TOKEN).digest("hex");
   return `
 INSERT INTO auth.users (id, email) VALUES ('${IDS.chris}', 'chris@example.test'), ('${IDS.ellen}', 'ellen@example.test');
-INSERT INTO list_hub.households (id, name, access_code) VALUES ('${IDS.household}', '${HOUSEHOLD_NAME}', 'x'), ('${IDS.otherHousehold}', 'Other Home', 'y');
-INSERT INTO list_hub.members (household_id, email, display_name, role, user_id) VALUES
-  ('${IDS.household}', 'chris@example.test', 'Chris', 'owner', '${IDS.chris}'),
-  ('${IDS.household}', 'ellen@example.test', 'Ellen', 'member', '${IDS.ellen}');
-INSERT INTO list_hub.lists (id, household_id, slug, name, kind, status) VALUES
-  ('${IDS.needs}', '${IDS.household}', 'list', 'List', 'needs', 'open'),
-  ('${IDS.wish}', '${IDS.household}', 'wish', 'Wishlist', 'wish', 'open'),
-  ('${IDS.otherNeeds}', '${IDS.otherHousehold}', 'list', 'List', 'needs', 'open');
-INSERT INTO list_hub.stores (id, household_id, slug, name, kind, sort_order) VALUES
-  ('${IDS.publix}', '${IDS.household}', 'publix', 'Publix', 'grocery', 1),
-  ('${IDS.costco}', '${IDS.household}', 'costco', 'Costco', 'club', 2);
-INSERT INTO list_hub.agent_tokens (id, household_id, name, token_hash, created_by) VALUES
-  ('${IDS.token}', '${IDS.household}', 'house', '${hash}', 'Chris');
+INSERT INTO list_hub.groups (id, name, access_code) VALUES ('${IDS.group}', '${GROUP_NAME}', 'x'), ('${IDS.otherGroup}', 'Other Home', 'y');
+INSERT INTO list_hub.members (group_id, email, display_name, role, user_id) VALUES
+  ('${IDS.group}', 'chris@example.test', 'Chris', 'owner', '${IDS.chris}'),
+  ('${IDS.group}', 'ellen@example.test', 'Ellen', 'member', '${IDS.ellen}');
+INSERT INTO list_hub.lists (id, group_id, slug, name, kind, status) VALUES
+  ('${IDS.needs}', '${IDS.group}', 'list', 'List', 'needs', 'open'),
+  ('${IDS.wish}', '${IDS.group}', 'wish', 'Wishlist', 'wish', 'open'),
+  ('${IDS.otherNeeds}', '${IDS.otherGroup}', 'list', 'List', 'needs', 'open');
+INSERT INTO list_hub.stores (id, group_id, slug, name, kind, sort_order) VALUES
+  ('${IDS.publix}', '${IDS.group}', 'publix', 'Publix', 'grocery', 1),
+  ('${IDS.costco}', '${IDS.group}', 'costco', 'Costco', 'club', 2);
+INSERT INTO list_hub.agent_tokens (id, group_id, name, token_hash, created_by) VALUES
+  ('${IDS.token}', '${IDS.group}', 'house', '${hash}', 'Chris');
 SET request.jwt.claims = '{"role":"authenticated","sub":"${IDS.chris}","email":"chris@example.test"}';
 INSERT INTO list_hub.items (id, list_id, name, status, category) VALUES
   ('${IDS.memberItem}', '${IDS.needs}', 'Eggs', 'needed', 'Food'),
@@ -93,9 +95,9 @@ RESET request.jwt.claims;
 `;
 }
 
-export function newerMigrations() {
+export function repoMigrations() {
   const dir = join(repo, "supabase", "migrations");
-  return readdirSync(dir).filter((f) => f.endsWith(".sql") && f.slice(0, 14) > SNAPSHOT_CUTOFF).sort().map((f) => join(dir, f));
+  return readdirSync(dir).filter((f) => f.endsWith(".sql")).sort().map((f) => join(dir, f));
 }
 
 function waitFor(url, headers = {}, tries = 80) {
@@ -108,13 +110,12 @@ function waitFor(url, headers = {}, tries = 80) {
   });
 }
 
-export async function startStack({ port = 54399 } = {}) {
+export async function startStack({ port = 54399, env = {} } = {}) {
   const db = `lh_test_${process.pid}_${Date.now() % 100000}`;
   psql("postgres", ["-c", `CREATE DATABASE ${db}`]);
-  const applied = newerMigrations();
+  const applied = repoMigrations();
   try {
     psql(db, ["-f", join(here, "supabase-stub.sql")]);
-    psql(db, ["-f", join(here, "prod-schema-2026-10-16.sql")]);
     for (const f of applied) psql(db, ["-f", f]);
     psql(db, ["-f", join(here, "grants.sql")]);
     psql(db, ["-c", seedSql()]);
@@ -150,7 +151,7 @@ export async function startStack({ port = 54399 } = {}) {
     `await import(${JSON.stringify("file://" + join(repo, "supabase/functions/lh-agent-api/index.ts"))});`,
   ].join("\n"));
   const fn = spawn("deno", ["run", "--allow-net", "--allow-env", "--allow-read", "--no-check", "--quiet", wrapper], {
-    env: { ...process.env, SUPABASE_URL: base, SUPABASE_SERVICE_ROLE_KEY: SERVICE_JWT },
+    env: { ...process.env, SUPABASE_URL: base, SUPABASE_SERVICE_ROLE_KEY: SERVICE_JWT, ...env },
     stdio: ["ignore", "pipe", "pipe"],
   });
   fn.stdout.on("data", (d) => (logs.fn += d)); fn.stderr.on("data", (d) => (logs.fn += d));

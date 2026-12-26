@@ -1,6 +1,6 @@
 -- List Hub: Shopping Buddy research requests (once / daily / weekly).
 -- list_hub only, plus public.lh_find_requests wrapper (same pattern as lh_finds).
--- No Auth / Site URL / tattoo-shop changes.
+-- List Hub schema only.
 
 CREATE TABLE IF NOT EXISTS list_hub.find_requests (
   id uuid PRIMARY KEY DEFAULT gen_random_uuid(),

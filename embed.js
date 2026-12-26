@@ -11,9 +11,9 @@
 (function () {
   "use strict";
 
-  var SUPABASE_URL = "https://dphkvcdohqsvefbdhsfx.supabase.co";
-  /* public anon key, same one the main app ships */
-  var SUPABASE_ANON = "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6ImRwaGt2Y2RvaHFzdmVmYmRoc2Z4Iiwicm9sZSI6ImFub24iLCJpYXQiOjE3ODM5OTcxMjIsImV4cCI6MjA5OTU3MzEyMn0.Ts8vvKm8VuOYCgmtKxNQe71Ga2qjUH5jiCSlOe9vxSo";
+  var cfg = window.LH_CONFIG || {};
+  var SUPABASE_URL = cfg.supabaseUrl || "";
+  var SUPABASE_ANON = cfg.supabaseAnonKey || "";
 
   function readParams() {
     var out = {};
@@ -41,7 +41,7 @@
   var COLUMNS = /^[1-4]$/.test(P.columns || "") ? Number(P.columns) : "auto";
   var STORE = (P.store || "").trim().toLowerCase();
   var SCROLL = P.scroll !== "0" && P.scroll !== "off";
-  /* title=0 hides the heading row (household name, count, updated); default and title=1 show it */
+  /* title=0 hides the heading row (group name, count, updated); default and title=1 show it */
   var TITLE = !/^(0|off|false|no|hide)$/i.test(P.title || "");
   /* bg=transparent drops every page-level fill so a dashboard shows through */
   var BG = String(P.bg || "").toLowerCase() === "transparent" ? "transparent" : "solid";
@@ -117,7 +117,7 @@
     var items = (data.items || []).filter(function (it) {
       return !STORE || String(it.store || "").toLowerCase() === STORE;
     });
-    var title = data.household ? data.household + " List" : "List";
+    var title = (data.group || data.household) ? (data.group || data.household) + " List" : "List";
     if (STORE) title += " \u00b7 " + (items[0] && items[0].store ? items[0].store : P.store);
     $("e-title").textContent = title;
     document.title = title;
@@ -152,6 +152,10 @@
 
   function load() {
     if (dead) return;
+    if (!SUPABASE_URL || !SUPABASE_ANON) {
+      setMsg("List Hub is missing config.js (SUPABASE_URL / SUPABASE_ANON_KEY).", "error");
+      return;
+    }
     var ctl = typeof AbortController === "function" ? new AbortController() : null;
     var to = setTimeout(function () { if (ctl) ctl.abort(); }, 15000);
     fetch(SUPABASE_URL + "/rest/v1/rpc/lh_embed_list", {

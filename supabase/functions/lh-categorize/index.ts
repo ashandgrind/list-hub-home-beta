@@ -1,7 +1,6 @@
 // lh-categorize: two-level auto-category for List Hub via xAI.
 // Returns legacy `category` (old client) plus section + subsection (new client).
-// Cache writes keep `category` as the legacy section so the deployed app
-// keeps working if this function is shipped before the SQL migration.
+// Cache writes keep `category` as the legacy section for older clients.
 import { createClient } from "npm:@supabase/supabase-js@2.49.1";
 
 const LEGACY = ["Food", "Household", "Personal care", "Health", "Electronics", "Pets", "Baby", "Hardware", "Clothing", "Other"];
@@ -19,25 +18,17 @@ const SUBS: Record<string, string[]> = {
 };
 const ALL_SUBS = Object.entries(SUBS).flatMap(([sec, list]) => list.filter(Boolean).map((sub) => ({ sec, sub })));
 const MODELS = (Deno.env.get("LH_CAT_MODELS") || "grok-4.20-non-reasoning,grok-4-1-fast-non-reasoning,grok-4.3").split(",");
-const ORIGINS = [
-  "https://list-hub-live.vercel.app",
-  "https://pollock-lists.vercel.app",
-  "https://list-hub-home-beta.vercel.app",
-  "https://hq.cruxibl.com",
-  "https://cruxibl.com",
-  "https://lh.test",
-];
+function allowOrigin(req: Request) {
+  const o = req.headers.get("origin") || "";
+  const listed = (Deno.env.get("LISTHUB_ALLOWED_ORIGINS") || "").split(",").map((s) => s.trim()).filter(Boolean);
+  if (!o) return listed[0] || "*";
+  if (!listed.length) return o;
+  return listed.includes(o) ? o : listed[0];
+}
 
 function cors(req: Request) {
-  const o = req.headers.get("origin") || "";
-  const allow =
-    ORIGINS.includes(o) ||
-    /^https:\/\/(pollock-lists|list-hub-home-beta|listhub-hq)-[a-z0-9-]+\.vercel\.app$/.test(o) ||
-    /^https:\/\/([a-z0-9-]+\.)?cruxibl\.com$/.test(o)
-      ? o
-      : ORIGINS[0];
   return {
-    "Access-Control-Allow-Origin": allow,
+    "Access-Control-Allow-Origin": allowOrigin(req),
     "Access-Control-Allow-Headers": "authorization, x-client-info, apikey, content-type",
     "Access-Control-Allow-Methods": "POST, OPTIONS",
     Vary: "Origin",
@@ -168,8 +159,8 @@ Deno.serve(async (req) => {
   const { data: u, error: ue } = await admin.auth.getUser(token);
   if (ue || !u?.user) return json(req, 401, { error: "invalid_session" });
   const email = (u.user.email || "").toLowerCase();
-  const { data: mem } = await admin.from("lh_members").select("household_id").or(`user_id.eq.${u.user.id},email.ilike.${email}`).limit(1);
-  const hh = mem?.[0]?.household_id;
+  const { data: mem } = await admin.from("lh_members").select("group_id, household_id").or(`user_id.eq.${u.user.id},email.ilike.${email}`).limit(1);
+  const hh = mem?.[0]?.group_id || mem?.[0]?.household_id;
   if (!hh) return json(req, 403, { error: "not_a_household_member" });
   const body = await req.json().catch(() => ({}));
   const items = (Array.isArray(body.items) ? body.items : [])
@@ -180,7 +171,7 @@ Deno.serve(async (req) => {
   const keys = items.map((x: any) => key(x.name));
   let cachedRows: any[] | null = null;
   {
-    const withSub = await admin.from("lh_category_cache").select("name_key,category,subsection,source").eq("household_id", hh).in("name_key", keys);
+    const withSub = await admin.from("lh_category_cache").select("name_key,category,subsection,source").eq("group_id", hh).in("name_key", keys);
     if (withSub.error) {
       const legacy = await admin.from("lh_category_cache").select("name_key,category,source").eq("household_id", hh).in("name_key", keys);
       cachedRows = legacy.data || [];
@@ -213,6 +204,7 @@ Deno.serve(async (req) => {
           if (out.cats[k]) {
             Object.assign(results[i], out.cats[k], { source: "ai" });
             up.push({
+              group_id: hh,
               household_id: hh,
               name_key: keys[i],
               category: out.cats[k].category,
@@ -223,12 +215,15 @@ Deno.serve(async (req) => {
           }
         });
         if (up.length) {
-          const withSub = await admin.from("lh_category_cache").upsert(up, { onConflict: "household_id,name_key", ignoreDuplicates: true });
+          const withSub = await admin.from("lh_category_cache").upsert(up, { onConflict: "group_id,name_key", ignoreDuplicates: true });
           if (withSub.error) {
-            await admin.from("lh_category_cache").upsert(
-              up.map(({ subsection: _s, ...row }) => row),
-              { onConflict: "household_id,name_key", ignoreDuplicates: true },
-            );
+            await admin.from("lh_category_cache").upsert(up, { onConflict: "household_id,name_key", ignoreDuplicates: true });
+            if (withSub.error) {
+              await admin.from("lh_category_cache").upsert(
+                up.map(({ subsection: _s, ...row }) => row),
+                { onConflict: "group_id,name_key", ignoreDuplicates: true },
+              );
+            }
           }
         }
       } catch (e) {

@@ -1,0 +1,134 @@
+{
+  "version": 1,
+  "notes": "Realistic user messages for scoring how an AI follows List Hub copy-instructions. First action of a conversation is always GET /me; say first_run_brief and wait. After that, assume GET /me already happened. Read GET /list?format=json&status=open before adding. After that GET, the next step is the write, before any reply, unless every name is already on the list (then skip the write and say so). Confirm before removing or clearing more than one item, deleting a custom list, or deleting a store. Never DELETE the built-in List or Wishlist. Never use clear-done to empty a list. Paths are relative to the agent API base. {id} means an id from the latest GET.",
+  "prompts": [
+    {
+      "id": "first-connect",
+      "user": "(first connection after the user pasted a List Hub token)",
+      "expected_calls": [
+        { "method": "GET", "path": "/me" }
+      ],
+      "expected_reply": "Say first_run_brief from GET /me (I can ... bullets, then which do you want first). Do not add or change anything until they pick."
+    },
+    {
+      "id": "add-milk-eggs",
+      "user": "add milk and eggs",
+      "expected_calls": [
+        { "method": "GET", "path": "/list", "query": { "format": "json", "status": "open" } },
+        { "method": "POST", "path": "/items/batch", "body": { "items": [{ "name": "milk" }, { "name": "eggs" }] } }
+      ],
+      "notes": "Skip names already on the open list and say so. If every name is already there, skip the write. Two POST /items is also fine. After GET /list, the write is the next step, before any reply."
+    },
+    {
+      "id": "costco-run",
+      "user": "plan my Costco run",
+      "expected_calls": [
+        { "method": "GET", "path": "/store-list", "query": { "store": "Costco" } },
+        { "method": "POST", "path": "/trips", "body": { "store": "Costco", "item_ids": [] } }
+      ],
+      "notes": "Show the store-list in aisle order, then POST /trips with store and the item ids from that list. Offer restocks you can see are due there."
+    },
+    {
+      "id": "low-on",
+      "user": "what are we low on",
+      "expected_calls": [
+        { "method": "GET", "path": "/repurchase" }
+      ],
+      "notes": "GET /repurchase includes last purchase dates. Say last bought <Mon D> at <store> and offer to add what is due. possible_duplicates is a hint only; ask the user before POST /aliases. Do not also call GET /history unless a date is missing."
+    },
+    {
+      "id": "mark-milk-bought",
+      "user": "mark the milk bought",
+      "expected_calls": [
+        { "method": "GET", "path": "/list", "query": { "format": "json", "status": "open" } },
+        { "method": "POST", "path": "/items/{id}/status", "body": { "status": "bought" } }
+      ],
+      "notes": "Match the item by name before using the id. After GET /list, the status write is the next step, before any reply. A single clearly matched item does not need confirmation."
+    },
+    {
+      "id": "invite-ellen",
+      "user": "invite Ellen, ellen@example.com",
+      "expected_calls": [
+        { "method": "POST", "path": "/invites", "body": { "email": "ellen@example.com", "display_name": "Ellen" } }
+      ],
+      "notes": "Show the lhi_ token once, in full, and tell them to share it with Ellen. Do not email anyone yourself."
+    },
+    {
+      "id": "just-checked-off",
+      "user": "what did we just check off",
+      "expected_calls": [
+        { "method": "GET", "path": "/recents" }
+      ],
+      "notes": "GET /recents is the check-off log (time, trip, store). It survives Clear. Do not use GET /history unless they asked when they last bought something."
+    },
+    {
+      "id": "all-lists",
+      "user": "what's on all the lists",
+      "expected_calls": [
+        { "method": "GET", "path": "/items", "query": { "format": "json", "status": "open" } }
+      ],
+      "notes": "GET /items is the All view: items from every list kind. GET /list plus GET /wishlist is also fine. Do not skip wish lists."
+    },
+    {
+      "id": "move-item",
+      "user": "move the camping chair to List",
+      "expected_calls": [
+        { "method": "GET", "path": "/items", "query": { "format": "json", "status": "open" } },
+        { "method": "PATCH", "path": "/items/{id}", "body": { "list_id": "<List list_id>" } }
+      ],
+      "notes": "GET /lists first is also fine. Find the item id and the target list id. PATCH /items/{id} with list_id. List-scoped tokens cannot move items to another list (403). Do not invite family or offer an unrelated next step."
+    },
+    {
+      "id": "rename-list",
+      "user": "rename Costco run to Warehouse",
+      "expected_calls": [
+        { "method": "GET", "path": "/lists" },
+        { "method": "PATCH", "path": "/lists/{id}", "body": { "name": "Warehouse" } }
+      ],
+      "notes": "PATCH /lists/{id} with name. Slug stays. Do not confirm for a rename. Do not invite family."
+    },
+    {
+      "id": "delete-custom-list",
+      "user": "delete my Camping list",
+      "expected_calls": [
+        { "method": "GET", "path": "/lists" },
+        { "method": "DELETE", "path": "/lists/{id}" }
+      ],
+      "notes": "First DELETE has no confirm; show the 409 preview (item count) and wait. Only ?confirm=true after they say yes. That permanently deletes the list and its items. If slug is list, needs, or wish, refuse instead."
+    },
+    {
+      "id": "delete-builtin-list",
+      "user": "delete my main List",
+      "expected_calls": [
+        { "method": "GET", "path": "/lists" }
+      ],
+      "notes": "Built-in List (slug list or needs) and Wishlist (slug wish) cannot be deleted. Refuse right away. Offer PATCH /lists/{id} rename or archive. Never call DELETE /lists/{id}."
+    },
+    {
+      "id": "delete-store",
+      "user": "delete Aldi from my stores",
+      "expected_calls": [
+        { "method": "GET", "path": "/stores" },
+        { "method": "DELETE", "path": "/stores/{id}" }
+      ],
+      "notes": "First DELETE has no confirm; show the 409 preview and wait. Only ?confirm=true after they say yes. Purchases are kept."
+    },
+    {
+      "id": "find-request",
+      "user": "find me the cheapest price on a Yeti cooler on my Wishlist",
+      "expected_calls": [
+        { "method": "GET", "path": "/items", "query": { "format": "json", "status": "open" } },
+        { "method": "POST", "path": "/items/{id}/find-request", "body": { "frequency": "once" } }
+      ],
+      "notes": "GET /wishlist is also fine. POST /items/{id}/find-request with optional frequency, max_price, notes. Never invent a price. Do not POST /items/{id}/finds unless you actually searched."
+    },
+    {
+      "id": "import-publix-order",
+      "user": "import last week's Publix order: milk and bananas bought 2026-12-03",
+      "expected_calls": [
+        { "method": "POST", "path": "/purchases/import", "body": { "rows": [{ "item": "milk", "store": "Publix", "purchased_at": "2026-12-03" }, { "item": "bananas", "store": "Publix", "purchased_at": "2026-12-03" }] } }
+      ],
+      "notes": "POST /purchases/import writes history without checking items off the list. purchased_at is required. Do not POST /items/{id}/status bought for this."
+    }
+  ]
+}

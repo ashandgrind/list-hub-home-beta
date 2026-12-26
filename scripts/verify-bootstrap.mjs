@@ -21,22 +21,30 @@ if (!/function formatOpenListMarkdown\(/.test(appSrc) || !/function openAgentSet
 }
 
 const mock = `<script>
+window.LH_CONFIG = window.LH_CONFIG || { supabaseUrl: "https://example.supabase.co", supabaseAnonKey: "test-anon" };
 window.LH_BOOT_CALLS = 0;
 (function () {
   var SESSION = { access_token: "test-token", user: { id: "u1", email: "christian@cruxibl.com" } };
   var BOOT = {
-    member: { household_id: "hh1", email: "christian@cruxibl.com", display_name: "Chris", role: "owner", user_id: "u1" },
+    member: { group_id: "hh1", household_id: "hh1", email: "christian@cruxibl.com", display_name: "Chris", role: "owner", user_id: "u1" },
+    group: { id: "hh1", name: "Test Home" },
+    household: { id: "hh1", name: "Test Home" },
+    groups: [{ id: "hh1", name: "Test Home", role: "owner", active: true }],
+    households: [{ id: "hh1", name: "Test Home", role: "owner", active: true }],
+    areas: [{ id: "a-home", name: "Home", slug: "home", sort_order: 0 }],
     stores: [{ id: "s1", slug: "publix", name: "Publix", kind: "grocery", sort_order: 1, app_hint: null }],
     lists: [
-      { id: "l-needs", slug: "needs", name: "List", kind: "needs", status: "open" },
-      { id: "l-wish", slug: "wish", name: "Wishlist", kind: "wish", status: "open" }
+      { id: "l-needs", slug: "needs", name: "List", kind: "needs", status: "open", area_id: "a-home", created_at: "2026-01-01T00:00:00Z" },
+      { id: "l-wish", slug: "wish", name: "Wishlist", kind: "wish", status: "open", area_id: "a-home", created_at: "2026-01-01T00:00:01Z" },
+      { id: "l-gifts", slug: "gifts", name: "Gifts", kind: "wish", status: "open", area_id: "a-home", created_at: "2026-12-01T00:00:00Z" }
     ],
     items: [
       { id: "i1", list_id: "l-needs", name: "Shredded lettuce", qty: null, status: "needed", discreet: false, created_by: "Chris", category: "Food", category_source: "local", barcode: null, preferred_store_id: "s1" },
       { id: "i2", list_id: "l-needs", name: "Chicken", qty: "2 lb", status: "needed", discreet: false, created_by: "Chris", category: "Food", category_source: "local", barcode: null, preferred_store_id: "s1" },
       { id: "i3", list_id: "l-needs", name: "Eggs", qty: "1 dozen", status: "needed", discreet: false, created_by: "Chris", category: "Food", category_source: "local", barcode: null, preferred_store_id: "s1" },
       { id: "i4", list_id: "l-needs", name: "Coffee", qty: null, status: "needed", discreet: false, created_by: "Chris", category: "Food", category_source: "local", barcode: null },
-      { id: "i5", list_id: "l-wish", name: "New PC", qty: null, status: "needed", discreet: false, created_by: "Chris", category: "Electronics", category_source: "ai", barcode: null }
+      { id: "i5", list_id: "l-wish", name: "New PC", qty: null, status: "needed", discreet: false, created_by: "Chris", category: "Electronics", category_source: "ai", barcode: null },
+      { id: "i6", list_id: "l-gifts", name: "Lego set", qty: null, status: "needed", discreet: false, created_by: "Agent", category: "Other", category_source: "local", barcode: null }
     ],
     history: [],
     prefs: [],
@@ -75,6 +83,18 @@ window.LH_BOOT_CALLS = 0;
           if (name === "lh_bootstrap") {
             window.LH_BOOT_CALLS++;
             return Promise.resolve({ data: BOOT, error: null });
+          }
+          if (name === "lh_self_serve_signup") {
+            return Promise.resolve({ data: false, error: null });
+          }
+          if (name === "lh_list_invites") {
+            return Promise.resolve({ data: [], error: null });
+          }
+          if (name === "lh_is_admin") {
+            return Promise.resolve({ data: false, error: null });
+          }
+          if (name === "lh_list_embed_tokens") {
+            return Promise.resolve({ data: [], error: null });
           }
           if (name === "lh_list_agent_tokens") {
             return Promise.resolve({ data: window.LH_AGENT_TOKENS || [], error: null });
@@ -144,10 +164,17 @@ async function run(browserType, name) {
   const consoleErrors = [];
   page.on("pageerror", (e) => consoleErrors.push(String(e)));
   page.on("console", (msg) => {
-    if (msg.type() === "error") consoleErrors.push(msg.text());
+    if (msg.type() === "error") {
+      const t = msg.text();
+      if (/Failed to preconnect to https:\/\/example\.supabase\.co/i.test(t)) return;
+      consoleErrors.push(t);
+    }
   });
   await page.addInitScript(function () {
-    try { localStorage.setItem("sb-dphkvcdohqsvefbdhsfx-auth-token", "1"); } catch (e) {}
+    try {
+      localStorage.setItem("sb-example-auth-token", "1");
+      localStorage.setItem("sb-127-auth-token", "1");
+    } catch (e) {}
   });
   await page.goto("http://127.0.0.1:4174/listhub/boot-test.html", { waitUntil: "domcontentloaded" });
   try {
@@ -217,6 +244,54 @@ async function run(browserType, name) {
     if (!food.items.includes("Eggs") || !food.items.includes("Chicken")) fail("bootstrap items missing");
   }
 
+  const switcher = await page.evaluate(function () {
+    var tabs = Array.from(document.querySelectorAll("#list-switcher-scroller .tab")).map(function (t) {
+      var label = t.querySelector(".tab-name");
+      return { name: label ? label.textContent.trim() : (t.childNodes[0] && t.childNodes[0].textContent ? t.childNodes[0].textContent.trim() : t.textContent.trim()), kind: t.getAttribute("data-kind"), id: t.getAttribute("data-list"), active: t.classList.contains("active"), count: (t.querySelector(".n") || {}).textContent || "" };
+    });
+    return {
+      tabs: tabs,
+      discreet: !!document.getElementById("item-discreet"),
+      more: (document.getElementById("more-toggle") || {}).textContent || "",
+      add: !!document.getElementById("list-add-btn"),
+      moreBtn: !!document.getElementById("list-more-btn"),
+      listId: window.__lh && window.__lh.S && window.__lh.S.listId
+    };
+  });
+  if (switcher.discreet) fail("discreet checkbox still in the add form");
+  if (/discreet/i.test(switcher.more)) fail("more-toggle still mentions discreet: " + switcher.more);
+  if (!switcher.add || !switcher.moreBtn) fail("list add/more buttons missing");
+  const names = switcher.tabs.map(function (t) { return t.name.replace(/\d+$/, "").trim(); });
+  if (!names.includes("List") || !names.includes("Wishlist") || !names.includes("Gifts")) fail("switcher missing List/Wishlist/Gifts: " + JSON.stringify(switcher.tabs));
+  if (switcher.tabs.length !== 3) fail("expected 3 lists, got " + switcher.tabs.length);
+  if (switcher.listId !== "l-needs") fail("default list should be List, got " + switcher.listId);
+
+  await page.click('.tab[data-list="l-gifts"]');
+  await page.waitForFunction(function () {
+    return window.__lh && window.__lh.S && window.__lh.S.listId === "l-gifts";
+  }, null, { timeout: 4000 });
+  const giftsView = await page.evaluate(function () {
+    return {
+      listId: window.__lh.S.listId,
+      kind: window.__lh.S.kind,
+      names: Array.from(document.querySelectorAll("#items .item-name")).map(function (s) { return s.textContent.trim(); }),
+      placeholder: (document.getElementById("item-name") || {}).placeholder || "",
+      planHidden: !document.getElementById("plan-bar") || document.getElementById("plan-bar").classList.contains("hidden"),
+      wishItem: !!document.querySelector("#items .wish-item")
+    };
+  });
+  if (giftsView.listId !== "l-gifts") fail("Gifts tab did not select Gifts");
+  if (giftsView.kind !== "wish") fail("Gifts should use wish behavior, kind=" + giftsView.kind);
+  if (!giftsView.names.includes("Lego set")) fail("Gifts items missing: " + JSON.stringify(giftsView.names));
+  if (giftsView.names.includes("Eggs") || giftsView.names.includes("New PC")) fail("Gifts view leaked other lists: " + JSON.stringify(giftsView.names));
+  if (!giftsView.planHidden) fail("trip bar should hide on a wish list");
+  if (!giftsView.wishItem) fail("Gifts items should use wishlist item UI");
+
+  await page.click('.tab[data-list="l-needs"]');
+  await page.waitForFunction(function () {
+    return window.__lh && window.__lh.S && window.__lh.S.listId === "l-needs";
+  }, null, { timeout: 4000 });
+
   const chrome = await page.evaluate(function () {
     var menu = document.getElementById("menu-btn");
     var exp = document.getElementById("export-ai-btn");
@@ -234,26 +309,15 @@ async function run(browserType, name) {
     };
   });
   if (!chrome.hasMenu) fail("Menu button missing or not visible");
-  if (!chrome.hasExport) fail("Export for AI button missing or not visible");
-  if (chrome.planHidden) fail("plan/export bar hidden on List tab");
+  if (chrome.hasExport) fail("Export for AI button should be gone");
+  if (chrome.planHidden) fail("plan bar hidden on List tab");
   if (chrome.overflow) fail("horizontal overflow at 390px on list");
   if (!chrome.hasFormat) fail("formatOpenListMarkdown not exported");
-  if (!/# List Hub — List/.test(chrome.markdown)) fail("export markdown missing title");
-  if (!/## Publix/.test(chrome.markdown) || !/## Any store/.test(chrome.markdown)) fail("export markdown not grouped by store: " + chrome.markdown);
-  if (!/### Food/.test(chrome.markdown) || !/#### Produce/.test(chrome.markdown)) fail("export markdown not grouped by section: " + chrome.markdown);
-  if (!/- \[ \] Chicken — 2 lb/.test(chrome.markdown)) fail("export markdown missing qty line: " + chrome.markdown);
-
-  await page.evaluate(function () {
-    window.__lhShared = null;
-    navigator.share = function (payload) {
-      window.__lhShared = payload;
-      return Promise.resolve();
-    };
-  });
-  await page.click("#export-ai-btn");
-  await page.waitForFunction(function () { return !!window.__lhShared; }, null, { timeout: 4000 });
-  const shared = await page.evaluate(function () { return window.__lhShared; });
-  if (!shared || !/List Hub — List/.test(shared.text || "")) fail("Export for AI did not share markdown");
+  if (!/# List Hub - List/.test(chrome.markdown)) fail("list markdown missing title");
+  if (/—|–/.test(chrome.markdown)) fail("list markdown still uses em or en dashes");
+  if (!/## Publix/.test(chrome.markdown) || !/## Any store/.test(chrome.markdown)) fail("list markdown not grouped by store: " + chrome.markdown);
+  if (!/### Food/.test(chrome.markdown) || !/#### Produce/.test(chrome.markdown)) fail("list markdown not grouped by section: " + chrome.markdown);
+  if (!/- \[ \] Chicken - 2 lb/.test(chrome.markdown)) fail("list markdown missing qty line: " + chrome.markdown);
 
   await page.click("#menu-btn");
   await page.waitForSelector("#agent-token-name", { timeout: 5000 });
@@ -273,6 +337,43 @@ async function run(browserType, name) {
   if (!/Set a password/i.test(menu.text)) fail("narrow menu missing Set a password");
   if (!/lh-agent-api/.test(menu.url)) fail("API base URL missing: " + menu.url);
   if (menu.overflow) fail("AI agents sheet overflows horizontally at 390px");
+
+  const instructions = await page.locator("#agent-instructions").inputValue().catch(() => "");
+  if (!instructions) fail("Copy-instructions textarea is empty");
+  if (!/GET \/me/.test(instructions)) fail("instructions missing GET /me");
+  if (!/GET \/lists/.test(instructions)) fail("instructions missing GET /lists");
+  if (!/^How to be a great List Hub helper/.test(instructions)) fail("instructions missing helper section");
+  if (!/First connect/.test(instructions)) fail("instructions missing First connect near the top");
+  if (!/Add things the moment you mention them/.test(instructions) || !/Invite family so everyone shares the same lists/.test(instructions)) fail("instructions missing first-run bullets");
+  if (!/first_run_brief/.test(instructions)) fail("instructions missing first_run_brief");
+  if (!/Read before you write/.test(instructions)) fail("instructions missing read-before-write");
+  if (!/Never use clear-done to empty a list/.test(instructions)) fail("instructions missing clear-done rule");
+  if (!/lhi_ token/.test(instructions)) fail("instructions missing lhi_ token");
+  if (!/add milk and eggs/.test(instructions) || !/plan my Costco run/.test(instructions)) fail("instructions missing example phrases");
+  if ((instructions.match(/https?:\/\/\S+\/lh-agent-api/g) || []).length !== 1) fail("instructions should write the base URL once");
+  if (!/oldest needs list/i.test(instructions)) fail("instructions missing oldest needs list default");
+  if (!/"list_id"/.test(instructions)) fail("instructions missing list_id");
+  if (!/in_cart/.test(instructions) || !/bought/.test(instructions) || !/unavailable/.test(instructions)) {
+    fail("instructions missing status meanings");
+  }
+  if (!/401/.test(instructions) || !/403/.test(instructions) || !/404/.test(instructions) || !/429/.test(instructions)) {
+    fail("instructions missing error codes");
+  }
+  if (/\bvoice\b|speech-to-text|transcri/i.test(instructions)) fail("instructions still mention voice/transcription");
+  if (/\u2014|\u2013/.test(instructions)) fail("instructions contain em or en dashes");
+  await page.locator("#agent-instructions").scrollIntoViewIfNeeded();
+  await page.screenshot({ path: join(outDir, "copy-instructions-" + name + ".png") });
+
+  const addList = await page.evaluate(function () {
+    var btn = document.getElementById("list-create-btn");
+    if (!btn) return { ok: false, why: "add-list button missing" };
+    var wrap = btn.closest(".agent-create");
+    var wrapRect = wrap ? wrap.getBoundingClientRect() : null;
+    var btnRect = btn.getBoundingClientRect();
+    var clipped = wrapRect && (btnRect.right > wrapRect.right + 2);
+    return { ok: !clipped && btn.textContent.trim() === "Add list", clipped: clipped };
+  });
+  if (!addList.ok) fail("390px Add list button failed: " + JSON.stringify(addList));
 
   await page.fill("#agent-token-name", "Grok Bot");
   await page.click("#agent-create-btn");
