@@ -120,6 +120,13 @@ select {
     border-color: var(--accent2)
 }
 
+.btn:focus-visible,
+.auth-tab:focus-visible,
+.field input:focus-visible {
+    outline: 2px solid var(--accent2);
+    outline-offset: 2px
+}
+
 .error {
     color: var(--danger);
     margin: 12px 0 0;
@@ -151,6 +158,19 @@ select {
     margin: 6px 0 10px;
     color: var(--muted);
     font-size: .9rem
+}
+
+.otp-field {
+    margin: 12px 0 0
+}
+
+#login-otp {
+    letter-spacing: .28em;
+    font-size: 1.35rem;
+    font-variant-numeric: tabular-nums;
+    text-align: center;
+    width: 100%;
+    max-width: 100%
 }
 
 .note {
