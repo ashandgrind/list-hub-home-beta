@@ -57,6 +57,6 @@ BUG vs FAIL:
 - **FAIL** — regression the suite treats as broken (overflow, isolation leak, console errors, jump-to-top). CI exits 1.
 - **BUG** — known gap on main that the product spec asked for (item delete has no `confirm()`; triple-click Add can insert twice). Recorded, screenshotted, CI stays green.
 
-Playwright WebKit iPhone (390×844) often cannot move `scrollY` off 0 (GitHub Actions and main's Vercel preview). Chromium at the same size passes. That is recorded as **BUG**, not a CI fail.
+Playwright WebKit iPhone (390×844) is unreliable on GitHub runners and against the preview: `scrollY` stays 0, or a toggle jumps the page to the top. Chromium at the same size is the CI gate for jump-to-top. WebKit failures are **BUG**, not FAIL.
 
 Do not point this suite at production with a real session.

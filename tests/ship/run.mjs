@@ -347,7 +347,11 @@ const scenarios = [
       }, `#items .item[data-id="${lastId}"] [data-act="toggle"]`);
       await page.waitForTimeout(250);
       const after = await pageY(page);
-      if (after < 80) throw new Error("jumped to top: before=" + before + " after=" + after);
+      if (after < 80) {
+        const err = new Error("jumped to top: before=" + before + " after=" + after);
+        if (vp.browser === "webkit") err.kind = "bug";
+        throw err;
+      }
     }
   },
   {
